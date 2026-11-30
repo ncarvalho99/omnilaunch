@@ -4,6 +4,8 @@
 #include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
 
 namespace {
 constexpr const char* kBuiltInSoundPreset = "wiiu";
@@ -268,7 +270,30 @@ std::vector<TrackInfo> HomeAudio::scanCustomBgmTracks(const AppConfig& config) {
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 
         if (ext == ".mp3" || ext == ".ogg" || ext == ".wav") {
-            tracks.push_back({entry.path().string(), entry.path().stem().string()});
+            std::string filePath = entry.path().string();
+            std::string title = entry.path().stem().string();
+
+            const std::size_t dot = filePath.find_last_of('.');
+            if (dot != std::string::npos) {
+                const std::string sidecarPath = filePath.substr(0, dot) + ".json";
+                std::error_code sidecarEc;
+                if (std::filesystem::is_regular_file(sidecarPath, sidecarEc)) {
+                    std::ifstream in(sidecarPath, std::ios::binary);
+                    if (in) {
+                        try {
+                            const auto root = nlohmann::json::parse(in, nullptr, false);
+                            if (root.is_object()) {
+                                const std::string metaTitle = root.value("title", std::string());
+                                if (!metaTitle.empty()) {
+                                    title = metaTitle;
+                                }
+                            }
+                        } catch (...) {}
+                    }
+                }
+            }
+
+            tracks.push_back({filePath, title});
         }
     }
 
@@ -281,11 +306,11 @@ std::vector<TrackInfo> HomeAudio::scanCustomBgmTracks(const AppConfig& config) {
 
 bool HomeAudio::reloadMusicTracks(const AppConfig& config, const std::vector<ThemePreset>& themes) {
     const bool wasPlaying = audio.isPlaying();
+    const bool wasPaused = audio.isPaused();
     std::vector<TrackInfo> desired;
     audio.setShuffle(config.customBgmShuffle);
     audio.setRepeat(config.bgmRepeat);
 
-    const std::string& pref = config.audioSourcePreference;
     customBgmTracks = scanCustomBgmTracks(config);
     bool loaded = false;
     // Theme songs show the theme's name, not the file name ("theme").
@@ -296,52 +321,15 @@ bool HomeAudio::reloadMusicTracks(const AppConfig& config, const std::vector<The
 
     const bool themeMusicAllowed = config.themeMusicEnabled;
 
-    if (pref == "custom_only") {
-        if (!customBgmTracks.empty()) {
-            for (const auto& track : customBgmTracks)
-                desired.push_back(track);
-            loaded = true;
-            DebugLog::log("[audio] Custom Only: Loaded %zu custom track(s)", customBgmTracks.size());
-        }
-    } else if (pref == "theme_first") {
-        // "First" orders the playlist; it no longer hides the other source.
-        // Downloading one song used to drop the theme music from both players.
-        const size_t themeCount = themeMusicAllowed ? themeMusicTracks.size() : 0;
-        if (themeMusicAllowed) {
-            for (std::size_t t = 0; t < themeMusicTracks.size(); ++t)
-                desired.push_back(themeTrack(t));
-        }
-        for (const auto& track : customBgmTracks)
-            desired.push_back(track);
+    // Automatic background playback is independent of legacy source order.
+    // The downloaded library is available only through explicit selection.
+    if (themeMusicAllowed) {
+        for (std::size_t t = 0; t < themeMusicTracks.size(); ++t)
+            desired.push_back(themeTrack(t));
         loaded = !desired.empty();
-        if (loaded)
-            DebugLog::log("[audio] Theme First: Loaded %zu theme + %zu custom track(s)",
-                          themeCount, customBgmTracks.size());
-    } else if (pref == "theme_only") {
-        if (themeMusicAllowed && !themeMusicTracks.empty()) {
-            for (std::size_t t = 0; t < themeMusicTracks.size(); ++t)
-                desired.push_back(themeTrack(t));
-            loaded = true;
-            DebugLog::log("[audio] Theme Only: Loaded %zu theme track(s)", themeMusicTracks.size());
-        }
-    } else { // "custom_first" (default)
-        // SD songs play first, then the theme music stays in the playlist so
-        // the Classic and Cards players can still select it.
-        for (const auto& track : customBgmTracks)
-            desired.push_back(track);
-        const size_t themeCount = themeMusicAllowed ? themeMusicTracks.size() : 0;
-        if (themeMusicAllowed) {
-            for (std::size_t t = 0; t < themeMusicTracks.size(); ++t)
-                desired.push_back(themeTrack(t));
-        }
-        loaded = !desired.empty();
-        if (loaded)
-            DebugLog::log("[audio] Custom First: Loaded %zu custom + %zu theme track(s)",
-                          customBgmTracks.size(), themeCount);
     }
-
     // Fallback to Preset Music if nothing loaded and mode allows it
-    if (!loaded && pref != "custom_only") {
+    if (!loaded) {
         const std::string effectivePreset = resolveSoundPresetId(loadedSoundPreset.empty() ? config.soundPreset : loadedSoundPreset, themes);
         std::string musicBase = std::string(m_assets) + "/sounds/" + effectivePreset;
         std::string musicDir = musicBase + "/music";
@@ -372,11 +360,29 @@ bool HomeAudio::reloadMusicTracks(const AppConfig& config, const std::vector<The
         }
     }
 
-    homeTracks = desired;
-    // While the theme-music list is the queue, the HOME playlist is only
-    // rebuilt for the player to show; the songs playing are left alone --
-    // unless the queue was emptied meanwhile (a sound preset change clears it).
-    if (queue == Queue::Themes) {
+    homeTracks = customBgmTracks;
+    // Rebuilding either library must not replace an explicitly selected queue.
+    if (queue == Queue::User) {
+        const std::string selected = audio.currentTrackPath();
+        const bool stillExists = std::any_of(homeTracks.begin(), homeTracks.end(),
+            [&](const TrackInfo& track) { return track.path == selected; });
+        if (stillExists) {
+            // A deleted non-current song must not remain queued and fail later.
+            // Prune in place under the audio lock: keeps the current track, its
+            // playback position, paused state and shuffle history intact.
+            std::vector<std::string> survivors;
+            survivors.reserve(homeTracks.size());
+            for (const auto& t : homeTracks)
+                survivors.push_back(t.path);
+            return audio.pruneMissingTracks(survivors);
+        }
+        // An externally deleted active song must not fall through to another
+        // downloaded track. Retire the manual session and rebuild theme BGM.
+        audio.stop();
+        audio.clearTracks();
+        queue = Queue::Home;
+        audio.setStopAtQueueEnd(false);
+    } else if (queue == Queue::Themes) {
         if (audio.trackCount() > 0)
             return false;
         queue = Queue::Home;
@@ -401,13 +407,71 @@ bool HomeAudio::reloadMusicTracks(const AppConfig& config, const std::vector<The
             keep = static_cast<int>(i);
         audio.loadTrack(desired[i].path, desired[i].title);
     }
-    if (wasPlaying && config.musicEnabled) {
+    if (wasPlaying && config.musicEnabled && (!wasPaused || keep >= 0)) {
         if (keep >= 0)
             audio.playTrack(keep);
-        else
+        else if (!wasPaused)
             audio.play();
+        if (wasPaused && keep >= 0)
+            audio.pause();
     }
     return true;
+}
+
+void HomeAudio::update(const AppConfig& config, const std::vector<ThemePreset>& themes) {
+    // Preset loading owns queue and library state until its worker completes.
+    if (loadFuture.valid())
+        return;
+    audio.update();
+    if (audio.takeQueueEnded() && queue == Queue::User)
+        finishUserSession(config, themes);
+}
+
+void HomeAudio::resumeAfterLock(const AppConfig& config) {
+    if (!config.musicEnabled)
+        return;
+    if (audio.resumeFromLifecycle())
+        return;
+    if (queue == Queue::Home && !audio.isPlaying() && !audio.isPaused())
+        audio.play();
+}
+
+void HomeAudio::setMusicEnabled(AppConfig& config, bool enabled,
+                                const std::vector<ThemePreset>& themes) {
+    waitForLoad();
+    config.musicEnabled = enabled;
+    if (!enabled) {
+        // The switch means "background music", not "this song": drop a user
+        // session now so switching back on can only start theme music.
+        if (queue == Queue::User)
+            finishUserSession(config, themes);   // music is off: prepares, never plays
+        else
+            audio.stop();
+        return;
+    }
+    if (queue == Queue::Home && !audio.isPlaying() && !audio.isPaused())
+        audio.play();
+}
+
+void HomeAudio::finishUserSession(const AppConfig& config, const std::vector<ThemePreset>& themes) {
+    // A running preset load owns the queue and library until it publishes them.
+    waitForLoad();
+    if (queue != Queue::User) {
+        // Not a user session: whatever file is about to be removed must not
+        // stay loaded in the mixer.
+        audio.stop();
+        return;
+    }
+    // A user who paused before deleting the song keeps the paused intent: the
+    // theme queue is prepared but not started.
+    const bool wasPaused = audio.isPaused();
+    audio.stop();
+    audio.clearTracks();
+    queue = Queue::Home;
+    audio.setStopAtQueueEnd(false);
+    reloadMusicTracks(config, themes);
+    if (config.musicEnabled && !wasPaused)
+        audio.play();
 }
 
 std::string HomeAudio::themeTrackTitle(const std::string& themeName, const std::string& path,
@@ -446,24 +510,32 @@ bool HomeAudio::deleteCustomTrack(const std::string& path) {
         return false;
     const bool removed = std::filesystem::remove(path, ec);
     const std::size_t dot = path.find_last_of('.');
-    if (dot != std::string::npos)
+    if (dot != std::string::npos) {
         std::filesystem::remove(path.substr(0, dot) + ".jpg", ec);
+        // The Music tab's metadata file (video id, author) goes with the song.
+        std::filesystem::remove(path.substr(0, dot) + ".json", ec);
+    }
     DebugLog::log("[media] deleted track %s (%d)", path.c_str(), removed ? 1 : 0);
     return removed;
 }
 
-void HomeAudio::playHomeTrack(int index, const AppConfig& config) {
-    if (queue != Queue::Home) {
-        // Back to the HOME playlist: load it as the queue again.
-        queue = Queue::Home;
-        audio.stop();
-        audio.clearTracks();
-        for (const auto& t : homeTracks)
-            audio.loadTrack(t.path, t.title);
-        audio.setShuffle(config.customBgmShuffle);
-        audio.setRepeat(config.bgmRepeat);
-    }
+bool HomeAudio::playHomeTrack(int index, const AppConfig& config) {
+    waitForLoad();
+    if (index < 0 || index >= static_cast<int>(homeTracks.size()))
+        return false;
+    // Refresh the selected queue on explicit action so indices cannot refer to
+    // an older library snapshot after downloads or deletions.
+    queue = Queue::User;
+    audio.stop();
+    audio.clearTracks();
+    audio.setStopAtQueueEnd(true);
+    for (const auto& t : homeTracks)
+        audio.loadTrack(t.path, t.title);
+    audio.setShuffle(config.customBgmShuffle);
+    audio.setRepeat(config.bgmRepeat);
     audio.playTrack(index);
+    const bool started = audio.isPlaying() && audio.currentTrackPath() == homeTracks[index].path;
+    return started;
 }
 
 void HomeAudio::playThemeTrack(const std::vector<TrackInfo>& themes, int index) {
@@ -475,6 +547,7 @@ void HomeAudio::playThemeTrack(const std::vector<TrackInfo>& themes, int index) 
                    [](const TrackInfo& a, const TrackInfo& b) { return a.path == b.path; });
     if (!same) {
         queue = Queue::Themes;
+        audio.setStopAtQueueEnd(false);
         audio.stop();
         audio.clearTracks();
         for (const auto& t : themes)

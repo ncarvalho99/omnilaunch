@@ -30,11 +30,28 @@ StatusReading HomeStatus::read(bool freeSpace, bool gpuClock) {
     return out;
 }
 
+void HomeStatus::cancel() {
+    if (m_future.valid()) {
+        try {
+            m_future.wait();
+            if (m_future.valid()) {
+                m_future.get();
+            }
+        } catch (...) {}
+    }
+    m_result.reset();
+}
+
 void HomeStatus::poll(nxui::ThreadPool& pool, Clock::time_point now, bool freeSpace, bool gpuClock) {
     if (m_future.valid()) {
         if (m_future.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             return;
-        try { m_future.get(); m_latest = *m_result; } catch (...) {}
+        try {
+            m_future.get();
+            if (m_result) {
+                m_latest = *m_result;
+            }
+        } catch (...) {}
         m_result.reset();
         // Delay from completion: a slow service never builds a polling backlog.
         m_next = now + std::chrono::seconds(3);

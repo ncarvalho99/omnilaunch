@@ -19,7 +19,7 @@ public:
     using Ptr = std::shared_ptr<Widget>;
 
     Widget() = default;
-    virtual ~Widget(); // unregisters from every FocusManager caching this pointer
+    virtual ~Widget(); // unregisters from every FocusManager and cleans up custom navigation
 
     // Tree
     void addChild(Ptr child);
@@ -87,6 +87,8 @@ public:
     /// e.g. widget->setCustomNavigation(FocusDirection::RIGHT, otherWidget);
     void setCustomNavigation(FocusDirection dir, Widget* target);
     Widget* getCustomNavigation(FocusDirection dir) const;
+    void clearCustomNavigation();
+    void removeCustomNavigationTarget(Widget* target);
 
     // Input bindings on the focused widget
     /// Register a callback for a specific button press while this widget has focus.
@@ -190,6 +192,10 @@ private:
 protected:
     // Custom navigation overrides (direction → target widget)
     std::unordered_map<int, Widget*> m_customNav;
+    std::vector<Widget*> m_customNavSources;
+
+    void addCustomNavSource(Widget* source);
+    void removeCustomNavSource(Widget* source);
 
     // Action bindings (button → callback)
     std::unordered_map<uint64_t, std::function<void()>> m_actions;

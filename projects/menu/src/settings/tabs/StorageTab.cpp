@@ -10,6 +10,7 @@
 #include <switchu/sd_commit.hpp>
 #ifdef SWITCHU_MENU
 #include <switchu/control_cache.hpp>
+#include <switchu/nexus_usb.hpp>
 #endif
 #include <algorithm>
 #include <memory>
@@ -159,14 +160,20 @@ std::string formatAppDetails(const std::string& location,
                              const std::string& sizeText,
                              const std::string& status);
 
-std::string applicationStorageLocation(uint64_t titleId, const nxui::I18n& i18n) {
+std::string applicationStorageLocation(uint64_t titleId, const nxui::I18n& i18n,
+                                       const std::unordered_set<uint64_t>& usbTitles) {
 #ifdef SWITCHU_HOMEBREW
     (void)titleId;
     (void)i18n;
+    (void)usbTitles;
     return std::string();
 #else
     if (titleId == 0)
         return std::string();
+
+    if (switchu::nexus_usb::isUsbTitle(titleId, usbTitles)) {
+        return i18n.tr("settings.storage.location_usb", "USB Storage");
+    }
 
     NsApplicationContentMetaStatus statuses[64] = {};
     s32 count = 0;
@@ -188,6 +195,11 @@ std::string applicationStorageLocation(uint64_t titleId, const nxui::I18n& i18n)
 
     return std::string();
 #endif
+}
+
+std::string applicationStorageLocation(uint64_t titleId, const nxui::I18n& i18n) {
+    const auto usbTitles = switchu::nexus_usb::loadUsbTitleIds();
+    return applicationStorageLocation(titleId, i18n, usbTitles);
 }
 
 std::string formatAppOption(const std::string& title,
@@ -408,6 +420,7 @@ SettingsScreen::Tab settings::tabs::StorageTab::build(SettingsScreen& screen) {
     NsApplicationRecord records[1024] = {};
     s32 recordCount = 0;
     if (nsReady && R_SUCCEEDED(nsListApplicationRecord(records, 1024, 0, &recordCount)) && recordCount > 0) {
+        const auto usbTitles = switchu::nexus_usb::loadUsbTitleIds();
         for (int i = 0; i < recordCount; ++i) {
             uint64_t titleId = records[i].application_id;
             if (titleId == 0)
@@ -418,7 +431,7 @@ SettingsScreen::Tab settings::tabs::StorageTab::build(SettingsScreen& screen) {
             auto controlInfo = queryApplicationControlInfo(titleId);
             app.title = std::move(controlInfo.title);
             app.state = controlInfo.state;
-            app.location = applicationStorageLocation(titleId, i18n);
+            app.location = applicationStorageLocation(titleId, i18n, usbTitles);
             uint64_t sizeBytes = queryApplicationSize(titleId);
             if (sizeBytes > 0) {
                 app.sizeText = formatBytes(sizeBytes);

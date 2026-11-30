@@ -1,7 +1,13 @@
 #include "GameDetailsScreen.hpp"
+#include "DossierLogic.hpp"
+#include "DossierPaint.hpp"
 
 #include "themeshop/ThemeHttp.hpp"
 #include "core/GridModel.hpp"
+#include "core/PlatformCatalog.hpp"
+#include "gallery/GameArtworkStore.hpp"
+#include "steamgriddb/SteamGridDbManager.hpp"
+#include "steamgriddb/ArtworkCache.hpp"
 
 #include <nxui/core/GpuDevice.hpp>
 #include <nxui/core/I18n.hpp>
@@ -10,7 +16,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <utility>
@@ -28,20 +33,11 @@ std::string join(const std::vector<std::string>& values, const char* separator =
 }
 
 std::string metadataPlatformLabel(const std::string& slug) {
-    if (slug == "nintendo-switch") return "Nintendo Switch";
-    if (slug == "pc") return "PC";
-    if (slug == "playstation") return "PlayStation";
-    if (slug == "playstation-2") return "PlayStation 2";
-    if (slug == "playstation-3") return "PlayStation 3";
-    if (slug == "psp") return "PSP";
-    if (slug == "playstation-vita") return "PS Vita";
-    if (slug == "dreamcast") return "Dreamcast";
-    if (slug == "nintendo-64") return "Nintendo 64";
-    if (slug == "gamecube") return "GameCube";
-    if (slug == "wii") return "Wii";
-    if (slug == "nintendo-ds") return "Nintendo DS";
-    if (slug == "game-boy-advance") return "Game Boy Advance";
-    return slug;
+    if (slug.empty()) return {};
+    auto& i18n = nxui::I18n::instance();
+    const auto* p = platform::findBySlug(slug);
+    if (p) return i18n.tr(p->i18nKey, p->label);
+    return platform::label(slug);
 }
 
 std::string hours(float value) {
@@ -49,39 +45,6 @@ std::string hours(float value) {
     std::ostringstream stream;
     stream << std::fixed << std::setprecision(value < 10.f ? 1 : 0) << value << " h";
     return stream.str();
-}
-
-void drawStar(nxui::Renderer& ren, const nxui::Vec2& center, float outerRadius, const nxui::Color& color) {
-    const float innerRadius = outerRadius * 0.382f;
-    constexpr int kPoints = 5;
-    nxui::Vec2 outer[kPoints];
-    nxui::Vec2 inner[kPoints];
-    constexpr float kPi = 3.14159265358979323846f;
-    for (int i = 0; i < kPoints; ++i) {
-        float angleOuter = -kPi * 0.5f + i * (2.f * kPi / kPoints);
-        float angleInner = angleOuter + (kPi / kPoints);
-        outer[i] = { center.x + outerRadius * std::cos(angleOuter),
-                     center.y + outerRadius * std::sin(angleOuter) };
-        inner[i] = { center.x + innerRadius * std::cos(angleInner),
-                     center.y + innerRadius * std::sin(angleInner) };
-    }
-    for (int i = 0; i < kPoints; ++i) {
-        int prevInner = (i + kPoints - 1) % kPoints;
-        ren.drawTriangle(center, outer[i], inner[i], color);
-        ren.drawTriangle(center, inner[prevInner], outer[i], color);
-    }
-}
-
-
-nxui::Rect coverTextureSource(const nxui::Texture& texture, const nxui::Rect& destination) {
-    const float textureAspect = (float)texture.width() / (float)texture.height();
-    const float destinationAspect = destination.width / destination.height;
-    if (textureAspect > destinationAspect) {
-        const float width = texture.height() * destinationAspect;
-        return {(texture.width() - width) * 0.5f, 0.f, width, (float)texture.height()};
-    }
-    const float height = texture.width() / destinationAspect;
-    return {0.f, (texture.height() - height) * 0.5f, (float)texture.width(), height};
 }
 
 } // namespace
@@ -108,6 +71,10 @@ void GameDetailsScreen::openForGame(std::uint64_t titleId, std::string title,
     m_playTime = std::move(playTime);
     m_coverBytes = std::move(activeCover);
     m_coverTexture = {};
+    m_heroTexture = {};
+    m_logoTexture = {};
+    m_logoBounds = {};
+    m_localArt.reset();
     m_liveCover = liveCover;
     m_coverUploadPending = !m_coverBytes.empty();
     m_snapshot = {};
@@ -115,9 +82,12 @@ void GameDetailsScreen::openForGame(std::uint64_t titleId, std::string title,
     m_selectedScreenshot = 0;
     m_selectedAction = 0;
     m_summaryScrollLine = 0;
-    m_focusZone = FocusZone::Screenshots;
+    m_summaryExpanded = false;
+    m_focusZone = FocusZone::Actions;
     m_imageExpanded = false;
+    m_gesture.cancel();
     clearImages();
+    loadLocalArt();
     show();
     // One empty tab reserves the existing left rail for the cover and local
     // facts, while the custom content owns every visible interaction.
@@ -126,6 +96,8 @@ void GameDetailsScreen::openForGame(std::uint64_t titleId, std::string title,
     m_localOnly = m_metadataPlatform.empty();
     if (m_pool && !m_localOnly)
         m_client.load(*m_pool, m_searchTitle, m_metadataPlatform);
+    else
+        m_client.clear();
 }
 
 void GameDetailsScreen::buildTabs() {
@@ -133,12 +105,54 @@ void GameDetailsScreen::buildTabs() {
     m_tabs.push_back({"", {}});
 }
 
+void GameDetailsScreen::loadLocalArt() {
+    if (!m_pool) return;
+    {
+        auto state = std::make_shared<LocalArt>();
+        m_localArt = state;
+        state->future = m_pool->submit([state, titleId = m_titleId]() {
+            auto path = gallery::GameArtworkStore::pathFor(titleId, gallery::ArtworkKind::Background);
+            if (!path.empty()) state->hero = nxui::Texture::decodeFile(path, 1920);
+            if (!state->hero.valid() && SteamGridDbManager::hasArtwork(titleId))
+                state->hero = nxui::Texture::decodeFile(SteamGridDbManager::heroPath(titleId), 1920);
+            if (SteamGridDbManager::hasArtwork(titleId)) {
+                const long long canonicalGameId = SteamGridDbManager::resolvedGameId(titleId);
+                if (SteamGridDbManager::isLogoValidForGame(titleId, canonicalGameId)) {
+                    const std::string lpath = SteamGridDbManager::logoPath(titleId);
+                    auto cached = steamgriddb::artwork::decode(lpath, 640, 180, false);
+                    if (!cached.rgba.empty() && cached.width > 0 && cached.height > 0) {
+                        state->logo.rgba = std::move(cached.rgba);
+                        state->logo.width = cached.width;
+                        state->logo.height = cached.height;
+                        state->logo.status = nxui::DecodeStatus::Ok;
+                    } else {
+                        state->logo = nxui::Texture::decodeFile(lpath, 640);
+                    }
+                    if (state->logo.valid()) {
+                        const auto b = dossier::alphaBounds(state->logo.rgba.data(), state->logo.width, state->logo.height);
+                        if (b.valid) state->logoBounds = {(float)b.x, (float)b.y, (float)b.w, (float)b.h};
+                    }
+                }
+            }
+        });
+    }
+}
+
+void GameDetailsScreen::onHide() {
+    clearImages();
+    m_heroTexture = {};
+    m_logoTexture = {};
+    m_localArt.reset();
+}
+
 void GameDetailsScreen::resumeFromChild() {
+    loadLocalArt();
     show();
     m_tabIndex = 0;
     m_focusArea = FocusArea::Content;
     m_focusZone = FocusZone::Actions;
     m_selectedAction = 0;
+    m_gesture.cancel();
 }
 
 void GameDetailsScreen::updateSearchTitle(std::string searchTitle) {
@@ -148,9 +162,13 @@ void GameDetailsScreen::updateSearchTitle(std::string searchTitle) {
     m_localOnly = m_metadataPlatform.empty();
     if (m_pool && !m_localOnly)
         m_client.load(*m_pool, m_searchTitle, m_metadataPlatform);
+    else
+        m_client.clear();
 }
 
 void GameDetailsScreen::clearImages() {
+    for (const auto& [_, state] : m_images)
+        state->cancelled.store(true);
     if (m_gpu && !m_images.empty())
         m_gpu->waitIdle();
     m_images.clear();
@@ -158,23 +176,42 @@ void GameDetailsScreen::clearImages() {
 
 void GameDetailsScreen::queueImage(const std::string& url, int maxSide) {
     if (!m_pool || url.empty()) return;
+    const auto existing = m_images.find(url);
+    if (existing == m_images.end()) {
+        // Bound queued downloads plus decoded images waiting for upload. Ready
+        // textures and failures do not consume a worker/decoded-image slot.
+        constexpr std::size_t kMaxPendingImages = 4;
+        std::size_t pending = 0;
+        for (const auto& [_, state] : m_images) {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (state->phase == ImagePhase::Loading || state->phase == ImagePhase::Downloaded)
+                ++pending;
+        }
+        if (pending >= kMaxPendingImages) return;
+    }
     auto& slot = m_images[url];
     if (!slot) slot = std::make_shared<ImageState>();
     {
         std::lock_guard<std::mutex> lock(slot->mutex);
         if (slot->phase != ImagePhase::Idle) return;
         slot->phase = ImagePhase::Loading;
-        slot->maxSide = maxSide;
     }
-    slot->future = m_pool->submit([slot, url]() {
+    slot->future = m_pool->submit([slot, url, maxSide]() {
         try {
-            auto bytes = themeshop::http::getBytes(url);
+            if (slot->cancelled.load()) return;
+            themeshop::http::ThreadCancelGuard cancelGuard(&slot->cancelled);
+            const auto bytes = themeshop::http::getBytes(url);
+            if (slot->cancelled.load()) return;
+            auto decoded = bytes.empty() ? nxui::DecodedImage{}
+                : nxui::Texture::decodeMemory(bytes.data(), bytes.size(), maxSide);
+            if (slot->cancelled.load()) return;
             std::lock_guard<std::mutex> lock(slot->mutex);
-            slot->bytes = std::move(bytes);
-            slot->phase = slot->bytes.empty() ? ImagePhase::Failed : ImagePhase::Downloaded;
+            if (slot->cancelled.load()) return;
+            slot->decoded = std::move(decoded);
+            slot->phase = slot->decoded.valid() ? ImagePhase::Downloaded : ImagePhase::Failed;
         } catch (...) {
             std::lock_guard<std::mutex> lock(slot->mutex);
-            slot->bytes.clear();
+            slot->decoded = {};
             slot->phase = ImagePhase::Failed;
         }
     });
@@ -185,27 +222,34 @@ void GameDetailsScreen::syncImageUploads() {
     int uploads = 0;
     for (auto& [_, state] : m_images) {
         if (state->future.valid() && state->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-            try { state->future.get(); } catch (...) {}
+            try { state->future.get(); }
+            catch (...) {
+                std::lock_guard<std::mutex> lock(state->mutex);
+                if (state->phase == ImagePhase::Loading) state->phase = ImagePhase::Failed;
+            }
         }
-        std::vector<std::uint8_t> bytes;
-        int maxSide = 1024;
+        nxui::DecodedImage decoded;
         {
             std::lock_guard<std::mutex> lock(state->mutex);
             if (uploads >= 1 || state->phase != ImagePhase::Downloaded) continue;
-            bytes = state->bytes;
-            maxSide = state->maxSide;
+            decoded = std::move(state->decoded);
         }
-        if (bytes.empty()) continue;
+        if (!decoded.valid()) continue;
         ++uploads;
         nxui::Texture texture;
-        const bool ok = texture.loadFromMemory(*m_gpu, *m_renderer, bytes.data(), bytes.size(), maxSide);
+        const bool ok = texture.loadFromDecoded(*m_gpu, *m_renderer, decoded);
         std::lock_guard<std::mutex> lock(state->mutex);
         if (ok) {
             state->texture = std::move(texture);
             state->phase = ImagePhase::Ready;
         } else {
-            state->bytes.clear();
-            state->phase = ImagePhase::Failed;
+            if (nxui::isResourcePressure(texture.lastLoadStatus())) {
+                // Transient pressure: retain decoded image for bounded retry instead of permanently failing
+                state->decoded = std::move(decoded);
+                state->phase = ImagePhase::Downloaded;
+            } else {
+                state->phase = ImagePhase::Failed;
+            }
         }
     }
 }
@@ -243,76 +287,97 @@ void GameDetailsScreen::clampScreenshotSelection() {
     m_selectedScreenshot = std::clamp(m_selectedScreenshot, 0, (int)m_snapshot.screenshots.size() - 1);
 }
 
-nxui::Rect GameDetailsScreen::heroRect(const nxui::Rect& content) const {
-    return {content.x + 18.f, content.y + (m_metadataPlatform.empty() ? 75.f : 96.f),
-            content.width - 36.f, m_metadataPlatform.empty() ? 190.f : 169.f};
-}
-
-nxui::Rect GameDetailsScreen::thumbnailRect(const nxui::Rect& content, int index, int total) const {
-    const float gap = 12.f;
-    const float available = content.width - 36.f;
-    const int visible = std::max(1, std::min(5, total));
-    const float width = (available - gap * (visible - 1)) / visible;
-    return {content.x + 18.f + index * (width + gap), content.y + 276.f, width, 52.f};
-}
-
-nxui::Rect GameDetailsScreen::fitTexture(const nxui::Rect& rect, const nxui::Texture& texture) {
-    const float scale = std::min(rect.width / (float)texture.width(), rect.height / (float)texture.height());
-    const float width = texture.width() * scale;
-    const float height = texture.height() * scale;
-    return {rect.x + (rect.width - width) * 0.5f, rect.y + (rect.height - height) * 0.5f, width, height};
-}
-
-std::string GameDetailsScreen::ellipsize(nxui::Font* font, const std::string& text, float maxWidth, float scale) {
-    if (!font || text.empty() || font->measure(text).x * scale <= maxWidth) return text;
-    std::string result = text;
-    while (!result.empty() && font->measure(result + "...").x * scale > maxWidth)
-        result.pop_back();
-    return result.empty() ? "..." : result + "...";
-}
-
-std::vector<std::string> GameDetailsScreen::wrapText(nxui::Font* font, const std::string& text,
-                                                      float maxWidth, float scale, int maxLines) {
-    std::vector<std::string> lines;
-    if (!font || text.empty() || maxLines <= 0) return lines;
-    std::istringstream stream(text);
-    std::string word;
-    while (stream >> word) {
-        if (lines.empty()) lines.push_back(word);
-        else {
-            std::string candidate = lines.back() + " " + word;
-            if (font->measure(candidate).x * scale <= maxWidth) lines.back() = std::move(candidate);
-            else {
-                if ((int)lines.size() >= maxLines) {
-                    lines.back() = ellipsize(font, lines.back() + " " + word, maxWidth, scale);
-                    break;
-                }
-                lines.push_back(word);
-            }
-        }
-    }
-    return lines;
+dossier::Availability GameDetailsScreen::focusAvailability() const {
+    const bool failed = !m_localOnly && m_snapshot.phase == GameMetadataClient::Phase::Failed;
+    return {!m_snapshot.summary.empty() || !m_snapshot.storyline.empty() ||
+            !m_snapshot.gameModes.empty() || failed, !m_snapshot.screenshots.empty()};
 }
 
 void GameDetailsScreen::updateCustomContent(float) {
     if (!m_showing) {
         m_imageExpanded = false;
+        m_gesture.cancel();
         return;
     }
     const auto next = m_client.snapshot();
     if (next.revision != m_seenRevision) {
+        m_gesture.cancel();
         m_seenRevision = next.revision;
         m_snapshot = next;
         m_selectedScreenshot = 0;
         m_imageExpanded = false;
+        m_summaryExpanded = false;
+        m_summaryScrollLine = 0;
         clearImages();
     } else {
         m_snapshot = next;
     }
     clampScreenshotSelection();
+    m_focusZone = dossier::normalize(m_focusZone, focusAvailability());
+    if (m_focusZone != FocusZone::Summary) m_summaryExpanded = false;
+    if (m_localArt) {
+        if (!m_localArt->decoded) {
+            if (m_localArt->future.valid() &&
+                m_localArt->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                try { m_localArt->future.get(); } catch (...) {}
+                m_localArt->decoded = true;
+            }
+        }
+        if (m_localArt->decoded && m_gpu && m_renderer) {
+            m_logoBounds = m_localArt->logoBounds;
+            bool retryNeeded = false;
+            if (!m_localArt->heroLoaded) {
+                if (m_localArt->hero.valid()) {
+                    nxui::Texture tex;
+                    if (tex.loadFromDecoded(*m_gpu, *m_renderer, m_localArt->hero)) {
+                        m_heroTexture = std::move(tex);
+                        m_localArt->heroLoaded = true;
+                    } else if (tex.lastLoadStatus() == nxui::LoadStatus::AllocUnavailable ||
+                               tex.lastLoadStatus() == nxui::LoadStatus::BudgetRefused) {
+                        retryNeeded = true;
+                    } else {
+                        m_localArt->heroLoaded = true;
+                    }
+                } else {
+                    m_heroTexture = {};
+                    m_localArt->heroLoaded = true;
+                }
+            }
+
+            if (!m_localArt->logoLoaded) {
+                if (m_localArt->logo.valid()) {
+                    nxui::Texture tex;
+                    if (tex.loadFromDecoded(*m_gpu, *m_renderer, m_localArt->logo)) {
+                        m_logoTexture = std::move(tex);
+                        m_localArt->logoLoaded = true;
+                    } else if (tex.lastLoadStatus() == nxui::LoadStatus::AllocUnavailable ||
+                               tex.lastLoadStatus() == nxui::LoadStatus::BudgetRefused) {
+                        retryNeeded = true;
+                    } else {
+                        m_localArt->logoLoaded = true;
+                    }
+                } else {
+                    m_logoTexture = {};
+                    m_localArt->logoLoaded = true;
+                }
+            }
+
+            if (retryNeeded) {
+                if (++m_localArt->retryFrames > 60) {
+                    m_localArt.reset();
+                }
+            } else {
+                m_localArt.reset();
+            }
+        }
+    }
     syncLocalCover();
     if (m_snapshot.phase == GameMetadataClient::Phase::Ready) {
-        for (int i = 0; i < (int)m_snapshot.screenshots.size() && i < 5; ++i)
+        // The first screenshot is the stable fallback backdrop even when the
+        // thumbnail selection moves beyond the visible prefetch window.
+        if (!m_snapshot.screenshots.empty()) queueImage(m_snapshot.screenshots.front(), 1024);
+        const int first = std::max(0, m_selectedScreenshot - 3);
+        for (int i = first; i < (int)m_snapshot.screenshots.size() && i < first + 4; ++i)
             queueImage(m_snapshot.screenshots[(size_t)i], 1024);
         if (m_imageExpanded && !m_snapshot.screenshots.empty())
             queueImage(m_snapshot.screenshots[(size_t)m_selectedScreenshot], 1280);
@@ -322,11 +387,20 @@ void GameDetailsScreen::updateCustomContent(float) {
 
 bool GameDetailsScreen::handleCustomPressA() {
     if (m_focusZone == FocusZone::Actions) {
+        if (m_activateSfxCb) m_activateSfxCb();
         activateAction();
         return true;
     }
-    if (m_focusZone == FocusZone::Summary)
+    if (m_focusZone == FocusZone::Summary) {
+        if (!m_localOnly && m_snapshot.phase == GameMetadataClient::Phase::Failed && m_pool) {
+            m_client.load(*m_pool, m_searchTitle, m_metadataPlatform);
+            if (m_activateSfxCb) m_activateSfxCb();
+        } else if (m_summaryMaxScrollLine > 0) {
+            m_summaryExpanded = !m_summaryExpanded;
+            if (!m_summaryExpanded) m_summaryScrollLine = 0;
+        }
         return true;
+    }
     // Only a network failure is worth asking about again. A title the catalogue
     // does not have stays absent, and the service remembers that answer for a
     // day, so retrying it would spend a request to be told the same thing.
@@ -347,8 +421,12 @@ bool GameDetailsScreen::handleCustomPressB() {
     if (m_imageExpanded) {
         m_imageExpanded = false;
         if (m_navSfxCb) m_navSfxCb();
+    } else if (m_focusZone == FocusZone::Summary && m_summaryExpanded) {
+        m_summaryExpanded = false;
+        m_summaryScrollLine = 0;
     } else if (m_focusZone == FocusZone::Summary) {
-        m_focusZone = FocusZone::Screenshots;
+        m_gesture.cancel();
+        m_focusZone = FocusZone::Actions;
         m_summaryScrollLine = 0;
         if (m_navSfxCb) m_navSfxCb();
     } else {
@@ -358,78 +436,41 @@ bool GameDetailsScreen::handleCustomPressB() {
 }
 
 bool GameDetailsScreen::handleCustomNavUp() {
-    if (m_focusZone == FocusZone::Summary) {
-        if (m_summaryScrollLine > 0)
-            --m_summaryScrollLine;
-        else
-            m_focusZone = FocusZone::Screenshots;
-        if (m_navSfxCb) m_navSfxCb();
-    } else if (m_focusZone == FocusZone::Actions) {
-        if (m_selectedAction == 0)
-            m_focusZone = FocusZone::Screenshots;
-        else
-            --m_selectedAction;
-        if (m_navSfxCb) m_navSfxCb();
+    if (m_imageExpanded) return true;
+    if (m_focusZone == FocusZone::Summary && m_summaryExpanded) {
+        if (m_summaryScrollLine > 0) --m_summaryScrollLine;
+    } else {
+        m_focusZone = dossier::step(m_focusZone, focusAvailability(), -1);
+        if (m_focusZone != FocusZone::Summary) { m_summaryExpanded = false; m_summaryScrollLine = 0; }
     }
+    if (m_navSfxCb) m_navSfxCb();
     return true;
 }
-
 bool GameDetailsScreen::handleCustomNavDown() {
-    if (m_focusZone == FocusZone::Screenshots && !m_imageExpanded) {
-        m_focusZone = FocusZone::Summary;
-        if (m_navSfxCb) m_navSfxCb();
-    } else if (m_focusZone == FocusZone::Summary) {
-        ++m_summaryScrollLine;
-        if (m_navSfxCb) m_navSfxCb();
-    } else if (m_focusZone == FocusZone::Actions) {
-        const int maxAction = static_cast<int>(railActions().size()) - 1;
-        if (maxAction >= 0)
-            m_selectedAction = std::min(maxAction, m_selectedAction + 1);
-        if (m_navSfxCb) m_navSfxCb();
+    if (m_imageExpanded) return true;
+    if (m_focusZone == FocusZone::Summary && m_summaryExpanded) {
+        if (m_summaryScrollLine < m_summaryMaxScrollLine) ++m_summaryScrollLine;
+    } else {
+        m_focusZone = dossier::step(m_focusZone, focusAvailability(), 1);
+        if (m_focusZone != FocusZone::Summary) { m_summaryExpanded = false; m_summaryScrollLine = 0; }
     }
+    if (m_navSfxCb) m_navSfxCb();
     return true;
 }
-
 bool GameDetailsScreen::handleCustomNavLeft() {
-    if (!m_imageExpanded && m_focusZone == FocusZone::Summary) {
-        m_focusZone = FocusZone::Actions;
-        if (m_navSfxCb) m_navSfxCb();
-        return true;
-    }
-    if (!m_imageExpanded && m_focusZone == FocusZone::Screenshots) {
-        if (m_selectedScreenshot > 0) {
-            --m_selectedScreenshot;
-        } else {
-            m_focusZone = FocusZone::Actions;
-        }
-        if (m_navSfxCb) m_navSfxCb();
-        return true;
-    }
-    if (m_focusZone == FocusZone::Actions) return true;
-    if (!m_snapshot.screenshots.empty()) {
-        m_selectedScreenshot = (m_selectedScreenshot - 1 + (int)m_snapshot.screenshots.size())
-            % (int)m_snapshot.screenshots.size();
-        if (m_navSfxCb) m_navSfxCb();
-    }
+    if (m_focusZone == FocusZone::Actions && !m_imageExpanded)
+        m_selectedAction = std::max(0, m_selectedAction - 1);
+    else if (!m_snapshot.screenshots.empty() && m_focusZone == FocusZone::Screenshots)
+        m_selectedScreenshot = (m_selectedScreenshot + (int)m_snapshot.screenshots.size() - 1) % (int)m_snapshot.screenshots.size();
+    if (m_navSfxCb) m_navSfxCb();
     return true;
 }
-
 bool GameDetailsScreen::handleCustomNavRight() {
-    if (!m_imageExpanded && m_focusZone == FocusZone::Summary) {
-        m_focusZone = FocusZone::Screenshots;
-        if (m_navSfxCb) m_navSfxCb();
-        return true;
-    }
-    if (!m_imageExpanded && m_focusZone == FocusZone::Actions) {
-        m_focusZone = FocusZone::Screenshots;
-        if (m_navSfxCb) m_navSfxCb();
-        return true;
-    }
-    if (m_focusZone == FocusZone::Actions) return true;
-    if (!m_snapshot.screenshots.empty()) {
+    if (m_focusZone == FocusZone::Actions && !m_imageExpanded)
+        m_selectedAction = std::min((int)railActions().size() - 1, m_selectedAction + 1);
+    else if (!m_snapshot.screenshots.empty() && m_focusZone == FocusZone::Screenshots)
         m_selectedScreenshot = (m_selectedScreenshot + 1) % (int)m_snapshot.screenshots.size();
-        if (m_navSfxCb) m_navSfxCb();
-    }
+    if (m_navSfxCb) m_navSfxCb();
     return true;
 }
 
@@ -440,25 +481,18 @@ bool GameDetailsScreen::handleCustomNavRight() {
 std::vector<GameDetailsScreen::RailAction> GameDetailsScreen::railActions() const {
     auto& i18n = nxui::I18n::instance();
     std::vector<RailAction> actions;
-    actions.push_back({i18n.tr("dialog.icon_options_gallery", "Gallery"), m_openGalleryCb});
-    actions.push_back({i18n.tr("dialog.customize_active_art", "Active artwork"), m_showArtworkCb});
-    actions.push_back({i18n.tr("dialog.details_manage_mods", "Manage mods"), m_manageModsCb});
-    actions.push_back({i18n.tr("dialog.details_cheats", "Cheats"), m_cheatsCb});
+    actions.push_back({i18n.tr("dialog.icon_options_gallery", "Gallery"), m_openGalleryCb, dossier::Icon::Gallery});
+    actions.push_back({i18n.tr("dialog.customize_active_art", "Active artwork"), m_showArtworkCb, dossier::Icon::Artwork});
+    actions.push_back({i18n.tr("dialog.details_manage_mods", "Manage mods"), m_manageModsCb, dossier::Icon::Mods});
+    actions.push_back({i18n.tr("dialog.details_cheats", "Cheats"), m_cheatsCb, dossier::Icon::Cheats});
     if (!m_isGamePort) {
-        actions.push_back({i18n.tr("dialog.details_rename", "Rename"), m_renameCb});
+        actions.push_back({i18n.tr("dialog.details_rename", "Rename"), m_renameCb, dossier::Icon::Rename});
     }
     if (m_isGamePort) {
-        actions.push_back({i18n.tr("dialog.port_options", "Port options"), m_portOptionsCb});
+        actions.push_back({i18n.tr("dialog.port_options", "Port options"), m_portOptionsCb, dossier::Icon::Port});
     }
-    actions.push_back({i18n.tr("dialog.icon_options_delete", "Delete software"), m_deleteSoftwareCb});
+    actions.push_back({i18n.tr("dialog.icon_options_delete", "Delete software"), m_deleteSoftwareCb, dossier::Icon::Delete});
     return actions;
-}
-
-std::vector<std::string> GameDetailsScreen::actionLabels() const {
-    std::vector<std::string> labels;
-    for (const auto& action : railActions())
-        labels.push_back(action.label);
-    return labels;
 }
 
 void GameDetailsScreen::activateAction() {
@@ -481,279 +515,209 @@ std::string GameDetailsScreen::onlineStatusMessage() const {
     return i18n.tr("dialog.details_loading", "Loading game details...");
 }
 
+void GameDetailsScreen::currentAccessibilityParts(std::string& context, std::string& position,
+                                                   std::string& summary, bool& forceRepeat) const {
+    context.clear();
+    position.clear();
+    summary = currentAccessibilitySummary();
+    forceRepeat = false;
+}
+
+std::string GameDetailsScreen::synopsisText() const {
+    auto& tr = nxui::I18n::instance();
+    const auto parts = dossier::composeSynopsis(m_snapshot.summary, m_snapshot.storyline);
+    std::string text = parts.lead;
+    if (!parts.story.empty()) {
+        if (!text.empty()) text += "  ";
+        text += parts.story;
+    }
+    if (!m_snapshot.gameModes.empty()) {
+        if (!text.empty()) text += "  ";
+        text += tr.tr("dialog.details_game_modes", "Game modes") + ": " + join(m_snapshot.gameModes);
+    }
+    if (text.empty()) text = onlineStatusMessage();
+    return text;
+}
+
+std::string GameDetailsScreen::headingText() const {
+    return dossier::displayTitle(m_title, m_snapshot.title);
+}
+
 std::string GameDetailsScreen::currentAccessibilitySummary() const {
     auto& i18n = nxui::I18n::instance();
     if (m_imageExpanded)
         return i18n.tr("dialog.details_image_expanded", "Expanded gameplay image. Press B to return.");
-    if (m_localOnly || m_snapshot.phase != GameMetadataClient::Phase::Ready)
-        return m_title + ". " + onlineStatusMessage();
-    if (m_snapshot.screenshots.empty())
-        return m_title + ". " + onlineStatusMessage();
-    if (m_focusZone == FocusZone::Actions)
-        return i18n.tr("dialog.details_actions", "Left and right to select gameplay art. A to expand. B to return.");
-    if (m_focusZone == FocusZone::Summary)
-        return i18n.tr("dialog.details_description", "About this game");
-    return m_title + ". " + std::to_string(m_selectedScreenshot + 1) + " "
+    if (m_focusZone == FocusZone::Actions) {
+        const auto actions = railActions();
+        const std::string title = headingText();
+        if (m_selectedAction >= 0 && static_cast<std::size_t>(m_selectedAction) < actions.size())
+            return title + ". " + actions[static_cast<std::size_t>(m_selectedAction)].label;
+        return title;
+    }
+    if (m_focusZone == FocusZone::Summary) {
+        if (!m_localOnly && m_snapshot.phase == GameMetadataClient::Phase::Failed)
+            return onlineStatusMessage();
+        return i18n.tr("dialog.details_description", "About this game") + ". " + synopsisText();
+    }
+    if (m_snapshot.screenshots.empty()) return headingText() + ". " + onlineStatusMessage();
+    return headingText() + ". " + std::to_string(m_selectedScreenshot + 1) + " "
         + i18n.tr("accessibility.context.of", "of") + " "
         + std::to_string(m_snapshot.screenshots.size()) + ". "
         + i18n.tr("dialog.details_image_hint", "Press A to expand gameplay image.");
 }
 
+const nxui::Texture* GameDetailsScreen::cinematicBackdrop() const {
+    if (m_heroTexture.valid()) return &m_heroTexture;
+    if (!m_snapshot.screenshots.empty()) {
+        const auto* first = imageTexture(m_snapshot.screenshots.front());
+        if (first && dossier::isBackdropAspect(first->width(), first->height())) return first;
+    }
+    return nullptr;
+}
+
+const nxui::Texture* GameDetailsScreen::currentCoverTexture() const {
+    if (m_coverTexture.valid()) return &m_coverTexture;
+    return m_liveCover && m_liveCover->valid() ? m_liveCover : nullptr;
+}
+
 void GameDetailsScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect& panel,
-                                          const nxui::Rect& content, float opacity) {
+                                          const nxui::Rect&, float opacity) {
     if (!m_theme || !m_font || !m_smallFont) return;
-    auto& i18n = nxui::I18n::instance();
-    const nxui::Color primary = m_theme->textPrimary.withAlpha(opacity);
-    const nxui::Color secondary = m_theme->textSecondary.withAlpha(0.84f * opacity);
-    const nxui::Color subtle = m_theme->textSecondary.withAlpha(0.60f * opacity);
+    auto& tr = nxui::I18n::instance();
+    dossier::PaintInput<nxui::Texture> in;
+    in.panel = panel;
+    in.opacity = opacity;
+    in.cursor = m_theme->cursorNormal;
+    in.border = m_theme->panelBorder;
 
-    // The left rail is deliberately a "control deck", not an empty tab rail.
-    // Its first card is the exact texture the player sees on the home grid;
-    // the following actions replace the old intermediary + dialog.
-    const nxui::Rect rail = {panel.x + 18.f, panel.y + 18.f, 254.f, panel.height - 36.f};
-    ren.drawRoundedRect(rail, m_theme->panelBase.withAlpha(0.10f * opacity), 20.f);
-    ren.drawRoundedRectOutline(rail, m_theme->panelBorder.withAlpha(0.16f * opacity), 20.f, 1.f);
-    const nxui::Rect cover = {rail.x + 22.f, rail.y + 20.f, rail.width - 44.f, 218.f};
-    ren.drawRoundedRect(cover.expanded(4.f), m_theme->panelBase.withAlpha(0.20f * opacity), 16.f);
-    ren.drawRoundedRectOutline(cover.expanded(4.f), m_theme->panelBorder.withAlpha(0.26f * opacity), 16.f, 1.f);
-    if (m_coverTexture.valid()) {
-        ren.drawTextureRounded(&m_coverTexture, fitTexture(cover, m_coverTexture), 14.f,
-                               nxui::Color::white().withAlpha(opacity));
-    } else if (m_liveCover && m_liveCover->valid()) {
-        ren.drawTextureRounded(m_liveCover, fitTexture(cover, *m_liveCover), 14.f,
-                               nxui::Color::white().withAlpha(opacity));
-    } else {
-        ren.drawRoundedRect(cover, m_theme->background.withAlpha(0.42f * opacity), 14.f);
-        ren.drawText(i18n.tr("dialog.details_cover_loading", "Loading cover..."),
-                     {cover.x + 18.f, cover.y + cover.height * 0.48f}, m_smallFont, subtle, 0.68f);
+    // Backdrop: hero, else a wide first screenshot. Portrait art is contained.
+    in.hero = m_heroTexture.valid() ? &m_heroTexture : nullptr;
+    if (!in.hero && !m_snapshot.screenshots.empty()) {
+        const auto* first = imageTexture(m_snapshot.screenshots.front());
+        if (first && dossier::isBackdropAspect(first->width(), first->height())) in.hero = first;
     }
+    in.cover = m_coverTexture.valid() ? &m_coverTexture
+        : (m_liveCover && m_liveCover->valid() ? m_liveCover : nullptr);
+    in.logo = m_logoTexture.valid() ? &m_logoTexture : nullptr;
+    in.logoBounds = m_logoBounds;
+    in.title = headingText();
+    in.favorite = m_isFavorite;
 
-    const std::vector<std::string> actions = actionLabels();
-    constexpr float kActionsTop = 244.f;
-    constexpr float kActionRowH = 36.f;
-    for (int i = 0; i < (int)actions.size(); ++i) {
-        const nxui::Rect action = {rail.x + 18.f, rail.y + kActionsTop + i * kActionRowH, rail.width - 36.f, 32.f};
-        const bool selected = m_focusZone == FocusZone::Actions && m_selectedAction == i;
-        if (selected) {
-            ren.drawRoundedRect(action, m_theme->panelBase.withAlpha(0.20f * opacity), 11.f);
-            ren.drawRoundedRectOutline(action, m_theme->cursorNormal.withAlpha(0.76f * opacity), 11.f, 2.f);
-            m_focusCursor.moveTo(action, 10.f, 0.08f);
-        } else {
-            ren.drawRoundedRect(action, m_theme->panelBase.withAlpha(0.07f * opacity), 11.f);
-            ren.drawRoundedRectOutline(action, m_theme->panelBorder.withAlpha(0.14f * opacity), 11.f, 1.f);
-        }
-        ren.drawText(ellipsize(m_smallFont, actions[(size_t)i], action.width - 26.f, 0.68f),
-                     {action.x + 13.f, action.y + 9.f}, m_smallFont, selected ? primary : secondary, 0.64f);
+    std::string meta = join(m_snapshot.publishers);
+    if (!m_snapshot.releaseDate.empty()) { if (!meta.empty()) meta += "  ·  "; meta += m_snapshot.releaseDate.substr(0, 4); }
+    if (!m_metadataPlatform.empty()) { if (!meta.empty()) meta += "  ·  "; meta += metadataPlatformLabel(m_metadataPlatform); }
+    in.meta = meta;
+    in.metascore = m_snapshot.metascore;
+    in.metascoreLabel = "Metascore";
+    if (m_snapshot.userscore >= 0.f) {
+        std::ostringstream userScore;
+        userScore << std::fixed << std::setprecision(1) << m_snapshot.userscore;
+        in.userScore = tr.tr("dialog.details_user_score", "User") + " " + userScore.str();
     }
-    const float railX = rail.x + 22.f;
-    const float railW = rail.width - 44.f;
-    auto railFact = [&](float y, const std::string& label, const std::string& value) {
-        ren.drawText(label, {railX, y}, m_smallFont, subtle, 0.56f);
-        ren.drawText(ellipsize(m_smallFont, value.empty() ? "—" : value, railW, 0.66f),
-                     {railX, y + 17.f}, m_smallFont, secondary, 0.66f);
+    const auto tags = dossier::curatedTags(m_snapshot.genres, m_snapshot.themes);
+    for (std::size_t i = 0; i < std::min<std::size_t>(3, tags.size()); ++i) in.chips.push_back(tags[i]);
+
+    for (const auto& action : railActions()) {
+        in.actionLabels.push_back(action.label);
+        in.actionIcons.push_back(action.icon);
+    }
+    in.selectedAction = m_selectedAction;
+    in.focus = m_focusZone;
+
+    in.descriptionTitle = tr.tr("dialog.details_description", "About this game");
+    in.description = synopsisText();
+    in.readMore = tr.tr("dialog.details_read_more", "Read more");
+    in.descriptionExpanded = m_summaryExpanded;
+    in.scrollLine = m_summaryScrollLine;
+
+    in.selectedShot = m_selectedScreenshot;
+    for (const auto& url : m_snapshot.screenshots) in.shots.push_back(imageTexture(url));
+
+    in.timeTitle = tr.tr("dialog.details_time_to_beat", "Time to beat");
+    if (m_snapshot.hoursHastily > 0.f) in.timeFacts.emplace_back(tr.tr("dialog.details_hastily", "Hastily"), hours(m_snapshot.hoursHastily));
+    if (m_snapshot.hoursMain > 0.f) in.timeFacts.emplace_back(tr.tr("dialog.details_time_main", "Main"), hours(m_snapshot.hoursMain));
+    if (m_snapshot.hoursCompletionist > 0.f) in.timeFacts.emplace_back(tr.tr("dialog.details_completely", "Complete"), hours(m_snapshot.hoursCompletionist));
+    if (!m_displayVersion.empty()) in.localFacts.emplace_back(tr.tr("dialog.details_version", "Version"), m_displayVersion);
+    if (!m_playTime.empty()) in.localFacts.emplace_back(tr.tr("dialog.details_playtime", "Play time"), m_playTime);
+    if (!m_modSummary.empty()) in.localFacts.emplace_back(tr.tr("dialog.details_mods", "Mods"), m_modSummary);
+
+    in.imageExpanded = m_imageExpanded && !m_snapshot.screenshots.empty();
+    if (in.imageExpanded)
+        in.expanded = imageTexture(m_snapshot.screenshots[static_cast<std::size_t>(m_selectedScreenshot)]);
+    in.loadingText = tr.tr("dialog.details_loading", "Loading game details...");
+
+    const auto out = dossier::paint(ren, m_font, m_smallFont, in);
+    m_hitActions = out.actions;
+    m_hitThumbs = out.thumbs;
+    m_hitSummary = out.summary;
+    m_summaryMaxScrollLine = out.summaryMaxScroll;
+    m_summaryScrollLine = out.scrollLine;
+}
+bool GameDetailsScreen::handleCustomTouch(nxui::Input& input, const nxui::Rect&, const nxui::Rect&,
+                                          const nxui::Rect&) {
+    const float tx = input.touchX(), ty = input.touchY();
+    auto targetAt = [&](float x, float y) -> dossier::Target {
+        if (m_imageExpanded) return {static_cast<int>(TouchKind::Expanded), -1};
+        for (int i = 0; i < static_cast<int>(m_hitActions.size()); ++i)
+            if (m_hitActions[static_cast<std::size_t>(i)].contains(x, y))
+                return {static_cast<int>(TouchKind::Action), i};
+        for (const auto& [index, rect] : m_hitThumbs)
+            if (rect.contains(x, y)) return {static_cast<int>(TouchKind::Screenshot), index};
+        if (m_hitSummary.contains(x, y) && (!m_snapshot.summary.empty() || !m_snapshot.storyline.empty() ||
+            !m_snapshot.gameModes.empty() || (!m_localOnly && m_snapshot.phase == GameMetadataClient::Phase::Failed)))
+            return {static_cast<int>(TouchKind::Summary), -1};
+        return {};
     };
-    // Keep the facts in the rail's remaining space. A port adds one action
-    // ("Port options"), so the three fixed fact rows can crowd the panel;
-    // selecting the highest-priority facts that fit prevents both overlap
-    // and panel overflow.
-    const float actionsBottom = rail.y + kActionsTop + actions.size() * kActionRowH;
-    constexpr float kFactGap = 18.f;
-    constexpr float kFactRowH = 46.f;
-    const float factsAvailable = rail.bottom() - actionsBottom - kFactGap;
-    const int factCount = std::clamp((int)std::floor(factsAvailable / kFactRowH), 0, 3);
-    const float factsTop = actionsBottom + kFactGap;
-    // Play time comes before mods. When space is tight, the row dropped is
-    // the play time -- reported as a port whose dossier showed no play time
-    // at all while the grid badge showed 37 hours. "Mods: none detected" is
-    // the one worth losing of the two.
-    if (factCount >= 1)
-        railFact(factsTop, i18n.tr("dialog.details_version", "Version"), m_displayVersion);
-    if (factCount >= 2)
-        railFact(factsTop + kFactRowH, i18n.tr("dialog.details_playtime", "Play time"), m_playTime);
-    if (factCount >= 3)
-        railFact(factsTop + 2.f * kFactRowH, i18n.tr("dialog.details_mods", "Mods"), m_modSummary);
-
-    const nxui::Rect main = {panel.x + 292.f, panel.y + 10.f, panel.width - 312.f, panel.height - 20.f};
-    const std::string title = m_snapshot.title.empty() ? m_title : m_snapshot.title;
-    const std::string titleText = ellipsize(m_font, title, main.width - (m_isFavorite ? 270.f : 230.f), 1.08f);
-    ren.drawText(titleText, {main.x + 18.f, main.y + 18.f}, m_font, primary, 1.08f);
-    if (m_isFavorite) {
-        float titleW = m_font ? m_font->measure(titleText).x * 1.08f : 0.f;
-        drawStar(ren, {main.x + 24.f + titleW + 12.f, main.y + 32.f}, 9.f,
-                 nxui::Color(1.0f, 0.84f, 0.20f, 0.98f * opacity));
+    if (input.touchDown()) {
+        m_ignoreInitialTouchRelease = false;
+        m_gesture.down(targetAt(tx, ty), tx, ty, m_snapshot.revision);
+        return true;
     }
-    const float scoreX = main.right() - 256.f;
-    const bool onlineMatch = m_snapshot.phase == GameMetadataClient::Phase::Ready && m_snapshot.found;
-    const std::string publisherNames = join(m_snapshot.publishers);
-    const std::string source = onlineMatch
-        ? i18n.tr("dialog.details_publishers", "Publishers") + ": "
-            + (publisherNames.empty() ? "-" : publisherNames)
-        : i18n.tr("dialog.details_local", "Local software details");
-    ren.drawText(ellipsize(m_smallFont, source, scoreX - main.x - 28.f, 0.76f),
-                  {main.x + 20.f, main.y + 51.f}, m_smallFont, secondary, 0.76f);
-    if (!m_metadataPlatform.empty())
-        ren.drawText(ellipsize(m_smallFont, "Metadata platform: "
-                               + metadataPlatformLabel(m_metadataPlatform),
-                               scoreX - main.x - 28.f, 0.68f),
-                     {main.x + 20.f, main.y + 75.f}, m_smallFont, subtle, 0.68f);
-
-
-    auto scoreChip = [&](float x, const std::string& label, const std::string& value, bool enabled) {
-        const nxui::Rect chip = {x, main.y + 17.f, 112.f, 50.f};
-        ren.drawRoundedRect(chip, m_theme->panelBase.withAlpha((enabled ? 0.18f : 0.07f) * opacity), 12.f);
-        ren.drawRoundedRectOutline(chip, m_theme->panelBorder.withAlpha(0.20f * opacity), 12.f, 1.f);
-        ren.drawText(label, {chip.x + 10.f, chip.y + 7.f}, m_smallFont, subtle, 0.50f);
-        ren.drawText(value, {chip.x + 10.f, chip.y + 24.f}, m_font,
-                     enabled ? primary : subtle, 0.70f);
-    };
-    scoreChip(scoreX, "METASCORE", m_snapshot.metascore >= 0 ? std::to_string(m_snapshot.metascore) : "—",
-              m_snapshot.metascore >= 0);
-    std::ostringstream userScore;
-    if (m_snapshot.userscore >= 0.f) userScore << std::fixed << std::setprecision(1) << m_snapshot.userscore;
-    scoreChip(scoreX + 126.f, "USER", m_snapshot.userscore >= 0.f ? userScore.str() : "—",
-              m_snapshot.userscore >= 0.f);
-
-    if (m_imageExpanded && !m_snapshot.screenshots.empty()) {
-        m_focusCursor.setOpacity(0.f);
-        const nxui::Rect image = main.shrunk(26.f);
-        const auto& url = m_snapshot.screenshots[(size_t)m_selectedScreenshot];
-        if (const auto* texture = imageTexture(url)) {
-            ren.drawTextureRounded(texture, fitTexture(image, *texture), 18.f,
-                                   nxui::Color::white().withAlpha(opacity));
-        } else {
-            ren.drawRoundedRect(image, m_theme->panelBase.withAlpha(0.18f * opacity), 18.f);
-            ren.drawText(i18n.tr("dialog.details_loading", "Loading game details..."),
-                         {image.x + 28.f, image.y + image.height * 0.5f}, m_font, primary, 0.9f);
-        }
-        return;
+    if (input.isTouching()) {
+        m_gesture.move(tx, ty);
+        return true;
     }
-
-    // A large animated focus rectangle is useful for images and actions, but
-    // would cross the copy and fact-card boundaries while reading a synopsis.
-    m_focusCursor.setOpacity(m_focusZone == FocusZone::Summary ? 0.f : 1.f);
-    const nxui::Rect hero = heroRect(main);
-    if (m_snapshot.phase == GameMetadataClient::Phase::Ready && !m_snapshot.screenshots.empty()) {
-        const auto& url = m_snapshot.screenshots[(size_t)m_selectedScreenshot];
-        if (const auto* texture = imageTexture(url)) {
-            ren.drawTextureRounded(texture, fitTexture(hero, *texture), 15.f,
-                                   nxui::Color::white().withAlpha(opacity));
-        } else {
-            ren.drawRoundedRect(hero, m_theme->panelBase.withAlpha(0.14f * opacity), 15.f);
-        }
-        const int total = std::min(5, (int)m_snapshot.screenshots.size());
-        for (int i = 0; i < total; ++i) {
-            const nxui::Rect thumb = thumbnailRect(main, i, total);
-            const bool selected = i == m_selectedScreenshot;
-            ren.drawRoundedRect(thumb, m_theme->panelBase.withAlpha((selected ? 0.18f : 0.08f) * opacity), 9.f);
-            nxui::Rect imageRect = thumb.shrunk(3.f);
-            if (const auto* texture = imageTexture(m_snapshot.screenshots[(size_t)i])) {
-                // A thumbnail strip is a visual sequence, not a masonry wall.
-                // Fill one consistent 16:9 cell and crop only its edges so
-                // every card and the selection cursor stay on the same line.
-                ren.drawTextureRoundedSub(texture, coverTextureSource(*texture, imageRect), imageRect, 7.f,
-                                          nxui::Color::white().withAlpha(opacity));
-            }
-            ren.drawRoundedRectOutline(imageRect, (selected ? m_theme->cursorNormal : m_theme->panelBorder)
-                                      .withAlpha((selected ? 0.76f : 0.18f) * opacity), 9.f, selected ? 2.f : 1.f);
-            if (selected && m_focusZone == FocusZone::Screenshots)
-                m_focusCursor.moveTo(imageRect, 8.f, 0.08f);
-        }
-    } else {
-        ren.drawRoundedRect(hero, m_theme->panelBase.withAlpha(0.12f * opacity), 15.f);
-        ren.drawText(onlineStatusMessage(), {hero.x + 26.f, hero.y + hero.height * 0.48f},
-                     m_font, primary, 0.88f);
+    if (!input.touchUp()) return false;
+    const bool ignore = m_ignoreInitialTouchRelease;
+    m_ignoreInitialTouchRelease = false;
+    const auto target = m_gesture.up(targetAt(tx, ty), tx, ty, m_snapshot.revision, ignore);
+    if (!target.valid()) return true;
+    const TouchKind pressed = static_cast<TouchKind>(target.kind);
+    const int pressedIndex = target.index;
+    if (pressed == TouchKind::Expanded) {
+        m_imageExpanded = false;
+        if (m_navSfxCb) m_navSfxCb();
+        announceCurrentFocus();
+        return true;
     }
-
-    // Compact catalogue facts live in a two-line ribbon between the gameplay
-    // strip and the reading area. It keeps the dossier scan-friendly while the
-    // synopsis and story can use one controller-scrollable column below.
-    const float metadataY = main.y + 341.f;
-    const float metadataGap = 14.f;
-    const float metadataW = (main.width - 40.f - metadataGap) * 0.5f;
-    auto metadata = [&](float x, float y, const std::string& label, const std::string& value) {
-        const std::string text = label + ": " + (value.empty() ? "-" : value);
-        ren.drawText(ellipsize(m_smallFont, text, metadataW, 0.57f), {x, y},
-                     m_smallFont, subtle, 0.57f);
-    };
-    metadata(main.x + 20.f, metadataY, i18n.tr("dialog.details_release", "Release"),
-             m_snapshot.releaseDate);
-    metadata(main.x + 20.f + metadataW + metadataGap, metadataY,
-             i18n.tr("dialog.details_genres", "Genres"), join(m_snapshot.genres));
-    metadata(main.x + 20.f, metadataY + 19.f, i18n.tr("dialog.details_themes", "Themes"),
-             join(m_snapshot.themes));
-    metadata(main.x + 20.f + metadataW + metadataGap, metadataY + 19.f,
-             i18n.tr("dialog.details_game_modes", "Game modes"), join(m_snapshot.gameModes));
-
-    const float textY = main.y + 386.f;
-    const float factsY = main.bottom() - 76.f;
-    const std::string summary = m_snapshot.summary.empty()
-        ? i18n.tr("dialog.details_summary_pending", "A description will appear when the online catalogue has a match.")
-        : m_snapshot.summary;
-    const std::string storyline = m_snapshot.storyline.empty()
-        ? i18n.tr("dialog.details_story_pending", "The catalogue has no story for this game yet.")
-        : m_snapshot.storyline;
-    // Keep the facts as a fixed visual anchor.  The synopsis owns the remaining
-    // space and becomes a discreet, controller-scrollable reading area. The
-    // story is a second labelled section in that same reading flow, so neither
-    // text is silently truncated to fit a fixed card.
-    std::vector<std::pair<std::string, bool>> lines;
-    auto appendSection = [&](const std::string& heading, const std::string& body) {
-        lines.emplace_back(heading, true);
-        for (const auto& line : wrapText(m_smallFont, body, main.width - 40.f, 0.66f, 64))
-            lines.emplace_back(line, false);
-        lines.emplace_back("", false);
-    };
-    appendSection(i18n.tr("dialog.details_description", "About this game"), summary);
-    appendSection(i18n.tr("dialog.details_story", "Story"), storyline);
-    const nxui::Rect summaryClip = {main.x + 18.f, textY + 22.f, main.width - 36.f,
-                                    std::max(36.f, factsY - 24.f - (textY + 34.f))};
-    const int visibleLines = std::max(1, static_cast<int>((summaryClip.height - 4.f) / 19.f));
-    const int maxScrollLine = std::max(0, static_cast<int>(lines.size()) - visibleLines);
-    m_summaryScrollLine = std::clamp(m_summaryScrollLine, 0, maxScrollLine);
-    if (m_focusZone == FocusZone::Summary) {
-        ren.drawRoundedRectOutline(summaryClip.expanded(2.f),
-                                   m_theme->cursorNormal.withAlpha(0.56f * opacity),
-                                   8.f, 1.f);
-        if (maxScrollLine > 0) {
-            const float trackHeight = std::max(16.f, summaryClip.height - 12.f);
-            const float thumbHeight = std::max(12.f, trackHeight * visibleLines / (float)lines.size());
-            const float progress = maxScrollLine > 0 ? m_summaryScrollLine / (float)maxScrollLine : 0.f;
-            const nxui::Rect scrollThumb = {summaryClip.right() - 4.f,
-                                             summaryClip.y + 6.f + (trackHeight - thumbHeight) * progress,
-                                             2.f, thumbHeight};
-            ren.drawRoundedRect(scrollThumb, m_theme->cursorNormal.withAlpha(0.76f * opacity), 1.f);
+    if (pressed == TouchKind::Summary) {
+        m_focusZone = FocusZone::Summary;
+        if (!m_localOnly && m_snapshot.phase == GameMetadataClient::Phase::Failed) handleCustomPressA();
+        else if (m_summaryMaxScrollLine > 0) {
+            m_summaryExpanded = true;
+            m_summaryScrollLine = (m_summaryScrollLine + 3) % (m_summaryMaxScrollLine + 1);
         }
+        announceCurrentFocus();
+        return true;
     }
-    ren.pushClipRect(summaryClip);
-    for (int i = 0; i < visibleLines && m_summaryScrollLine + i < (int)lines.size(); ++i)
-        ren.drawText(lines[(size_t)(m_summaryScrollLine + i)].first,
-                     {main.x + 20.f, summaryClip.y + 3.f + i * 19.f}, m_smallFont,
-                     lines[(size_t)(m_summaryScrollLine + i)].second ? primary : secondary,
-                     lines[(size_t)(m_summaryScrollLine + i)].second ? 0.72f : 0.66f);
-    ren.popClipRect();
-
-    // The time estimates form one explicit group; without this heading the
-    // three hour values read as unrelated statistics.
-    ren.drawText(i18n.tr("dialog.details_time_to_beat", "Time to beat"),
-                 {main.x + 20.f, factsY - 20.f}, m_smallFont, subtle, 0.56f);
-
-    // The global controller-hint panel occupies the lower-right corner. Leave
-    // a quiet margin there so its glass never covers the final fact card.
-    const float factsRight = main.right() - 170.f;
-    const float factsWidth = std::max(180.f, factsRight - (main.x + 18.f));
-    const float factW = (factsWidth - 18.f) / 3.f;
-    auto fact = [&](int index, const std::string& label, const std::string& value) {
-        const nxui::Rect card = {main.x + 18.f + index * (factW + 9.f), factsY, factW, 60.f};
-        ren.drawRoundedRect(card, m_theme->panelBase.withAlpha(0.11f * opacity), 11.f);
-        ren.drawRoundedRectOutline(card, m_theme->panelBorder.withAlpha(0.16f * opacity), 11.f, 1.f);
-        ren.pushClipRect(card.shrunk(5.f));
-        ren.drawText(ellipsize(m_smallFont, label, card.width - 24.f, 0.50f),
-                     {card.x + 12.f, card.y + 9.f}, m_smallFont, subtle, 0.50f);
-        ren.drawText(ellipsize(m_smallFont, value.empty() ? "—" : value, card.width - 24.f, 0.69f),
-                     {card.x + 12.f, card.y + 29.f}, m_smallFont, primary, 0.69f);
-        ren.popClipRect();
-    };
-    fact(0, i18n.tr("dialog.details_hastily", "Hastily"), hours(m_snapshot.hoursHastily));
-    fact(1, i18n.tr("dialog.details_time_main", "Main"), hours(m_snapshot.hoursMain));
-    fact(2, i18n.tr("dialog.details_completely", "Complete"), hours(m_snapshot.hoursCompletionist));
+    if (pressed == TouchKind::Action) {
+        if (pressedIndex < 0 || static_cast<std::size_t>(pressedIndex) >= railActions().size()) return true;
+        m_focusZone = FocusZone::Actions;
+        m_summaryExpanded = false;
+        m_summaryScrollLine = 0;
+        m_selectedAction = pressedIndex;
+        if (m_activateSfxCb) m_activateSfxCb();
+        activateAction();
+        return true;
+    }
+    if (pressedIndex < 0 || static_cast<std::size_t>(pressedIndex) >= m_snapshot.screenshots.size()) return true;
+    m_focusZone = FocusZone::Screenshots;
+    m_summaryExpanded = false;
+    m_summaryScrollLine = 0;
+    m_selectedScreenshot = pressedIndex;
+    m_imageExpanded = true;
+    queueImage(m_snapshot.screenshots[static_cast<std::size_t>(pressedIndex)], 1280);
+    if (m_activateSfxCb) m_activateSfxCb();
+    announceCurrentFocus();
+    return true;
 }

@@ -21,6 +21,11 @@ inline constexpr float kCardFirstX = 136.f;
 inline constexpr float kCardRadius = 26.f;
 inline constexpr float kCardLift = 7.f;
 
+// Top bar circle centres (moved here from CardsChrome.cpp so touch hit testing
+// and drawing share one source of truth).
+inline constexpr float kMenuX = 134.f, kDiscordX = 219.f, kSortX = 304.f, kPillRight = 872.f;
+inline constexpr float kBellX = 908.f, kMusicX = 976.f, kPowerX = 1061.f, kGearX = 1146.f;
+
 inline const nxui::Rect kPanel{186.f, 503.f, 907.f, 207.f};
 inline constexpr float kPanelRadius = 35.f;
 

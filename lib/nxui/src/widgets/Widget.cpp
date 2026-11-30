@@ -8,6 +8,13 @@ namespace nxui {
 
 Widget::~Widget() {
     FocusManager::forgetWidget(this);
+    clearCustomNavigation();
+    for (Widget* source : m_customNavSources) {
+        if (source) {
+            source->removeCustomNavigationTarget(this);
+        }
+    }
+    m_customNavSources.clear();
 }
 
 // Tree
@@ -91,13 +98,71 @@ Rect Widget::contentRect() const {
 
 // Custom navigation
 
+void Widget::addCustomNavSource(Widget* source) {
+    if (!source || source == this) return;
+    if (std::find(m_customNavSources.begin(), m_customNavSources.end(), source) == m_customNavSources.end()) {
+        m_customNavSources.push_back(source);
+    }
+}
+
+void Widget::removeCustomNavSource(Widget* source) {
+    if (!source) return;
+    auto it = std::find(m_customNavSources.begin(), m_customNavSources.end(), source);
+    if (it != m_customNavSources.end()) {
+        m_customNavSources.erase(it);
+    }
+}
+
 void Widget::setCustomNavigation(FocusDirection dir, Widget* target) {
-    m_customNav[static_cast<int>(dir)] = target;
+    const int dirKey = static_cast<int>(dir);
+    auto it = m_customNav.find(dirKey);
+    Widget* oldTarget = (it != m_customNav.end()) ? it->second : nullptr;
+
+    if (oldTarget == target) return;
+
+    if (oldTarget) {
+        bool stillPoints = false;
+        for (const auto& [d, t] : m_customNav) {
+            if (d != dirKey && t == oldTarget) {
+                stillPoints = true;
+                break;
+            }
+        }
+        if (!stillPoints) {
+            oldTarget->removeCustomNavSource(this);
+        }
+    }
+
+    if (target) {
+        m_customNav[dirKey] = target;
+        target->addCustomNavSource(this);
+    } else {
+        m_customNav.erase(dirKey);
+    }
 }
 
 Widget* Widget::getCustomNavigation(FocusDirection dir) const {
     auto it = m_customNav.find(static_cast<int>(dir));
     return (it != m_customNav.end()) ? it->second : nullptr;
+}
+
+void Widget::clearCustomNavigation() {
+    for (const auto& [dir, target] : m_customNav) {
+        if (target) {
+            target->removeCustomNavSource(this);
+        }
+    }
+    m_customNav.clear();
+}
+
+void Widget::removeCustomNavigationTarget(Widget* target) {
+    if (!target) return;
+    for (auto it = m_customNav.begin(); it != m_customNav.end(); ) {
+        if (it->second == target)
+            it = m_customNav.erase(it);
+        else
+            ++it;
+    }
 }
 
 // Actions

@@ -73,7 +73,8 @@ public:
         std::uint64_t titleId,
         const std::string& title,
         const std::string& query,
-        SteamGridDbManager::ArtworkKind kind);
+        SteamGridDbManager::ArtworkKind kind,
+        const std::string& fallbackTitle = "");
 
     /// Applies a candidate selected from the picker (downloads & prepares cache).
     static bool applyCandidate(
@@ -97,7 +98,8 @@ public:
         bool boxArt = true,
         bool titlePics = true,
         bool force = false,
-        const std::atomic<bool>* cancel = nullptr);
+        const std::atomic<bool>* cancel = nullptr,
+        const std::string& fallbackTitle = "");
 
     /// Batch operation for Settings > Pictures > Save every picture now / Download all again.
     static void runSaveAll(
@@ -110,7 +112,8 @@ public:
         std::atomic<int>& done,
         std::atomic<int>& total,
         std::atomic<int>& saved,
-        std::atomic<bool>& stop);
+        std::atomic<bool>& stop,
+        const std::string& language = "auto");
 };
 
 } // namespace cards

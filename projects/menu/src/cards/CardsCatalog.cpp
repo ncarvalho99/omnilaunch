@@ -168,7 +168,7 @@ void CardsCatalog::setPage(int page, const AppConfig& config) {
             c.author = hb.author;
             c.version = hb.version;
             c.app.title = hb.name.empty() ? std::filesystem::path(c.homebrewPath).stem().string() : hb.name;
-            c.app.englishTitle = c.author;
+            c.app.englishTitle = c.app.title;
             c.app.titleId = pg::homebrewId(c.homebrewPath);
             c.app.title = config.customTitle(c.app.titleId, c.app.title);
             c.app.kind = GridEntryKind::Application;

@@ -4,6 +4,7 @@
 #include "core/DebugLog.hpp"
 #include "ClientKey.hpp"
 #include "services/NetRuntime.hpp"
+#include <switchu/service_endpoints.hpp>
 
 #include <curl/curl.h>
 #include <switch.h>
@@ -37,29 +38,7 @@ std::string resultToString(Result rc) {
 }
 
 bool isOfficialHost(const std::string& url) {
-    if (url.size() < 8) return false;
-    const char* expectedScheme = "https://";
-    for (size_t i = 0; i < 8; ++i) {
-        char c = url[i];
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
-        if (c != expectedScheme[i]) return false;
-    }
-
-    const size_t hostStart = 8;
-    const size_t hostEnd = url.find_first_of("/:?#", hostStart);
-    std::string host = (hostEnd == std::string::npos)
-        ? url.substr(hostStart)
-        : url.substr(hostStart, hostEnd - hostStart);
-
-    for (char& c : host) {
-        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + ('a' - 'A'));
-    }
-
-    return (host == "gallery.nclabs.dev" ||
-            host == "switchu-api.nclabs.dev" ||
-            host == "omnilaunch-api.nclabs.dev" ||
-            host == "themes.nclabs.dev" ||
-            host == "ytdl.nclabs.dev");
+    return switchu::endpoints::isOfficialDestination(url);
 }
 
 bool runtimeInitializedLocked() {
@@ -101,11 +80,40 @@ void ensureInternetConnectionReady(const std::string& url) {
     }
 }
 
-size_t appendResponse(char* data, size_t size, size_t count, void* userData) {
+struct ResponseBuffer {
+    std::vector<std::uint8_t> bytes;
+    std::size_t limit = 0; // 0 means unbounded
+    bool exceeded = false;
+    bool badAlloc = false;
+};
+
+size_t appendResponse(char* data, size_t size, size_t count, void* userData) noexcept {
+    auto* response = static_cast<ResponseBuffer*>(userData);
+    if (!response || !data)
+        return 0;
+    if (size && count > static_cast<size_t>(-1) / size) {
+        response->exceeded = true;
+        return 0;
+    }
     const size_t bytes = size * count;
-    auto* response = static_cast<std::string*>(userData);
-    response->append(data, bytes);
-    return bytes;
+    if (bytes == 0)
+        return 0;
+    if (response->limit && (response->bytes.size() > response->limit ||
+                            bytes > response->limit - response->bytes.size())) {
+        response->exceeded = true;
+        return 0;
+    }
+    try {
+        const auto* udata = reinterpret_cast<const std::uint8_t*>(data);
+        response->bytes.insert(response->bytes.end(), udata, udata + bytes);
+        return bytes;
+    } catch (const std::bad_alloc&) {
+        response->badAlloc = true;
+        return 0;
+    } catch (...) {
+        response->badAlloc = true;
+        return 0;
+    }
 }
 
 struct BytesProgressContext {
@@ -188,15 +196,18 @@ std::vector<std::uint8_t> performRequestBytes(const std::string& url,
                                               const std::list<std::string>& headers,
                                               const themeshop::http::ProgressCallback& onProgress,
                                               const themeshop::http::CancelScope::Token& token,
-                                              const std::string& postBody = "") {
+                                              const std::string& postBody = "",
+                                              std::size_t maxBytes = 0) {
     CURL* request = curl_easy_init();
     if (!request)
         throw std::runtime_error("Could not create HTTP request");
 
     const bool official = isOfficialHost(url);
-    std::string response;
+    const bool sendAuth = switchu::endpoints::shouldForwardClientCredentials(url);
+    ResponseBuffer response;
+    response.limit = maxBytes;
     curl_easy_setopt(request, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(request, CURLOPT_FOLLOWLOCATION, official ? 0L : 1L);
+    curl_easy_setopt(request, CURLOPT_FOLLOWLOCATION, (official || sendAuth) ? 0L : 1L);
     curl_easy_setopt(request, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(request, CURLOPT_CONNECTTIMEOUT, 4L);
     curl_easy_setopt(request, CURLOPT_TIMEOUT, 30L);
@@ -218,14 +229,14 @@ std::vector<std::uint8_t> performRequestBytes(const std::string& url,
     struct curl_slist* requestHeaders = nullptr;
     for (const auto& header : headers)
         requestHeaders = curl_slist_append(requestHeaders, header.c_str());
-    if (official && switchu::auth::kClientKey && switchu::auth::kClientKey[0] != '\0') {
+    if (sendAuth && switchu::auth::kClientKey && switchu::auth::kClientKey[0] != '\0') {
         const std::string authHeader = std::string("X-SwitchU-Key: ") + switchu::auth::kClientKey;
         requestHeaders = curl_slist_append(requestHeaders, authHeader.c_str());
         const std::string authHeader2 = std::string("X-OmniLaunch-Key: ") + switchu::auth::kClientKey;
         requestHeaders = curl_slist_append(requestHeaders, authHeader2.c_str());
         DebugLog::log("[http] Official keys attached for %s", url.c_str());
-    } else if (official) {
-        DebugLog::log("[http] WARNING: official host %s requested without client key!", url.c_str());
+    } else if (sendAuth) {
+        DebugLog::log("[http] WARNING: authenticated host %s requested without client key!", url.c_str());
     }
     if (requestHeaders)
         curl_easy_setopt(request, CURLOPT_HTTPHEADER, requestHeaders);
@@ -237,6 +248,12 @@ std::vector<std::uint8_t> performRequestBytes(const std::string& url,
         curl_easy_cleanup(request);
         if (result == CURLE_ABORTED_BY_CALLBACK && progressContext.abortedByCancel)
             throw themeshop::http::Cancelled();
+        if (progressContext.cancelled())
+            throw themeshop::http::Cancelled();
+        if (response.exceeded)
+            throw themeshop::http::ExceededLimit(maxBytes);
+        if (response.badAlloc)
+            throw themeshop::http::AllocationFailure();
         throw std::runtime_error(std::string("HTTP request failed: ") + curl_easy_strerror(result));
     }
 
@@ -244,16 +261,17 @@ std::vector<std::uint8_t> performRequestBytes(const std::string& url,
     curl_easy_getinfo(request, CURLINFO_RESPONSE_CODE, &statusCode);
     curl_easy_cleanup(request);
     if (statusCode < 200 || statusCode >= 300) {
-        throw std::runtime_error("HTTP error " + std::to_string(statusCode));
+        throw themeshop::http::HttpError(statusCode);
     }
 
-    return std::vector<std::uint8_t>(response.begin(), response.end());
+    return std::move(response.bytes);
 }
 
 std::vector<std::uint8_t> performBytes(const std::string& url,
                                        const std::list<std::string>& headers,
                                        const themeshop::http::ProgressCallback& onProgress = {},
-                                       const std::string& postBody = "") {
+                                       const std::string& postBody = "",
+                                       std::size_t maxBytes = 0) {
     // Taken before the mutex: a request queued behind another one still
     // belongs to the scope that issued it.
     const auto token = g_cancelScope.begin();
@@ -273,13 +291,19 @@ std::vector<std::uint8_t> performBytes(const std::string& url,
             }
 
             ensureInternetConnectionReady(url);
-            auto bytes = performRequestBytes(url, headers, onProgress, token, postBody);
+            auto bytes = performRequestBytes(url, headers, onProgress, token, postBody, maxBytes);
             if (attempt > 1) {
                 DebugLog::log("[themeshop] request recovered on retry %d: %s", attempt, url.c_str());
             }
             return bytes;
         } catch (const themeshop::http::Cancelled&) {
             DebugLog::log("[themeshop] request cancelled: %s", url.c_str());
+            throw;
+        } catch (const themeshop::http::ExceededLimit&) {
+            DebugLog::log("[themeshop] request exceeded size limit (%zu bytes): %s", maxBytes, url.c_str());
+            throw;
+        } catch (const std::bad_alloc&) {
+            DebugLog::log("[themeshop] request memory allocation failed: %s", url.c_str());
             throw;
         } catch (const std::exception& ex) {
             lastError = ex.what();
@@ -357,6 +381,44 @@ std::vector<std::uint8_t> getBytes(const std::string& url,
     return performBytes(url, headers, onProgress);
 }
 
+std::vector<std::uint8_t> getBytesLimited(const std::string& url, std::size_t maxBytes,
+                                         const std::list<std::string>& headers) {
+    if (maxBytes == 0)
+        throw std::invalid_argument("HTTP response size limit must be positive");
+    return performBytes(url, headers, {}, "", maxBytes);
+}
+
+HttpResult getBytesResult(const std::string& url, std::size_t maxBytes,
+                          const std::list<std::string>& headers,
+                          const ProgressCallback& onProgress) {
+    HttpResult res;
+    try {
+        res.bytes = performBytes(url, headers, onProgress, "", maxBytes);
+        res.status = ResultStatus::Ok;
+        res.httpCode = 200;
+    } catch (const Cancelled&) {
+        res.status = ResultStatus::Cancelled;
+        res.error = "Request cancelled";
+    } catch (const ExceededLimit& ex) {
+        res.status = ResultStatus::ExceededLimit;
+        res.error = ex.what();
+    } catch (const std::bad_alloc&) {
+        res.status = ResultStatus::AllocationFailure;
+        res.error = "Memory allocation failure";
+    } catch (const themeshop::http::HttpError& ex) {
+        res.status = ResultStatus::HttpError;
+        res.httpCode = ex.code();
+        res.error = ex.what();
+    } catch (const std::exception& ex) {
+        res.status = ResultStatus::NetworkError;
+        res.error = ex.what();
+    } catch (...) {
+        res.status = ResultStatus::NetworkError;
+        res.error = "Unknown error";
+    }
+    return res;
+}
+
 std::uint64_t getToFile(const std::string& url,
                         const std::string& destinationPath,
                         const std::function<void(std::uint64_t, std::uint64_t)>& onProgress,
@@ -385,6 +447,7 @@ std::uint64_t getToFile(const std::string& url,
                 throw std::runtime_error("Could not create HTTP request");
 
             const bool official = isOfficialHost(url);
+            const bool sendAuth = switchu::endpoints::shouldForwardClientCredentials(url);
             FileWriteContext writeCtx;
             writeCtx.out = out;
             writeCtx.onProgress = &onProgress;
@@ -392,7 +455,7 @@ std::uint64_t getToFile(const std::string& url,
             writeCtx.userCancel = cancel;
             const std::string agent = std::string("SwitchU/") + SWITCHU_VERSION;
             curl_easy_setopt(request, CURLOPT_URL, url.c_str());
-            curl_easy_setopt(request, CURLOPT_FOLLOWLOCATION, official ? 0L : 1L);
+            curl_easy_setopt(request, CURLOPT_FOLLOWLOCATION, (official || sendAuth) ? 0L : 1L);
             curl_easy_setopt(request, CURLOPT_NOSIGNAL, 1L);
             curl_easy_setopt(request, CURLOPT_CONNECTTIMEOUT, 4L);
             // Large packages have no total timeout, but the transfer callback
@@ -410,13 +473,15 @@ std::uint64_t getToFile(const std::string& url,
             curl_easy_setopt(request, CURLOPT_XFERINFODATA, &writeCtx);
 
             struct curl_slist* requestHeaders = nullptr;
-            if (official && switchu::auth::kClientKey && switchu::auth::kClientKey[0] != '\0') {
+            if (sendAuth && switchu::auth::kClientKey && switchu::auth::kClientKey[0] != '\0') {
                 const std::string authHeader = std::string("X-SwitchU-Key: ") + switchu::auth::kClientKey;
                 requestHeaders = curl_slist_append(requestHeaders, authHeader.c_str());
+                const std::string authHeader2 = std::string("X-OmniLaunch-Key: ") + switchu::auth::kClientKey;
+                requestHeaders = curl_slist_append(requestHeaders, authHeader2.c_str());
                 curl_easy_setopt(request, CURLOPT_HTTPHEADER, requestHeaders);
                 DebugLog::log("[http] Official key attached for download %s", url.c_str());
-            } else if (official) {
-                DebugLog::log("[http] WARNING: official download %s requested without client key!", url.c_str());
+            } else if (sendAuth) {
+                DebugLog::log("[http] WARNING: authenticated download %s requested without client key!", url.c_str());
             }
 
             const CURLcode result = curl_easy_perform(request);
@@ -443,6 +508,11 @@ std::uint64_t getToFile(const std::string& url,
             std::fclose(out);
             std::remove(destinationPath.c_str());
             DebugLog::log("[themeshop] package download cancelled: %s", url.c_str());
+            throw;
+        } catch (const std::bad_alloc&) {
+            std::fclose(out);
+            std::remove(destinationPath.c_str());
+            DebugLog::log("[themeshop] package download memory allocation failed: %s", url.c_str());
             throw;
         } catch (const std::exception& ex) {
             std::fclose(out);
@@ -478,7 +548,8 @@ std::string postJson(const std::string& url,
 // ── Connection test (HomeNX G4, C-NET-7) ────────────────────────────────────
 namespace {
 
-constexpr const char* kSpeedBase = "https://themes.nclabs.dev/speedtest/";
+constexpr const char* kSpeedBase = switchu::endpoints::kSpeedtestBase;
+constexpr const char* kLegacySpeedBase = switchu::endpoints::kLegacySpeedtestBase;
 constexpr curl_off_t kUploadBytes = 32ll * 1024 * 1024; // server accepts up to 40 MiB
 
 struct SpeedCtx {
@@ -580,6 +651,12 @@ SpeedProbeResult speedProbe(SpeedProbeKind kind, long limitMs, const std::atomic
 
     CURLcode rc = curl_easy_perform(c);
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &res.status);
+    if ((rc != CURLE_OK || res.status == 404) && !ctx.stop()) {
+        const std::string legacyUrl = std::string(kLegacySpeedBase) + path;
+        curl_easy_setopt(c, CURLOPT_URL, legacyUrl.c_str());
+        rc = curl_easy_perform(c);
+        curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &res.status);
+    }
     if (kind == SpeedProbeKind::Ping && rc == CURLE_OK && res.status == 204) {
         // The first request paid for DNS, TCP and TLS; the round trip is the
         // best of a few more on the same connection.

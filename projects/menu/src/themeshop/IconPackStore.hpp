@@ -13,9 +13,12 @@
 // The catalogue (icons.json) sits beside the theme catalogue on the project's
 // server. Its entries are mapped onto ThemeCatalogClient::Entry so the shop
 // grid, previews and detail sheet draw them exactly like themes.
+#include <switchu/service_endpoints.hpp>
+
 namespace iconstore {
 
-constexpr const char* kCatalogUrl = "https://themes.nclabs.dev/icons.json";
+constexpr const char* kCatalogUrl = switchu::endpoints::kIconsCatalogUrl;
+constexpr const char* kLegacyCatalogUrl = switchu::endpoints::kLegacyIconsCatalogUrl;
 
 struct Catalog {
     bool ok = false;

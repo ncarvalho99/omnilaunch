@@ -35,20 +35,30 @@ std::string CardsArt::coverPath(std::uint64_t titleId) {
     char lower[17];
     std::snprintf(upper, sizeof(upper), "%016llX", static_cast<unsigned long long>(titleId));
     std::snprintf(lower, sizeof(lower), "%016llx", static_cast<unsigned long long>(titleId));
-    // Same places, same order as the Classic flow covers (IconGrid.cpp
-    // resolveFlowCoverPath): OmniLaunch covers, app covers, game_art, sLaunch.
+    // Directory-first order: custom game_art/ takes absolute precedence over covers/
     static const char* const kExts[] = {".jpg", ".png", ".jpeg"};
     for (const char* ext : kExts) {
         for (const char* id : {upper, lower}) {
-            const std::string candidates[] = {
-                std::string("sdmc:/config/OmniLaunch/covers/") + id + ext,
-                std::string("sdmc:/switch/OmniLaunch/covers/") + id + ext,
-                std::string("sdmc:/config/OmniLaunch/game_art/") + id + "/cover" + ext,
-                std::string("sdmc:/slaunch/covers/") + id + ext,
-            };
-            for (const auto& p : candidates)
-                if (isFile(p))
-                    return p;
+            const std::string p = std::string("sdmc:/config/OmniLaunch/game_art/") + id + "/cover" + ext;
+            if (isFile(p)) return p;
+        }
+    }
+    for (const char* ext : kExts) {
+        for (const char* id : {upper, lower}) {
+            const std::string p = std::string("sdmc:/config/OmniLaunch/covers/") + id + ext;
+            if (isFile(p)) return p;
+        }
+    }
+    for (const char* ext : kExts) {
+        for (const char* id : {upper, lower}) {
+            const std::string p = std::string("sdmc:/switch/OmniLaunch/covers/") + id + ext;
+            if (isFile(p)) return p;
+        }
+    }
+    for (const char* ext : kExts) {
+        for (const char* id : {upper, lower}) {
+            const std::string p = std::string("sdmc:/slaunch/covers/") + id + ext;
+            if (isFile(p)) return p;
         }
     }
     const std::string sgdb = SteamGridDbManager::coverPath(titleId);
@@ -108,7 +118,7 @@ void CardsArt::request(nxui::ThreadPool& pool, std::uint64_t titleId, int kind) 
         job.future = pool.submit([image, snap, cancelled, titleId, kind, coverBg]() {
             if (cancelled->load())
                 return;
-            std::string path = kind == 2 ? SteamGridDbManager::logoPath(titleId)
+            std::string path = kind == 2 ? SteamGridDbManager::validLogoPath(titleId)
                              : kind == 1 ? (coverBg ? coverPath(titleId) : heroPath(titleId))
                              : coverPath(titleId);
             if (path.empty() || cancelled->load())

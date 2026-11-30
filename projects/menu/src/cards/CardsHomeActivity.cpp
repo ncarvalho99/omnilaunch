@@ -22,6 +22,7 @@
 #include <switchu/control_cache.hpp>
 #include <switchu/sd_commit.hpp>
 #include <switchu/smi_protocol.hpp>
+#include <switchu/title_footprint.hpp>
 #endif
 #include <nxui/Application.hpp>
 #include <nxui/core/Animation.hpp>
@@ -189,8 +190,11 @@ bool CardsHomeActivity::saveLeaveFrame(nxui::Renderer& ren) {
     int width = 0;
     int height = 0;
     if (!ren.downloadFramebufferRgba(rgba, width, height, false)) {
-        DebugLog::log("[cards] framebuffer download failed");
-        return false;
+        // Fall back to half resolution if full-res allocation failed under transient memory pressure
+        if (!ren.downloadFramebufferRgba(rgba, width, height, true)) {
+            DebugLog::log("[cards] framebuffer download failed");
+            return false;
+        }
     }
 
     LeaveFrameSession session;
@@ -520,14 +524,14 @@ bool CardsHomeActivity::onCreate() {
         m_panelZone = false;
         // Settings > Lock screen > Music on the lock screen (HomeNX lockMusic).
         if (!m_core.config().cards.lockMusic)
-            m_audio.stopAll();
+            m_audio.suspendForLifecycle();
     });
     m_lock.onUnlocked([this]() {
         // The extra presses of an unlock mash must not reach the Cards view
         // (L opened Discord on its own): wait until every button is released.
         m_waitRelease = true;
-        if (m_core.config().musicEnabled && m_audioStarted && !m_audio.isPlaying())
-            m_audio.play();
+        if (m_audioStarted)
+            m_core.audioServices().resumeAfterLock(m_core.config());
         m_audio.playSfx(Sfx::ModalHide);
     });
 
@@ -601,10 +605,12 @@ bool CardsHomeActivity::onCreate() {
             m_page = m_leaveSession.page;
     }
     m_art.setConfig(&m_core.config());
-    startWallpaper(m_core.config().cards.shuffleWall);
+    if (!m_core.config().safeMode())
+        startWallpaper(m_core.config().cards.shuffleWall);
     m_catalog.setAssetsRoot(kAssets);
     m_catalog.setPage(m_page, m_core.config());
-    requestPageSnapshot(m_page); // queued ahead of the catalogue load
+    if (!m_core.config().safeMode())
+        requestPageSnapshot(m_page); // queued ahead of the catalogue load
     m_catalog.startLoad(m_core.catalog(), m_core.threadPool());
 
 #ifdef SWITCHU_MENU
@@ -677,6 +683,7 @@ void CardsHomeActivity::onDestroy() {
     closingTrace.on_destroy_start_tick = shutdownTrace.activityDestroyStartTick;
 #endif
     m_core.frontendStopping();
+    m_core.status().cancel();
 #ifdef SWITCHU_MENU
     m_core.playtime().cancel();
     if (m_achievementsCancel) m_achievementsCancel->store(true);
@@ -841,7 +848,7 @@ void CardsHomeActivity::finishAudioLoad() {
     m_audio.setSfxVolume(config.cards.sounds ? config.sfxVolume : 0.f);
     m_audio.setShuffle(config.customBgmShuffle); // one setting for both frontends
     m_audio.setRepeat(config.bgmRepeat);
-    if (config.musicEnabled && !m_lock.isLocked())
+    if (config.musicEnabled && !m_lock.isLocked() && !m_audio.isPaused())
         m_audio.play();
     m_audioStarted = true;
     // Shared with Classic: a later startClassic keeps the mixer and track
@@ -876,7 +883,7 @@ void CardsHomeActivity::pollPlaytime() {
     if (!m_playtimeQueued || m_catalog.loading() || m_catalog.all().empty())
         return;
     m_playtimeQueued = false;
-    // Same rule as Classic (CL 258): titles with no figure, opened since the
+    // Same rule as Classic mode: titles with no figure, opened since the
     // cache was confirmed, or still suspended.
     const std::uint64_t suspended = m_core.launcher().suspendedTitleId();
     std::vector<std::uint64_t> ids;
@@ -1038,7 +1045,7 @@ void CardsHomeActivity::onUpdate(float dt) {
 
     nxui::AnimationManager::instance().update(dt);
     finishAudioLoad();
-    m_audio.update();
+    m_core.audioServices().update(m_core.config(), {});
     m_status.musicPlaying = m_audio.isPlaying() && !m_audio.isPaused();
     switchu::menu::frame_probe::mark("cards-audio");
     pollPlaytime();
@@ -1094,6 +1101,8 @@ void CardsHomeActivity::onUpdate(float dt) {
         m_pageIn = std::min(1.f, m_pageIn + dt / 0.22f);
     if (m_tutorialCard > 0)
         m_tutorialIn = std::min(1.f, m_tutorialIn + dt / 0.2f);
+    if (m_lock.isLocked() && m_text)
+        m_text->cancelTouchGesture();
     if (!m_lock.isLocked()) {
         if (m_userSelect) {
             m_userSelect->update(dt);
@@ -1143,6 +1152,7 @@ void CardsHomeActivity::onUpdate(float dt) {
 #endif
         // D2/D4: input is held off during the switch fade, leaving launch animation,
         // and, after arriving by a switch, until the confirming press is released.
+        bool rowInput = false; // reached the card row: only then does a finger count
         if (m_switchFade >= 0.f || m_leaving) {
             // no input
         } else if (m_powerOpen) {
@@ -1182,9 +1192,13 @@ void CardsHomeActivity::onUpdate(float dt) {
             } else if (m_moving) {
                 handleMoveInput();
             } else {
-                handleInput();
+                rowInput = true;
+                if (!handleTouchInput())
+                    handleInput();
             }
         }
+        if (!rowInput)
+            m_touch.cancel(); // an overlay took the frame: drop a half-made gesture
     } else if (m_userSelect) {
         m_userSelect->update(dt);
     }
@@ -1475,9 +1489,14 @@ void CardsHomeActivity::ensureVisibleIcons() {
             landLast = land + 5;
         }
     }
-    pumpPageSnapshot(first, last, landFirst, landLast); // before the decodes, so saved images show first
+    if (!m_core.config().safeMode())
+        pumpPageSnapshot(first, last, landFirst, landLast); // saved images show first
     switchu::menu::frame_probe::mark("cards-snapshot");
     m_catalog.pumpIcons(app().gpu(), app().renderer(), m_core.threadPool(), first, last, 4, 2);
+    if (m_core.config().safeMode()) {
+        switchu::menu::frame_probe::mark("cards-icon-upload");
+        return; // essential visible icons above; no optional artwork or snapshots
+    }
     if (landFirst >= 0) // queues decodes only; the visible window keeps upload priority
         m_catalog.pumpIcons(app().gpu(), app().renderer(), m_core.threadPool(), landFirst, landLast, 4, 0);
     switchu::menu::frame_probe::mark("cards-icon-upload");
@@ -1747,6 +1766,103 @@ void CardsHomeActivity::moveSelection(int delta) {
     m_audio.playSfx(Sfx::Navigate);
 }
 
+// Touch on the row, top bar and panel (C-IN-4). The decision logic is the pure
+// cards::touch::Gesture; this only adapts input and runs the same actions the
+// controller reaches. A finger moves the focus out of the top/panel zones, as
+// a button press would.
+bool CardsHomeActivity::handleTouchInput() {
+    static_assert(static_cast<int>(TopButton::Settings) == static_cast<int>(touch::kSettings) &&
+                      static_cast<int>(TopButton::Nextendo) == static_cast<int>(touch::kNextendo) &&
+                      static_cast<int>(TopButton::Bell) == static_cast<int>(touch::kBell),
+                  "touch::TopSlot must follow cards::TopButton");
+    auto& in = app().input();
+    touch::Pointer p;
+    p.down = in.touchDown();
+    p.up = in.touchUp();
+    p.touching = in.isTouching();
+    p.x = in.touchX();
+    p.y = in.touchY();
+    p.startX = in.touchStartX();
+    p.startY = in.touchStartY();
+    using B = nxui::Button;
+    const bool controllerDown = (in.isDown(B::A) && !in.pointerConsumesButton(B::A)) ||
+        in.isDown(B::Minus) || in.isDown(B::Plus) ||
+        in.isDown(B::DLeft) || in.isDown(B::DRight) || in.isDown(B::DUp) || in.isDown(B::DDown) ||
+        in.isDown(B::LStickL) || in.isDown(B::LStickR) || in.isDown(B::LStickU) || in.isDown(B::LStickD) ||
+        in.isDown(B::RStickL) || in.isDown(B::RStickR) || in.isDown(B::RStickU) || in.isDown(B::RStickD) ||
+        in.isDown(B::B) || in.isDown(B::X) || in.isDown(B::Y) || in.isDown(B::L) || in.isDown(B::R) ||
+        in.isDown(B::ZL) || in.isDown(B::ZR) || in.isDown(B::LStick) || in.isDown(B::RStick);
+    if (controllerDown || (m_touchWasVirtual && !in.virtualPointerEnabled())) {
+        m_touch.cancel();
+        m_touchPageIds.clear();
+        m_touchWasVirtual = false;
+        return false; // deliver this controller edge to handleInput()
+    }
+    if (p.down) {
+        m_touchWasVirtual = in.virtualPointerEnabled();
+        m_touchPageIds = m_catalog.pageIds();
+        if (m_touchPageIds != m_lastRenderedTouchPageIds) {
+            m_touch.cancel();
+            m_touchPageIds.clear();
+            return true;
+        }
+    } else if ((p.touching || p.up) && m_touchPageIds != m_catalog.pageIds()) {
+        // Never activate a different title if a catalogue refresh reordered it.
+        m_touch.cancel();
+        m_touchPageIds.clear();
+        return true;
+    }
+    touch::Context c;
+    c.count = m_catalog.count();
+    c.selected = m_selected;
+    c.scroll = m_scroll;
+    c.panelButtonEnabled = m_core.config().cards.panelButtonEnabled;
+    c.interactive = m_pageIn >= 1.f;
+    c.showPlayers = m_core.config().cards.showNextendo;
+    c.userHit = m_chrome.userHit();
+    c.playersHit = m_chrome.playersHit();
+    const touch::Result r = m_touch.update(p, c);
+    switch (r.act) {
+    case touch::Act::None:
+        return p.touching || p.up; // a finger on the screen owns the frame
+    case touch::Act::DragSelect:
+    case touch::Act::SelectCard:
+        m_topZone = m_panelZone = false;
+        if (r.index != m_selected) {
+            m_selected = r.index;
+            m_audio.playSfx(Sfx::Navigate);
+        }
+        return true;
+    case touch::Act::ActivateCard:
+    case touch::Act::PanelPlay:
+        m_topZone = m_panelZone = false;
+        activateSelected();
+        return true;
+    case touch::Act::PanelDots:
+        m_topZone = false;
+        m_panelZone = true;
+        m_panelIndex = 1;
+        openCardOptions();
+        return true;
+    case touch::Act::PanelButton:
+        m_topZone = false;
+        m_panelZone = true;
+        m_panelIndex = 2;
+        if (m_core.config().cards.panelTitleId != 0)
+            activatePanelShortcut();
+        else
+            openNewsSheet();
+        return true;
+    case touch::Act::TopButton:
+        m_topZone = true;
+        m_panelZone = false;
+        m_topIndex = r.index;
+        activateTop();
+        return true;
+    }
+    return false;
+}
+
 void CardsHomeActivity::handleInput() {
     auto& in = app().input();
     using B = nxui::Button;
@@ -1948,14 +2064,7 @@ void CardsHomeActivity::launchTitle(const CardEntry& card) {
             return;
         }
         if (m_core.launcher().suspendedTitleId() != 0) {
-            m_audio.playSfx(Sfx::ModalShow);
-            if (m_userSelect) {
-                auto& i18n = nxui::I18n::instance();
-                m_userSelect->show(i18n.tr("cards.suspended_title", "Software suspended"),
-                                   i18n.tr("cards.suspended_body", "Close the suspended software first (X on its card)."),
-                                   {{i18n.tr("button.ok", "OK"), []() {}, true}}, 0, {});
-                focusManager().setFocus(m_userSelect.get());
-            }
+            showSuspendedCloseDialog();
             return;
         }
         startLaunchHomebrew(card.homebrewPath);
@@ -1976,15 +2085,8 @@ void CardsHomeActivity::launchTitle(const CardEntry& card) {
     }
     if (m_core.launcher().suspendedTitleId() != 0) {
         // Another game is suspended; the stock HOME asks to close it first.
-        m_audio.playSfx(Sfx::ModalShow);
         DebugLog::log("[cards] launch refused: another title is suspended");
-        if (m_userSelect) {
-            auto& i18n = nxui::I18n::instance();
-            m_userSelect->show(i18n.tr("cards.suspended_title", "Software suspended"),
-                               i18n.tr("cards.suspended_body", "Close the suspended software first (X on its card)."),
-                               {{i18n.tr("button.ok", "OK"), []() {}, true}}, 0, {});
-            focusManager().setFocus(m_userSelect.get());
-        }
+        showSuspendedCloseDialog();
         return;
     }
 
@@ -2083,6 +2185,75 @@ std::uint64_t CardsHomeActivity::runningCardId() const {
     return pages::homebrewId(nro);
 }
 
+void CardsHomeActivity::showSuspendedCloseDialog() {
+    const auto suspended = m_core.launcher().suspendedTitleId();
+    if (!suspended || !m_userSelect)
+        return;
+    auto& i18n = nxui::I18n::instance();
+    char id[17];
+    std::snprintf(id, sizeof(id), "%016llX", static_cast<unsigned long long>(suspended));
+    std::string hostName = id;
+    for (const auto& entry : m_catalog.all()) {
+        if (entry.titleId == suspended && !entry.title.empty()) {
+            hostName = entry.title;
+            break;
+        }
+    }
+    std::string initial = m_core.launcher().runningHomebrew();
+    if (initial.empty()) {
+        std::ifstream f("sdmc:/config/OmniLaunch/hbl_running.txt");
+        if (f.is_open()) {
+            std::getline(f, initial);
+            while (!initial.empty() && (initial.back() == '\r' || initial.back() == '\n'))
+                initial.pop_back();
+        }
+    }
+
+    std::string hbName;
+    if (!initial.empty()) {
+        hbName = switchu::titles::readNroNacpTitle(initial);
+        if (hbName.empty()) {
+            std::string stem = std::filesystem::path(initial).stem().string();
+            if (stem.size() > 3 && (stem.ends_with("-nx") || stem.ends_with("_nx")))
+                stem.resize(stem.size() - 3);
+            if (!stem.empty()) {
+                stem[0] = static_cast<char>(std::toupper(stem[0]));
+                for (size_t i = 1; i < stem.size(); ++i) {
+                    if (stem[i - 1] == '-' || stem[i - 1] == '_')
+                        stem[i] = static_cast<char>(std::toupper(stem[i]));
+                }
+                std::replace(stem.begin(), stem.end(), '-', ' ');
+                std::replace(stem.begin(), stem.end(), '_', ' ');
+            }
+            hbName = stem;
+        }
+    }
+
+    const bool isHb = !hbName.empty() || (suspended >> 56) == 0x05;
+    std::string titleText = isHb ? i18n.tr("cards.suspended_hb_title", "Homebrew suspended")
+                                 : i18n.tr("cards.suspended_title", "Software suspended");
+    std::string body;
+    if (isHb) {
+        const std::string displayName = !hbName.empty() ? hbName : hostName;
+        body = i18n.tr("suspended.homebrew", "Suspended homebrew: ") + displayName;
+        if (!hostName.empty() && hostName != displayName && (suspended >> 56) != 0x05) {
+            body += "\n" + i18n.tr("suspended.host_note", "(Host: ") + hostName + ")";
+        }
+    } else {
+        body = i18n.tr("suspended.active", "Suspended software: ") + hostName;
+    }
+    body += "\n" + i18n.tr("suspended.unsaved", "Unsaved progress will be lost if closed. Press HOME to resume instead.");
+
+    m_audio.playSfx(Sfx::ModalShow);
+    m_userSelect->show(titleText, body,
+                       {{i18n.tr("button.cancel", "Cancel"), []() {}, true},
+                        {i18n.tr("button.close", "Close"), [this, suspended]() {
+                             if (m_core.launcher().suspendedTitleId() == suspended)
+                                 m_core.launcher().terminateApplication();
+                         }, true}}, 0, {});
+    focusManager().setFocus(m_userSelect.get());
+}
+
 void CardsHomeActivity::confirmCloseSuspended() {
     if (!m_userSelect)
         return;
@@ -2165,6 +2336,8 @@ void CardsHomeActivity::pollDaemonNotifications() {
             m_refreshDelayFrames = 3;
             break;
         case switchu::smi::MenuMessage::SleepSequence:
+            m_touch.cancel();
+            m_touchPageIds.clear();
             m_core.discord().sleep();
             // Lock on the way under; WakeUp locks too in case Horizon
             // suspended the applet first (as Classic). Settings > Lock screen
@@ -2175,6 +2348,8 @@ void CardsHomeActivity::pollDaemonNotifications() {
             }
             break;
         case switchu::smi::MenuMessage::WakeUp:
+            m_touch.cancel();
+            m_touchPageIds.clear();
             m_core.discord().wake();
             if (m_core.config().cards.lockScreen || m_lock.passwordActive()) {
                 ensureClockFont();
@@ -2588,6 +2763,7 @@ void CardsHomeActivity::drawHintChips(nxui::Renderer& ren, const std::string& pa
 }
 
 void CardsHomeActivity::onRender(nxui::Renderer& ren) {
+    m_lastRenderedTouchPageIds = m_catalog.pageIds();
     samplePerfFrame();
     // Background: the focused title's art, cross-faded from the previous one.
     const auto& plainTitles = m_core.config().cards.plainBackgroundTitles;

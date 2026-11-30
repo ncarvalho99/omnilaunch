@@ -903,6 +903,22 @@ void GlossyIcon::onRender(nxui::Renderer& ren) {
         drawStar(ren, badgeCenter, 7.5f * s, nxui::Color(1.0f, 0.84f, 0.20f, 0.98f * a));
     }
 
+    if (m_isUsb && !m_notLaunchable && s > 0.5f) {
+        float badgeSize = 28.f * s;
+        float badgeX = r.x + r.width - badgeSize - 6.f * s;
+        float badgeY = r.y + r.height - badgeSize - 6.f * s;
+
+        if (m_usbTex && m_usbTex->valid()) {
+            ren.drawTextureRounded(m_usbTex, {badgeX, badgeY, badgeSize, badgeSize}, 4.f * s,
+                                   nxui::Color::white().withAlpha(0.98f * a));
+        } else {
+            ren.drawRoundedRect({badgeX, badgeY, badgeSize, badgeSize},
+                                nxui::Color(0.04f, 0.09f, 0.13f, 0.95f * a), 4.f * s);
+            ren.drawRoundedRectOutline({badgeX, badgeY, badgeSize, badgeSize},
+                                       nxui::Color(0.13f, 0.86f, 0.83f, 0.95f * a), 4.f * s, 1.2f * s);
+        }
+    }
+
     if (m_suspended && s > 0.5f) {
         // Soft breathe so an open title reads clearly without looking like focus.
         const float pulse = 0.5f + 0.5f * std::sin(m_suspendPulse);

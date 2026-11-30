@@ -1,4 +1,5 @@
 #include "WiiUMenuApp.hpp"
+#include "OverlayOrder.hpp"
 #include <fmt/format.h>
 #include <zlib.h>
 #include "widgets/GlossyIcon.hpp"
@@ -84,10 +85,7 @@ void WiiUMenuApp::refreshGameArtworkBackdrop(std::uint64_t titleId) {
 }
 
 void WiiUMenuApp::raiseOverlay(const std::shared_ptr<nxui::Widget>& overlay) {
-    if (!m_overlayLayer || !overlay)
-        return;
-    m_overlayLayer->removeChild(overlay.get());
-    m_overlayLayer->addChild(overlay);
+    overlay::raise(m_overlayLayer.get(), overlay);
 }
 
 bool WiiUMenuApp::isCurrentFocusableWidget(nxui::Widget* w) const {
@@ -99,6 +97,7 @@ bool WiiUMenuApp::isCurrentFocusableWidget(nxui::Widget* w) const {
     // a valid target, fell through to a random grid icon, and left the dialog
     // open with no focus owner -- the source of the platform-picker freeze.
     if (m_dialog && m_dialog.get() == w) return w->isFocusable();
+    if (m_progressDialog && m_progressDialog.get() == w) return w->isFocusable();
     if (m_contextMenu && m_contextMenu.get() == w) return w->isFocusable();
     if (m_gameOptions && m_gameOptions.get() == w) return w->isFocusable();
     if (m_folderOptions && m_folderOptions.get() == w) return w->isFocusable();
@@ -114,6 +113,7 @@ bool WiiUMenuApp::isCurrentFocusableWidget(nxui::Widget* w) const {
     if (m_platformPicker && m_platformPicker.get() == w) return w->isFocusable();
     if (m_gameGallery && m_gameGallery.get() == w) return w->isFocusable();
     if (m_gameMods && m_gameMods.get() == w) return w->isFocusable();
+    if (m_artworkScreen && m_artworkScreen.get() == w) return w->isFocusable();
     if (m_gameCheats && m_gameCheats.get() == w) return w->isFocusable();
     if (m_gameDetails && m_gameDetails.get() == w) return w->isFocusable();
     if (m_themeShop && m_themeShop.get() == w) return w->isFocusable();
@@ -175,6 +175,7 @@ void WiiUMenuApp::markSuspendedIcon(uint64_t titleId) {
 }
 
 void WiiUMenuApp::closeActiveOverlays(bool preserveDialog) {
+    m_dossierNavigation.closeDossier(m_dossierNavigation.session());
     m_navigator.resetToHome();
 #ifdef SWITCHU_PREFLIGHT_EDGE_TEST
     if (!preserveDialog && m_preflightEdgePending) {
@@ -213,6 +214,8 @@ void WiiUMenuApp::closeActiveOverlays(bool preserveDialog) {
         m_gameGallery->hide();
     if (m_gameMods && m_gameMods->isActive())
         m_gameMods->hide();
+    if (m_artworkScreen && m_artworkScreen->isActive())
+        m_artworkScreen->hide();
     if (m_gameCheats && m_gameCheats->isActive())
         m_gameCheats->hide();
     if (m_gameDetails && m_gameDetails->isActive())
@@ -271,6 +274,7 @@ nxui::Widget* WiiUMenuApp::focusRoot() {
     if (m_gameCheats && m_gameCheats->isActive()) return m_gameCheats.get();
     if (m_gameMods && m_gameMods->isActive()) return m_gameMods.get();
     if (m_gameGallery && m_gameGallery->isActive()) return m_gameGallery.get();
+    if (m_artworkScreen && m_artworkScreen->isActive()) return m_artworkScreen.get();
     if (m_gameDetails && m_gameDetails->isActive()) return m_gameDetails.get();
     if (m_activityLog && m_activityLog->isActive()) return m_activityLog.get();
     // Opened from the Theme Shop (PoloNX #106), so it has to win over it.
@@ -294,6 +298,8 @@ void WiiUMenuApp::toggleAccessibilitySpeech() {
         m_gameGallery->setAccessibilityVoiceEnabled(enabled);
     if (m_gameMods)
         m_gameMods->setAccessibilityVoiceEnabled(enabled);
+    if (m_artworkScreen)
+        m_artworkScreen->setAccessibilityVoiceEnabled(enabled);
     if (m_gameCheats)
         m_gameCheats->setAccessibilityVoiceEnabled(enabled);
     if (m_gameDetails)
@@ -372,6 +378,7 @@ void WiiUMenuApp::handleSortShortcutRelease(float dt) {
         (m_themeShop && m_themeShop->isActive()) ||
         (m_gameGallery && m_gameGallery->isActive()) ||
         (m_gameMods && m_gameMods->isActive()) ||
+        (m_artworkScreen && m_artworkScreen->isActive()) ||
         (m_gameCheats && m_gameCheats->isActive()) ||
         (m_gameDetails && m_gameDetails->isActive()) ||
         (m_steamGridDbPicker && m_steamGridDbPicker->isActive()) ||
@@ -765,6 +772,7 @@ void WiiUMenuApp::wireGlobalActions() {
             (m_themeShop && m_themeShop->isActive()) ||
             (m_gameGallery && m_gameGallery->isActive()) ||
             (m_gameMods && m_gameMods->isActive()) ||
+            (m_artworkScreen && m_artworkScreen->isActive()) ||
             (m_gameCheats && m_gameCheats->isActive()) ||
             (m_gameDetails && m_gameDetails->isActive()) ||
             (m_settings && m_settings->isActive()) ||
@@ -790,6 +798,7 @@ void WiiUMenuApp::wireGlobalActions() {
             (m_themeShop && m_themeShop->isActive()) ||
             (m_gameGallery && m_gameGallery->isActive()) ||
             (m_gameMods && m_gameMods->isActive()) ||
+            (m_artworkScreen && m_artworkScreen->isActive()) ||
             (m_gameCheats && m_gameCheats->isActive()) ||
             (m_gameDetails && m_gameDetails->isActive()) ||
             (m_settings && m_settings->isActive()) ||
@@ -861,6 +870,7 @@ void WiiUMenuApp::wireGlobalActions() {
             (m_themeShop && m_themeShop->isActive()) ||
             (m_gameGallery && m_gameGallery->isActive()) ||
             (m_gameMods && m_gameMods->isActive()) ||
+            (m_artworkScreen && m_artworkScreen->isActive()) ||
             (m_gameCheats && m_gameCheats->isActive()) ||
             (m_gameDetails && m_gameDetails->isActive()) ||
             (m_settings && m_settings->isActive()) ||
@@ -1054,6 +1064,7 @@ void WiiUMenuApp::showIconOptions() {
 #ifdef SWITCHU_MENU
     if (m_editMode) return;
     if ((m_dialog && m_dialog->isActive()) || (m_gameMods && m_gameMods->isActive()) ||
+        (m_artworkScreen && m_artworkScreen->isActive()) ||
         (m_gameCheats && m_gameCheats->isActive()) ||
         (m_gameDetails && m_gameDetails->isActive())) return;
 
@@ -1097,29 +1108,28 @@ void WiiUMenuApp::showGamePortPlatformMenu(std::uint64_t titleId, const std::str
     // packaging convention without hardcoding any of them.
     auto& i18n = nxui::I18n::instance();
     const std::string initial = m_config.gamePortSearchTitle(titleId, title);
-    DebugLog::log("[gameport] showGamePortPlatformMenu enter titleId=%016llX title=%s initial=%s",
-                  (unsigned long long)titleId, title.c_str(), initial.c_str());
+    DebugLog::log("[gameport] showGamePortPlatformMenu enter titleId=%016llX",
+                  (unsigned long long)titleId);
     requestTextEntry(
         i18n.tr("dialog.confirm_search_title", "Confirm search title"),
         i18n.tr("dialog.confirm_search_title_guide", "What this game is called elsewhere"),
         initial, 128, false,
         [this, titleId, title](const std::string& value) {
-            DebugLog::log("[gameport] confirm-search-title accept fired titleId=%016llX value=%s",
-                          (unsigned long long)titleId, value.c_str());
+            DebugLog::log("[gameport] confirm-search-title accept fired titleId=%016llX len=%zu",
+                          (unsigned long long)titleId, value.size());
             const std::string searchTitle = value.empty() ? title : value;
-            if (searchTitle != title)
-                m_config.setGamePortSearchTitle(titleId, searchTitle);
             if (!m_platformPicker) {
                 DebugLog::log("[gameport] confirm-search-title accept aborted: m_platformPicker null");
                 return;
             }
             m_platformPickerTitleId = titleId;
             m_platformPickerTitle = title;
+            m_platformPickerPendingSearchTitle = searchTitle;
             raiseOverlay(m_platformPicker);
             m_audio.playSfx(Sfx::ModalShow);
             m_platformPicker->showForTitle(searchTitle);
             focusManager().setFocus(m_platformPicker.get());
-            DebugLog::log("[gameport] platformPicker shown and focused searchTitle=%s", searchTitle.c_str());
+            DebugLog::log("[gameport] platformPicker shown and focused");
         });
 #else
     (void)titleId;
@@ -1127,22 +1137,53 @@ void WiiUMenuApp::showGamePortPlatformMenu(std::uint64_t titleId, const std::str
 #endif
 }
 
-void WiiUMenuApp::removeGamePort(std::uint64_t titleId) {
+void WiiUMenuApp::removeGamePort(std::uint64_t titleId, const std::string& title) {
 #ifdef SWITCHU_MENU
-    m_config.gamePortPlatforms.erase(
-        std::remove_if(m_config.gamePortPlatforms.begin(),
-                       m_config.gamePortPlatforms.end(),
-                       [titleId](const auto& entry) { return entry.first == titleId; }),
-        m_config.gamePortPlatforms.end());
+    // Advance generation immediately so any in-flight scrape commits for this title fail-close
+    SteamGridDbManager::advanceBindingGeneration(titleId);
+    m_config.removeGamePortPlatform(titleId);
     m_config.save();
+    switchu::commitSdCard("unmark port");
+
     if (m_widgetStore.recentActivity().titleId == titleId) {
         m_widgetStore.clearRecentActivity();
         m_widgetStore.save();
     }
-    if (m_gameDetails)
+    SteamGridDbManager::clearResolvedGameId(titleId);
+
+    {
+        std::lock_guard<std::mutex> lock(m_summaryMutex);
+        m_summaryTickets.erase(titleId);
+        m_summaryPending.erase(titleId);
+        m_summaryCache.erase(titleId);
+        m_summaryFailedCooldown.erase(titleId);
+    }
+
+    if (m_gameDetails) {
         m_gameDetails->hide();
+    }
+
+    std::string appTitle = title;
+    if (appTitle.empty()) {
+        for (const auto& a : m_allApps) {
+            if (a.titleId == titleId) { appTitle = a.title; break; }
+        }
+    }
+
+    if (m_dialog && m_dialog->isActive()) {
+        m_dialog->hide();
+    }
+    // RC5 MEDIUM G & M4: Return directly to Home and restore focus to this title with robust fallback
+    if (!focusTitle(titleId)) {
+        if (m_grid && m_grid->focusManager().current()) {
+            focusManager().setFocus(m_grid->focusManager().current());
+        } else {
+            focusGridSelection();
+        }
+    }
 #else
     (void)titleId;
+    (void)title;
 #endif
 }
 
@@ -1169,8 +1210,41 @@ void WiiUMenuApp::showNonGameOptions(std::uint64_t titleId, const std::string& t
             {i18n.tr("dialog.mark_as_game_port", "Mark as game port"), [this, titleId, title]() {
                  showGamePortPlatformMenu(titleId, title);
              }, false},
+            {i18n.tr("dialog.mods_remove", "Remove"), [this, titleId, title]() {
+                 confirmRemoveShortcut(titleId, title);
+             }, false},
             {i18n.tr("button.delete", "Delete"), [this, titleId, title]() {
                  confirmDeleteSoftware(titleId, title);
+             }, false},
+        },
+        0, {});
+    focusManager().setFocus(m_dialog.get());
+#else
+    (void)titleId;
+    (void)title;
+#endif
+}
+
+void WiiUMenuApp::confirmRemoveShortcut(std::uint64_t titleId, const std::string& title) {
+#ifdef SWITCHU_MENU
+    if (!m_dialog)
+        return;
+    raiseOverlay(m_dialog);
+    auto& i18n = nxui::I18n::instance();
+    const bool isPt = i18n.activeLanguageTag().rfind("pt", 0) == 0;
+    std::string promptTitle = isPt ? "Remover atalho?" : "Remove shortcut?";
+    std::string body = fmt::format("{}\n\n{}", title,
+        isPt ? "Isso remove apenas o atalho da tela inicial. O homebrew e seus arquivos no cartão SD NÃO serão excluídos."
+             : "This only removes the shortcut from the HOME menu. The homebrew and its files on the SD card will NOT be deleted.");
+
+    m_audio.playSfx(Sfx::ModalShow);
+    m_dialog->show(
+        promptTitle,
+        body,
+        {
+            {i18n.tr("button.cancel", "Cancel"), [this]() {}, true},
+            {i18n.tr("dialog.mods_remove", "Remove"), [this, titleId, title]() {
+                 startSoftwareDeletion(titleId, title, false, false);
              }, false},
         },
         0, {});
@@ -1316,9 +1390,7 @@ void WiiUMenuApp::restoreGameArtworkFromOptions(
     const auto result = gallery::GameArtworkStore::restoreDefault(titleId, kind);
     const bool cover = kind == gallery::ArtworkKind::Cover;
     if (result.ok && cover && m_grid) {
-        const StreamPump pump = gridStreamPump();
-        m_iconStreamer.forceReload(pump.page, pump.perPage,
-                                   app().gpu(), app().renderer(), m_grid->allIcons());
+        reloadGridIcons();
     } else if (result.ok && !cover && m_steamGridDbBackdrop) {
         m_steamGridDbBackdrop->showTitle(titleId, true);
     }
@@ -1359,7 +1431,8 @@ void WiiUMenuApp::showGameDetails(std::uint64_t titleId, const std::string& titl
                                   nxui::Texture* liveCover) {
 #ifdef SWITCHU_MENU
     createGameDetails();
-    if (!m_gameDetails) return;
+    if (!m_gameDetails || m_gameDetails->isActive()) return;
+    m_dossierNavigation.openDossier(titleId);
     std::vector<std::uint8_t> cover = gallery::GameArtworkStore::loadCover(titleId);
     if (cover.empty()) cover = AppListLoader::loadIconData(titleId);
     if (!m_gameDetailsReturnFocus)
@@ -1411,6 +1484,9 @@ void WiiUMenuApp::showGameMods(std::uint64_t titleId, const std::string& title) 
             m_accessibility.announce(text);
         });
         m_gameMods->onRequestRemove([this]() { confirmDeleteGameMod(); });
+        m_gameMods->setBackdropProvider([this]() -> const nxui::Texture* {
+            return m_gameDetails ? m_gameDetails->cinematicBackdrop() : nullptr;
+        });
         m_gameMods->onClosed([this]() {
             if (m_gameDetails && m_gameDetails->isActive()) {
                 m_suppressNextNavigateSfx = true;
@@ -1420,6 +1496,7 @@ void WiiUMenuApp::showGameMods(std::uint64_t titleId, const std::string& title) 
             }
         });
     }
+    raiseOverlay(m_gameMods);
     m_audio.playSfx(Sfx::ModalShow);
     m_gameMods->openForGame(titleId, title);
     focusManager().setFocus(m_gameMods.get());
@@ -1447,6 +1524,9 @@ void WiiUMenuApp::showGameCheats(std::uint64_t titleId, const std::string& title
         m_gameCheats->onAccessibilityAnnouncement([this](const std::string& text) {
             m_accessibility.announce(text);
         });
+        m_gameCheats->setBackdropProvider([this]() -> const nxui::Texture* {
+            return m_gameDetails ? m_gameDetails->cinematicBackdrop() : nullptr;
+        });
         m_gameCheats->onClosed([this]() {
             if (m_gameDetails && m_gameDetails->isActive()) {
                 m_suppressNextNavigateSfx = true;
@@ -1469,7 +1549,7 @@ void WiiUMenuApp::showGameCheats(std::uint64_t titleId, const std::string& title
 void WiiUMenuApp::confirmDeleteGameMod() {
 #ifdef SWITCHU_MENU
     if (!m_dialog || !m_gameMods || !m_gameMods->isActive()) return;
-    const std::string name = m_gameMods->selectedName();
+    const std::string name = m_gameMods->selectedDisplayName();
     if (name.empty()) return;
     auto& i18n = nxui::I18n::instance();
     // The Mods screen is newer in the overlay stack; place the confirmation
@@ -1489,18 +1569,101 @@ void WiiUMenuApp::confirmDeleteGameMod() {
 #endif
 }
 
-void WiiUMenuApp::showGameGallery(std::uint64_t titleId, const std::string& title) {
+void WiiUMenuApp::showGameArtworkManager(std::uint64_t titleId, const std::string& title) {
+#ifdef SWITCHU_MENU
+    if (!m_artworkScreen) {
+        m_artworkScreen = std::make_shared<GameArtworkScreen>();
+        if (m_overlayLayer) m_overlayLayer->addChild(m_artworkScreen);
+        m_artworkScreen->setFont(&m_fontNormal);
+        m_artworkScreen->setSmallFont(&m_fontSmall);
+        m_artworkScreen->setTheme(&m_theme);
+        m_artworkScreen->setThreadPool(&m_threadPool);
+        m_artworkScreen->setRenderContext(&app().gpu(), &app().renderer());
+        m_artworkScreen->setAccessibilityVoiceEnabled(m_config.accessibilityEnabled);
+        m_artworkScreen->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                         m_config.accessibilitySpeakPosition);
+        m_artworkScreen->onNavigateSfx([this]() { m_audio.playSfx(Sfx::Navigate); });
+        m_artworkScreen->onActivateSfx([this]() { m_audio.playSfx(Sfx::Activate); });
+        m_artworkScreen->onCloseSfx([this]() { m_audio.playSfx(Sfx::ModalHide); });
+        m_artworkScreen->onAccessibilityAnnouncement([this](const std::string& text) {
+            m_accessibility.announce(text);
+        });
+        m_artworkScreen->setBackdropProvider([this]() -> const nxui::Texture* {
+            return m_gameDetails ? m_gameDetails->cinematicBackdrop() : nullptr;
+        });
+        m_artworkScreen->setCoverProvider([this]() -> const nxui::Texture* {
+            return m_gameDetails ? m_gameDetails->currentCoverTexture() : nullptr;
+        });
+        m_artworkScreen->onChange([this](int category) {
+            if (!m_gameDetails || !m_artworkScreen) return;
+            const std::uint64_t id = m_gameDetails->titleId();
+            const auto session = m_dossierNavigation.session();
+            if (!m_dossierNavigation.openChild(session, id, dossier::Child::Gallery)) return;
+            m_galleryDossierSession = session;
+            m_galleryDossierTitle = id;
+            m_galleryFromArtwork = true;
+            showGameGallery(id, m_gameDetails->title(), category);
+        });
+        m_artworkScreen->onRestore([this](int category) {
+            if (!m_gameDetails) return;
+            confirmRestoreGameArtworkFromManager(m_gameDetails->titleId(), m_gameDetails->title(),
+                category == GameArtworkScreen::Cover ? GameGalleryClient::Category::Grids
+                                                      : GameGalleryClient::Category::Heroes);
+        });
+        m_artworkScreen->onClosed([this]() {
+            if (m_gameDetails && m_gameDetails->isActive()) {
+                m_suppressNextNavigateSfx = true;
+                focusManager().setFocus(m_gameDetails.get());
+            }
+        });
+    }
+    raiseOverlay(m_artworkScreen);
+    m_audio.playSfx(Sfx::ModalShow);
+    m_artworkScreen->openForGame(titleId, title);
+    focusManager().setFocus(m_artworkScreen.get());
+#else
+    (void)titleId;
+    (void)title;
+#endif
+}
+
+void WiiUMenuApp::confirmRestoreGameArtworkFromManager(
+    std::uint64_t titleId, const std::string& title, GameGalleryClient::Category category) {
+#ifdef SWITCHU_MENU
+    if (!m_dialog || !m_artworkScreen) return;
+    const bool cover = category == GameGalleryClient::Category::Grids;
+    auto& i18n = nxui::I18n::instance();
+    raiseOverlay(m_dialog);
+    m_dialogReturnFocus = m_artworkScreen.get();
+    m_audio.playSfx(Sfx::ModalShow);
+    m_dialog->show(i18n.tr(cover ? "dialog.gallery_restore_cover_title" : "dialog.gallery_restore_background_title",
+                           cover ? "Restore default cover?" : "Restore default background?"),
+                   title + "\n\n" + i18n.tr(cover ? "dialog.gallery_restore_cover_body" : "dialog.gallery_restore_background_body",
+                                            cover ? "The custom cover will be removed and the original Switch icon will return."
+                                                  : "The custom background will be removed and the theme background will return."),
+                   {
+                       {i18n.tr("button.cancel", "Cancel"), [this]() {}, true},
+                       {i18n.tr("dialog.gallery_restore", "Restore default"),
+                        [this, titleId, category]() { startGameArtworkRestore(titleId, category); }, true},
+                   },
+                   0, {});
+    focusManager().setFocus(m_dialog.get());
+#else
+    (void)titleId; (void)title; (void)category;
+#endif
+}
+void WiiUMenuApp::showGameGallery(std::uint64_t titleId, const std::string& title, int category) {
 #ifdef SWITCHU_MENU
     createGameGallery();
-    if (!m_gameGallery)
+    if (!m_gameGallery || m_gameGallery->isActive())
         return;
-    // The normal caller leaves its return target in m_dialogReturnFocus. When
-    // Gallery was entered from the dossier this is the dossier itself, so the
-    // close callback can resume it instead of exiting to the home grid.
-    m_gameGalleryReturnFocus = m_dialogReturnFocus;
+    // Legacy callers retain their return target independently of dialog
+    // teardown; dossier callers use the title/session navigation context.
+    m_gameGalleryReturnFocus = m_galleryDossierSession ? nullptr : m_dialogReturnFocus;
     m_dialogReturnFocus = m_gameGallery.get();
+    raiseOverlay(m_gameGallery);
     m_audio.playSfx(Sfx::ModalShow);
-    m_gameGallery->openForGame(titleId, title);
+    m_gameGallery->openForGame(titleId, title, category);
     focusManager().setFocus(m_gameGallery.get());
 #endif
 }
@@ -1544,6 +1707,22 @@ void WiiUMenuApp::confirmGameArtwork(
 #endif
 }
 
+void WiiUMenuApp::reloadGridIcons() {
+    if (!m_grid)
+        return;
+    // forceReload destroys the pool textures that the dossier borrows as its live cover, so
+    // drop that borrow first. Other borrowers detach at their own call site (the GameOptions
+    // header icon is cleared in the bulk-artwork path before it calls this).
+    if (m_gameDetails)
+        m_gameDetails->detachLiveCover();
+    const StreamPump pump = gridStreamPump();
+    m_iconStreamer.forceReload(pump.page, pump.perPage,
+                               app().gpu(), app().renderer(), m_grid->allIcons());
+}
+void WiiUMenuApp::artworkToast(const std::string& text, float hold) {
+    if (m_gameGallery && m_gameGallery->isActive()) m_gameGallery->requestToast(text, hold);
+    else if (m_artworkScreen && m_artworkScreen->isActive()) m_artworkScreen->requestToast(text, hold);
+}
 void WiiUMenuApp::startGameArtworkSave(
     std::uint64_t titleId, GameGalleryClient::Category category,
     GameGalleryClient::Asset asset, std::shared_ptr<const std::vector<std::uint8_t>> bytes) {
@@ -1552,7 +1731,7 @@ void WiiUMenuApp::startGameArtworkSave(
     syncGameArtworkSave();
     if (m_gameArtworkSaveFuture.valid()
         && m_gameArtworkSaveFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-        m_gameGallery->requestToast(nxui::I18n::instance().tr(
+        artworkToast(nxui::I18n::instance().tr(
             "dialog.gallery_saving", "Saving image..."));
         return;
     }
@@ -1562,7 +1741,7 @@ void WiiUMenuApp::startGameArtworkSave(
     auto shared = std::make_shared<GameArtworkSaveShared>();
     shared->result.kind = kind;
     m_gameArtworkSave = shared;
-    m_gameGallery->requestToast(nxui::I18n::instance().tr(
+    artworkToast(nxui::I18n::instance().tr(
         "dialog.gallery_saving", "Saving image..."));
     m_gameArtworkSaveFuture = m_threadPool.submit([shared, titleId, kind, asset = std::move(asset), bytes = std::move(bytes)]() {
         const auto result = gallery::GameArtworkStore::save(titleId, kind, asset, *bytes);
@@ -1606,12 +1785,12 @@ void WiiUMenuApp::confirmRestoreGameArtwork(
 
 void WiiUMenuApp::startGameArtworkRestore(
     std::uint64_t titleId, GameGalleryClient::Category category) {
-    if (!m_gameGallery)
+    if (!m_gameGallery && !m_artworkScreen)
         return;
     syncGameArtworkSave();
     if (m_gameArtworkSaveFuture.valid()
         && m_gameArtworkSaveFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-        m_gameGallery->requestToast(nxui::I18n::instance().tr(
+        artworkToast(nxui::I18n::instance().tr(
             "dialog.gallery_saving", "Saving image..."));
         return;
     }
@@ -1622,7 +1801,7 @@ void WiiUMenuApp::startGameArtworkRestore(
     shared->result.titleId = titleId;
     shared->result.restored = true;
     m_gameArtworkSave = shared;
-    m_gameGallery->requestToast(nxui::I18n::instance().tr(
+    artworkToast(nxui::I18n::instance().tr(
         "dialog.gallery_restoring", "Restoring default..."));
     m_gameArtworkSaveFuture = m_threadPool.submit([shared, titleId, kind]() {
         const auto result = gallery::GameArtworkStore::restoreDefault(titleId, kind);
@@ -1648,7 +1827,7 @@ void WiiUMenuApp::syncGameArtworkSave() {
         result = shared->result;
     }
     m_gameArtworkSave.reset();
-    if (!m_gameGallery)
+    if (!m_gameGallery && !m_artworkScreen)
         return;
 
     auto& i18n = nxui::I18n::instance();
@@ -1660,22 +1839,31 @@ void WiiUMenuApp::syncGameArtworkSave() {
         const char* fallback = result.restored
             ? (cover ? "Default cover restored." : "Default background restored.")
             : (cover ? "Custom cover saved." : "Custom background saved.");
-        m_gameGallery->requestToast(i18n.tr(messageKey, fallback), 2.8f);
+        artworkToast(i18n.tr(messageKey, fallback), 2.8f);
+        if (m_gameGallery) m_gameGallery->refreshArtworkState();
+        if (m_artworkScreen && m_artworkScreen->isActive()) m_artworkScreen->refresh();
         DebugLog::log("[gallery] %s %s: %s", result.restored ? "restored" : "saved",
                       cover ? "cover" : "background", result.path.c_str());
         if (cover && m_grid) {
             // The visible icon may already own a streamed system texture. Reload
             // this small page cache so the new cover appears before navigating
             // away and back.
-            const StreamPump pump = gridStreamPump();
-            m_iconStreamer.forceReload(pump.page, pump.perPage,
-                                       app().gpu(), app().renderer(), m_grid->allIcons());
-        } else if (!cover) {
+            reloadGridIcons();
+        }
+        if (cover && m_gameDetails && m_gameDetails->isActive() && m_gameDetails->titleId() == result.titleId) {
+            std::vector<std::uint8_t> bytes = gallery::GameArtworkStore::loadCover(result.titleId);
+            if (bytes.empty()) bytes = AppListLoader::loadIconData(result.titleId);
+            m_gameDetails->refreshCover(result.titleId, std::move(bytes));
+        }
+        if (!cover) {
             if (m_steamGridDbBackdrop)
                 m_steamGridDbBackdrop->showTitle(result.titleId, true);
+            // Gallery may have closed before its asynchronous save finished.
+            if (m_gameDetails)
+                m_gameDetails->refreshArtwork(result.titleId);
         }
     } else {
-        m_gameGallery->requestToast(i18n.tr("dialog.gallery_save_failed",
+        artworkToast(i18n.tr("dialog.gallery_save_failed",
                                             "Could not save image."), 3.2f);
         DebugLog::log("[gallery] save failed: %s", result.error.c_str());
     }
@@ -1704,7 +1892,7 @@ void WiiUMenuApp::confirmDeleteSoftware(std::uint64_t titleId, const std::string
     // atmosphere/contents, which is where the space actually is: without this
     // the dialog promised a delete, the card never gained a byte back, and
     // there was no way to tell beforehand that anything would be left behind.
-    const auto footprint = switchu::titles::sdFootprint(titleId);
+    const auto footprint = switchu::titles::sdFootprint(titleId, title);
     if (!footprint.empty()) {
         body += "\n\n";
         body += i18n.tr("dialog.delete_software_files",

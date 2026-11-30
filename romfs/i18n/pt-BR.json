@@ -1,4 +1,13 @@
 {
+  "suspended": {
+    "active": "Software suspenso: ",
+    "homebrew": "Homebrew suspenso: ",
+    "host_note": "(Hospedeiro: ",
+    "host": "Aplicativo hospedeiro suspenso: ",
+    "initial": "Aberto inicialmente: ",
+    "chain_unknown": "O homebrew atual pode ser outro.",
+    "unsaved": "O progresso não salvo será perdido ao fechar. Para retomar, pressione HOME."
+  },
   "notifications": {
     "title": "Notificações",
     "caught_up": "Tudo em dia",
@@ -515,7 +524,9 @@
       "new_game_detected": "Novo jogo detectado: ",
       "new_game_ask": "Deseja verificar e baixar capas e artes do SteamGridDB?",
       "new_games_detected": "novos jogos ou atalhos detectados.\n\nDeseja verificar e baixar capas e artes do SteamGridDB?",
-      "https_clock_hint": "Falha no HTTPS. Se o relógio do console estiver errado, corrija em Configurações > Sistema (sincronizar o relógio pela internet ou ajustar a data e a hora manualmente)."
+      "https_clock_hint": "Falha no HTTPS. Se o relógio do console estiver errado, corrija em Configurações > Sistema (sincronizar o relógio pela internet ou ajustar a data e a hora manualmente).",
+      "language": "Idioma de busca",
+      "language_desc": "Idioma preferencial para busca de títulos de jogos no SteamGridDB."
     },
     "controllers": {
       "test": "Testar dispositivos de entrada",
@@ -635,6 +646,7 @@
       "uninstall_failed_files": "Não foi possível remover alguns arquivos do cartão SD.",
       "location_internal": "Interno",
       "location_sd": "microSD",
+      "location_usb": "Armazenamento USB",
       "location_system": "Sistema",
       "size_unknown": "Tamanho desconhecido",
       "capacity": "Capacidade",
@@ -957,6 +969,12 @@
     "uninstall": "Desinstalar"
   },
   "themeshop": {
+    "banner": {
+      "icons_title": "Deixe seu OmniLaunch com a sua cara!",
+      "icons_subtitle": "Explore e personalize com os melhores pacotes de ícones.",
+      "music_title": "Milhões de músicas ao seu alcance!",
+      "music_subtitle": "Pesquise, ouça e aproveite!"
+    },
     "update_status": "Situação",
     "update_install": "Instalar atualização",
     "update_restart": "Reiniciar agora",
@@ -1000,7 +1018,7 @@
     },
     "music": {
       "title": "Músicas & Trilhas Sonoras",
-      "subtitle": "Pesquise no YouTube e baixe para o cartão SD.",
+      "subtitle": "Sua biblioteca de músicas e resultados de busca.",
       "search_button": "Buscar no YouTube",
       "search_title": "Buscar Música no YouTube",
       "search_guide": "Digite o nome da música ou artista...",
@@ -1036,6 +1054,7 @@
       "finished_title": "Download Concluído!",
       "finished_msg": "foi baixada para sua biblioteca com sucesso!\n\nDeseja tocar agora?",
       "play_now": "Tocar Agora",
+      "play_error": "Não foi possível reproduzir: faixa não encontrada na biblioteca.",
       "est_size": "Tamanho Est.: ",
       "song_one": "música",
       "song_many": "músicas",
@@ -1045,7 +1064,24 @@
       "status_downloaded": "Situação: Salvo em sdmc:/config/OmniLaunch/music/",
       "status_ready": "Situação: Pronto para baixar (.mp3)",
       "status_ready_play": "Situação: Pronto para tocar ou excluir",
-      "searching_for": "Procurando \"{query}\". Os resultados aparecem aqui em alguns segundos."
+      "searching_for": "Procurando \"{query}\". Os resultados aparecem aqui em alguns segundos.",
+      "filter_library": "Biblioteca",
+      "filter_results": "Resultados",
+      "filter_recent": "Recentes",
+      "now_playing": "Reproduzindo",
+      "paused": "Pausada",
+      "pause": "Pausar",
+      "resume": "Continuar",
+      "prev": "Música anterior",
+      "next": "Próxima música",
+      "downloading_pct": "Baixando",
+      "est_size_short": "~",
+      "delete_confirm": "Pressione de novo para excluir esta música do cartão SD.",
+      "delete_again": "Pressione de novo para excluir",
+      "delete_failed": "Não foi possível excluir a música.",
+      "search_failed": "Não foi possível concluir a busca.",
+      "results_empty_title": "Buscar no YouTube",
+      "results_empty_hint": "Pressione Buscar (ou X) para encontrar músicas. Elas aparecem aqui."
     },
     "accessibility": {
       "fullscreen_preview": "Prévia em tela cheia",
@@ -1089,7 +1125,8 @@
       "theme_one": "tema",
       "theme_many": "temas",
       "to_download": "para baixar",
-      "on_card": "no cartão"
+      "on_card": "no cartão",
+      "available": "disponíveis"
     },
     "community": {
       "title": "Temas da comunidade",
@@ -1159,6 +1196,7 @@
       "next": "Próx."
     },
     "page": {
+      "of": "de",
       "next": "Próxima",
       "prev": "Anterior"
     },
@@ -1173,6 +1211,7 @@
     },
     "themes": {
       "title": "Temas",
+      "subtitle": "Personalize a aparência do seu OmniLaunch",
       "animated": "Animados",
       "static": "Estáticos"
     },
@@ -1233,6 +1272,44 @@
     "gallery_empty": "Nenhuma arte compatível foi encontrada.",
     "gallery_fullscreen": "Prévia em tela cheia. Pressione B para voltar.",
     "gallery_apply_title": "Usar esta imagem?",
+    "gallery_apply_cover_button": "Aplicar como capa",
+    "gallery_apply_background_button": "Aplicar como fundo",
+    "gallery_covers_label": "Capas do jogo",
+    "gallery_backgrounds_label": "Fundos do jogo",
+    "gallery_explain": "Capas mudam o ícone do jogo. Fundos mudam a arte larga atrás dele.",
+    "gallery_customize": "Personalizar este jogo",
+    "gallery_applies_cover": "Altera a capa do jogo",
+    "gallery_applies_background": "Altera a arte larga atrás do jogo",
+    "gallery_current_cover": "Capa atual",
+    "gallery_current_background": "Fundo atual",
+    "gallery_state_default": "Padrão",
+    "gallery_state_custom": "Personalizado",
+    "gallery_preview_fullscreen": "Pré-visualizar em tela cheia",
+    "gallery_downloading": "Baixando o original...",
+    "gallery_attribution": "Arte: SteamGridDB",
+    "gallery_by": "por",
+    "artwork_title": "Arte ativa",
+    "artwork_cover": "Capa do jogo",
+    "artwork_background": "Fundo do jogo",
+    "artwork_no_preview": "Usando o padrão do sistema",
+    "artwork_change_cover": "Alterar capa",
+    "artwork_change_background": "Alterar fundo",
+    "artwork_restore_cover": "Restaurar capa padrão",
+    "artwork_restore_background": "Restaurar fundo padrão",
+    "mods_selected_item": "Item selecionado",
+    "mods_cheats_item": "Item na pasta de cheats",
+    "mods_items": "Itens",
+    "mods_kind_cheat_file": "Arquivo de cheats",
+    "mods_exefs_file": "Arquivo ExeFS",
+    "mods_cheat_build": "Arquivo de cheats - build",
+    "mods_definitions": "definições",
+    "mods_total": "Total",
+    "mods_selected": "Mod selecionado",
+    "mods_action_enable": "Ativar",
+    "mods_action_disable": "Desativar",
+    "mods_restart_notice": "Reinicie o jogo para aplicar as alterações.",
+    "cheats_selected": "Cheat selecionado",
+    "cheats_build_switch": "Build",
     "gallery_apply_cover": "Esta imagem será salva como capa personalizada deste software.",
     "gallery_apply_background": "Esta imagem será salva como fundo personalizado deste software.",
     "gallery_apply": "Usar imagem",
@@ -1245,8 +1322,10 @@
     "details_title": "Detalhes do jogo",
     "details_loading": "Carregando detalhes do jogo...",
     "details_offline": "Os detalhes online não estão disponíveis. Pressione A para tentar novamente.",
+    "details_retry": "Tentar novamente",
+    "details_read_more": "Ler mais",
     "details_no_online": "Este título não tem ficha no catálogo online.",
-    "non_game_options_body": "Homebrews e ports não têm detalhes de jogo, artes ou mods para gerenciar. Remover é a única ação disponível aqui.",
+    "non_game_options_body": "Aplicativos homebrew não têm detalhes de jogo, artes ou mods para gerenciar.",
     "mark_as_game_port": "Marcar como port de jogo",
     "unmark_port": "Desmarcar port",
     "port_options": "Opções de port",
@@ -1330,6 +1409,7 @@
     "details_completion": "História principal",
     "details_completely": "Completo",
     "details_expand": "Ampliar imagem",
+    "details_user_score": "Usuários",
     "details_actions": "Esquerda e direita selecionam artes de jogo. A amplia. B volta.",
     "gallery_dimension": "Dimensões",
     "gallery_dimension_filter": "Mudar dimensões",
@@ -1356,9 +1436,29 @@
     "subtitle": "Verificando disponibilidade de metadados",
     "checking": "Verificando...",
     "available": "Metadados disponíveis",
-    "unavailable": "Metadados indisponíveis"
+    "unavailable": "Metadados indisponíveis",
+    "no_metadata": "Sem metadados",
+    "network_error": "Erro de rede",
+    "complete": "Verificação de metadados concluída",
+    "name": {
+      "pc": "PC",
+      "playstation": "PlayStation",
+      "playstation-2": "PlayStation 2",
+      "playstation-3": "PlayStation 3",
+      "psp": "PSP",
+      "playstation-vita": "PS Vita",
+      "xbox": "Xbox",
+      "xbox-360": "Xbox 360",
+      "dreamcast": "Dreamcast",
+      "nintendo-64": "Nintendo 64",
+      "gamecube": "GameCube",
+      "wii": "Wii",
+      "nintendo-ds": "Nintendo DS",
+      "game-boy-advance": "Game Boy Advance"
+    }
   },
   "text_entry": {
+    "empty": "Comece a digitar",
     "erase": "Apagar",
     "full": "Tamanho máximo atingido",
     "hint": "A: digitar   B: apagar   Y: maiúscula   L/R: símbolos   Mais: confirmar   X: cancelar",
@@ -1582,6 +1682,7 @@
     "play": "Jogar",
     "hint_close": "X  Fechar software",
     "suspended_title": "Software suspenso",
+    "suspended_hb_title": "Homebrew suspenso",
     "suspended_body": "Feche primeiro o software suspenso (X no card dele).",
     "wake_hint": "Pressione A para continuar",
     "coming_soon": "Disponível em uma próxima atualização",
@@ -1876,6 +1977,11 @@
     "close_suspended": "Feche primeiro o software suspenso."
   },
   "iconstore": {
+    "sort_popular": "Mais populares",
+    "sort_recent": "Atualizados",
+    "sort_new": "Novos",
+    "sort_all": "Todos",
+    "sort_unavailable": "Indisponível",
     "loading": "Carregando pacotes de ícones...",
     "downloading": "Baixando ícones",
     "unpacking": "Instalando ícones",

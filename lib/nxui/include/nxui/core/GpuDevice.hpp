@@ -4,6 +4,9 @@
 #include <cstring>
 #include <vector>
 #include <memory>
+#include <nxui/core/GpuQuiesce.hpp>
+#include <nxui/core/BackingStore.hpp>
+#include <nxui/core/ResourcePolicy.hpp>
 
 #ifdef NXUI_BACKEND_DEKO3D
 #include <deko3d.hpp>
@@ -21,12 +24,47 @@ namespace nxui {
 #ifdef NXUI_BACKEND_DEKO3D
 inline constexpr uint32_t kGpuAlign = DK_MEMBLOCK_ALIGNMENT;   // 0x1000
 
+// Intentionally abandon a deko3d object without destroying it. Used only when
+// GPU completion could not be proven: destroying memory the GPU may still use is
+// the hazard, a leak until process exit is not.
+template <class T>
+inline void leakHandle(dk::detail::UniqueHandle<T>& h) {
+    static_cast<T&>(h) = nullptr;
+}
+
+struct DkBackingTraits : SystemBacking {
+    static void destroyBlock(dk::UniqueMemBlock& b) noexcept { b = nullptr; }
+    static void moveBlock(dk::UniqueMemBlock& dst, dk::UniqueMemBlock& src) noexcept {
+        dst = static_cast<dk::UniqueMemBlock&&>(src);
+    }
+    static void leakBlock(dk::UniqueMemBlock& b) noexcept { static_cast<dk::MemBlock&>(b) = nullptr; }
+    static bool pinned() noexcept { return gpuMemoryPinned(); }
+};
+using DkBackedBlock = BackedBlock<dk::UniqueMemBlock, DkBackingTraits>;
+
 struct GpuPool {
     dk::UniqueMemBlock block;
     uint32_t size  = 0;
     uint32_t used  = 0;
     void*    cpuBase = nullptr;
     DkGpuAddr gpuBase = 0;
+
+    GpuPool() = default;
+    GpuPool(GpuPool&&) = default;
+    GpuPool& operator=(GpuPool&& o) {
+        if (this != &o) {
+            if (gpuMemoryPinned())
+                leakHandle(block);
+            block = static_cast<dk::MemBlock&&>(o.block);
+            size = o.size; used = o.used; cpuBase = o.cpuBase; gpuBase = o.gpuBase;
+            o.block = nullptr; o.size = 0; o.used = 0; o.cpuBase = nullptr; o.gpuBase = 0;
+        }
+        return *this;
+    }
+    ~GpuPool() {
+        if (gpuMemoryPinned())
+            leakHandle(block);
+    }
 
     bool create(dk::Device dev, uint32_t sz, uint32_t flags) {
         size = (sz + kGpuAlign - 1) & ~(kGpuAlign - 1);
@@ -115,8 +153,13 @@ public:
     void shutdown();
 
     int  beginFrame();
-    void endFrame();
+    // True means submission and presentation were accepted, not GPU completion.
+    bool endFrame();
     void waitIdle();
+    bool pollQueueFault(const char* site);
+    // Wait for the last accepted frame only when first-frame readiness matters.
+    // This confirms GPU completion, not display scanout.
+    bool confirmLastFrame();
 
     // True after deko3d detected an unrecoverable GPU channel fault on the
     // command queue. Once set, no further queue operations are safe; the
@@ -137,6 +180,11 @@ public:
     // texture release only its descriptor and memory.
     void beginBulkTeardown();
     bool bulkTeardownActive() const { return m_bulkTeardown; }
+
+    // True once a quiesce could not prove GPU completion (confirmed channel
+    // failure, or a fence wait that did not succeed). Memory is then never
+    // destroyed or recycled by this process; see GpuQuiesce.hpp.
+    static bool resourcesPinned() { return gpuMemoryPinned(); }
 
     // Split of the two blocking waits in beginFrame, in nanoseconds.
     // Large acquire with small fence means the GPU is keeping up and we are
@@ -267,6 +315,12 @@ public:
     dk::UniqueMemBlock allocImageMemory(uint32_t size);
     void freeImageMemory(uint32_t size);
 
+    // Optional images (artwork, screenshots, previews): backing memory is
+    // allocated with nonfatal aligned_alloc BEFORE deko3d is asked for a block,
+    // so an allocation failure returns a status instead of svcBreak.
+    DkBackedBlock allocOptionalImageMemory(uint64_t size, LoadStatus& status);
+    DkBackedBlock allocOptionalImageMemory(uint64_t size);
+
     // Icons and theme artwork together. Raised from the original 32 MB once the
     // console was asked instead of assumed: the menu process holds 458 MB and
     // had 220 MB free, so that figure was bounding nothing the hardware cared
@@ -295,8 +349,19 @@ public:
     // Para onde o deko3d relata os erros dele. Sem isso eles matam o processo
     // em silencio.
     using DebugSink = void (*)(const char*);
+    using FlushSink = void (*)();
     static DebugSink debugSink()            { return s_debugSink; }
     static void setDebugSink(DebugSink s)   { s_debugSink = s; }
+    static FlushSink flushSink()            { return s_flushSink; }
+    static void setFlushSink(FlushSink s)   { s_flushSink = s; }
+
+    // RC6-E: reports the allocation failures that RETURNED (and sampled
+    // attempts) recorded by the allocators, through debugSink(). Called once per
+    // frame from beginFrame on the render thread; safe to call from there only.
+    // Emits at most a few lines, never allocates, never throws (a throwing sink
+    // is swallowed and counted). The synchronous pre-create [gpu-alloc] trace is
+    // unrelated and unchanged: it is the evidence for an allocation that aborts.
+    static void drainAllocationTelemetry() noexcept;
 
     // Larger render targets come out of the same heap as images, so the extra
     // they take at a render scale above 1 is taken off the image budget.
@@ -324,7 +389,8 @@ public:
     // so the write cannot overtake that read; first-time uploads skip it.
     bool uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
                        uint32_t width, uint32_t height, uint64_t expectedBytes = 0,
-                       bool reuploadsLiveImage = false);
+                       bool reuploadsLiveImage = false, uint32_t blockWidth = 1,
+                       uint32_t blockHeight = 1, uint32_t blockBytes = 4);
 
     // Two classes of offscreen target, because the two users want opposite
     // things. The icon and sidebar glass recapture the scene every single
@@ -374,6 +440,9 @@ public:
     dk::Image&       dsImage()            { return m_dsImage; }
     const dk::Image& dsImage() const      { return m_dsImage; }
 #else
+    // SDL2 has no deko3d allocator and no debug sink: nothing to report.
+    static void drainAllocationTelemetry() noexcept {}
+
     // SDL2-specific accessors
     SDL_Renderer* sdlRenderer() const { return m_sdlRenderer; }
     SDL_Window*   sdlWindow()   const { return m_sdlWindow; }
@@ -390,6 +459,7 @@ public:
     uint64_t imageMemoryUsed() const { return 0; }
     uint64_t imageMemoryBudget() const { return UINT64_MAX; }
     uint64_t imageMemoryAvailable() const { return UINT64_MAX; }
+    LoadStatus lastUploadStatus() const { return LoadStatus::Ok; }
 #endif
 
 private:
@@ -406,6 +476,12 @@ private:
     void beginUploadBatch();
     void submitUploadBatch();
     void retireSubmittedUploads();
+    // Bound for one completion proof. Longer than any legitimate frame or upload
+    // batch; a wait that exceeds it is treated as unproven, not as complete.
+    static constexpr int64_t kQuiesceTimeoutNs = 10'000'000'000LL;
+    // Real, bounded completion proof; sets the process-wide pin when it fails.
+    bool quiesce(const char* site);
+    void leakAllGpuObjects();
 
     // C10 cold-boot queue-fault instrumentation (diagnostic only, no behavior
     // change). Every queue submission is recorded in a small in-memory ring;
@@ -415,7 +491,7 @@ private:
     // card before deko3d raises.
     void traceQueue(const char* site, int slot, uint32_t a, uint32_t b,
                     uint32_t c, bool live);
-    void checkQueue(const char* site);
+    bool checkQueue(const char* site);
     uint32_t m_traceFrame = 0;
     bool m_queueErrorReported = false;
 
@@ -466,6 +542,7 @@ private:
 
     static uint64_t s_imageBudget;
     static DebugSink s_debugSink;
+    static FlushSink s_flushSink;
     uint64_t m_imageMemUsed = 0;
     uint64_t m_poolMemUsed  = 0;
     static constexpr uint32_t kImageChunkSize = 2u * 1024u * 1024u;

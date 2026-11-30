@@ -81,6 +81,40 @@ ThemeShopScreen::Tab themeshop::tabs::SteamGridDbTab::build(ThemeShopScreen& scr
 
     {
         SettingItem it;
+        it.type = ItemType::Selector;
+        it.label = i18n.tr("settings.steamgriddb.language", "Search language");
+        it.description = i18n.tr("settings.steamgriddb.language_desc",
+            "Preferred language for SteamGridDB game title searches.");
+        const std::vector<std::string> langTags = {
+            "auto", "en", "ja", "es", "fr", "de", "it", "pt-BR", "ru", "zh-Hans", "zh-Hant", "ko"
+        };
+        it.options = {
+            i18n.tr("common.auto", "Auto"),
+            i18n.tr("languages.en-US", "English"),
+            i18n.tr("languages.ja-JP", "Japanese"),
+            i18n.tr("languages.es-ES", "Spanish"),
+            i18n.tr("languages.fr-FR", "French"),
+            i18n.tr("languages.de-DE", "German"),
+            i18n.tr("languages.it-IT", "Italian"),
+            i18n.tr("languages.pt-BR", "Portuguese (Brazil)"),
+            i18n.tr("languages.ru-RU", "Russian"),
+            i18n.tr("languages.zh-CN", "Simplified Chinese"),
+            i18n.tr("languages.zh-TW", "Traditional Chinese"),
+            i18n.tr("languages.ko-KR", "Korean")
+        };
+        auto itTag = std::find(langTags.begin(), langTags.end(), screen.m_steamGridDbLanguage);
+        it.intVal = (itTag != langTags.end()) ? static_cast<int>(std::distance(langTags.begin(), itTag)) : 0;
+        it.onChange = [&screen, langTags](SettingItem& self) {
+            int idx = std::clamp(self.intVal, 0, static_cast<int>(langTags.size() - 1));
+            screen.m_steamGridDbLanguage = langTags[static_cast<std::size_t>(idx)];
+            if (screen.m_steamGridDbLanguageCb)
+                screen.m_steamGridDbLanguageCb(screen.m_steamGridDbLanguage);
+        };
+        t.items.push_back(std::move(it));
+    }
+
+    {
+        SettingItem it;
         it.type = ItemType::Action;
         it.label = i18n.tr("settings.steamgriddb.api_key", "API key");
         it.buttonLabel = i18n.tr("button.configure", "Configure");
@@ -135,6 +169,17 @@ ThemeShopScreen::Tab themeshop::tabs::SteamGridDbTab::build(ThemeShopScreen& scr
                 toggle->anim01 = flags[i] ? 1.f : 0.f;
             }
         }
+        const std::vector<std::string> langTags = {
+            "auto", "en", "ja", "es", "fr", "de", "it", "pt-BR", "ru", "zh-Hans", "zh-Hant", "ko"
+        };
+        if (auto* langSel = row(i18n.tr("settings.steamgriddb.language", "Search language"))) {
+            auto itTag = std::find(langTags.begin(), langTags.end(), owner.m_steamGridDbLanguage);
+            int idx = (itTag != langTags.end()) ? static_cast<int>(std::distance(langTags.begin(), itTag)) : 0;
+            if (langSel->intVal != idx) {
+                langSel->intVal = idx;
+            }
+        }
+
         if (auto* key = row(i18n.tr("settings.steamgriddb.api_key", "API key")))
             key->description = owner.m_steamGridDbHasApiKey
                 ? i18n.tr("settings.steamgriddb.api_key_set", "Configured (hidden)")

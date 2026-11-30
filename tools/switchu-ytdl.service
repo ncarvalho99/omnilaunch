@@ -1,0 +1,37 @@
+[Unit]
+Description=SwitchU YouTube-DL audio bridge & streaming service
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=switchu-ytdl
+Group=switchu-ytdl
+SupplementaryGroups=switchu-keys
+WorkingDirectory=/opt/switchu-ytdl
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=/etc/switchu-ytdl/ytdl.env
+ExecStart=/opt/switchu-ytdl/venv/bin/python3 /opt/switchu-ytdl/switchu_ytdl_service.py --host 127.0.0.1 --port 8083
+Restart=on-failure
+RestartSec=3
+Nice=10
+CPUWeight=50
+CPUQuota=150%
+MemoryHigh=4G
+MemoryMax=6G
+TasksMax=64
+IOWeight=50
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/cache/switchu-ytdl
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target

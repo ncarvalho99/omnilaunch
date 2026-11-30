@@ -1,6 +1,6 @@
 #pragma once
 // RFC 6455 framing for the NetService WebSocket client (HomeNX G1). Written
-// for OmniLaunch; pure, so tests/net_test.cpp drives it without a socket.
+// for OmniLaunch; pure, so unit tests drive it without a socket.
 
 #include <cstdint>
 #include <string>

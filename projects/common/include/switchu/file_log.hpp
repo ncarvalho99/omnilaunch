@@ -47,6 +47,7 @@ public:
             log_detail::format_line_timestamp(timestamp, sizeof(timestamp));
             self.m_sink.append(std::string("[") + timestamp + "] === " + tag + " log start ===");
             self.m_sink.flush();
+            self.m_lastCommitTick = armGetSystemTick();
             fsdevCommitDevice("sdmc");
         }
     }
@@ -60,7 +61,6 @@ public:
         va_end(args);
         log("%s", buf);
         flush();
-        fsdevCommitDevice("sdmc");
     }
 
     static void close() {
@@ -68,6 +68,7 @@ public:
         std::lock_guard<std::mutex> fileLock(self.m_fileMutex);
         std::lock_guard<std::mutex> lock(self.m_mutex);
         close_current_file(self);
+        self.m_lastCommitTick = armGetSystemTick();
         fsdevCommitDevice("sdmc");
     }
 
@@ -78,6 +79,7 @@ public:
         std::lock_guard<std::mutex> fileLock(self.m_fileMutex);
         std::lock_guard<std::mutex> lock(self.m_mutex);
         self.m_sink.flush();
+        self.m_lastCommitTick = armGetSystemTick();
         fsdevCommitDevice("sdmc");
     }
 
@@ -102,10 +104,9 @@ public:
         std::lock_guard<std::mutex> fileLock(self.m_fileMutex);
         std::lock_guard<std::mutex> lock(self.m_mutex);
         self.m_immediate.store(immediate);
-        if (immediate) {
-            self.m_sink.flush();
-            fsdevCommitDevice("sdmc");
-        }
+        self.m_sink.flush();
+        self.m_lastCommitTick = armGetSystemTick();
+        fsdevCommitDevice("sdmc");
     }
 
     // Moves the periodic SD writes off the caller's thread: a worker wakes
@@ -209,7 +210,12 @@ public:
         self.m_sink.append(std::string("[") + timestamp + "] " + buf);
         if (self.m_immediate.load() && fileLock.owns_lock()) {
             self.m_sink.flush();
-            fsdevCommitDevice("sdmc");
+            const u64 nowTick = armGetSystemTick();
+            const u64 elapsedNs = armTicksToNs(nowTick - self.m_lastCommitTick);
+            if (elapsedNs >= 250'000'000ULL || self.m_lastCommitTick == 0) {
+                self.m_lastCommitTick = nowTick;
+                fsdevCommitDevice("sdmc");
+            }
         }
     }
 
@@ -247,6 +253,7 @@ private:
     bool m_writerStop = false;
     // Startup is unbuffered; the main loop relaxes this once it is running.
     std::atomic<bool> m_immediate{true};
+    u64 m_lastCommitTick{0};
 };
 
 }

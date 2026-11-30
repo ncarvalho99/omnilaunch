@@ -445,6 +445,8 @@ void CardsHomeActivity::openDiscord() {
 }
 
 void CardsHomeActivity::openMusicSheet() {
+    // The service worker publishes its library and queue before the sheet reads.
+    m_core.audioServices().waitForLoad();
     m_audio.playSfx(Sfx::ModalShow);
     // Songs downloaded or deleted since the list was built (YouTube store,
     // MTP) appear here; the playing song keeps playing.
@@ -461,10 +463,6 @@ void CardsHomeActivity::openMusicSheet() {
     });
     m_musicSheet.onDeleted([this]() {
         m_core.audioServices().reloadMusicTracks(m_core.config(), {});
-    });
-    m_musicSheet.onSourceModeChanged([this]() {
-        m_core.audioServices().reloadMusicTracks(m_core.config(), {});
-        saveConfig("cards music order");
     });
     m_musicSheet.onSfx([this](Sfx s) { m_audio.playSfx(s); });
     m_musicSheet.open(m_core.audioServices(), m_core.config(), &m_core.threadPool());
@@ -744,9 +742,7 @@ void CardsHomeActivity::openSystemTile(std::uint64_t id) {
     if (m_core.launcher().suspendedTitleId() != 0) {
         // An applet over suspended software needs the daemon's applet queue
         // (todo F1); refuse, as the launch path does.
-        m_audio.playSfx(Sfx::ModalShow);
-        showToast(nxui::I18n::instance().tr("cards.suspended_body",
-                                            "Close the suspended software first (X on its card)."));
+        showSuspendedCloseDialog();
         return;
     }
     if (m_launching || m_leaving)
@@ -1054,7 +1050,7 @@ void CardsHomeActivity::openCardOptions() {
     auto& i18n = nxui::I18n::instance();
     const CardEntry& card = m_catalog.at(m_selected);
     const std::uint64_t titleId = card.app.titleId;
-    const std::string title = card.app.title;
+    const std::string title = card.app.steamGridDbTitle(m_core.config().steamGridDbLanguage);
     const std::string path = card.homebrewPath;
     m_cardOptIndex = m_selected;
     m_cardOptTitleId = titleId;
@@ -1253,7 +1249,15 @@ void CardsHomeActivity::openCardOptions() {
                               return;
                           }
                           std::error_code ec;
-                          const bool ok = std::filesystem::remove(path, ec) && !ec;
+                          std::filesystem::path p(path);
+                          std::string parent = p.parent_path().string();
+                          std::string grandparent = p.parent_path().parent_path().string();
+                          bool ok = false;
+                          if (grandparent == "sdmc:/switch" && !switchu::titles::isProtectedSwitchDir(p.parent_path().filename().string())) {
+                              ok = switchu::removeRecursive(parent);
+                          } else {
+                              ok = std::filesystem::remove(path, ec) && !ec;
+                          }
                           switchu::commitSdCard("cards homebrew delete");
                           DebugLog::log("[cards] homebrew delete %s: %s", path.c_str(), ok ? "ok" : "failed");
                           auto& tt = nxui::I18n::instance();
@@ -1478,7 +1482,7 @@ void CardsHomeActivity::confirmDeleteSoftware() {
         i18n.tr("dialog.delete_software_body",
                 "This removes the software from the console. It cannot be undone "
                 "here -- the software has to be downloaded or installed again.");
-    const auto footprint = switchu::titles::sdFootprint(titleId);
+    const auto footprint = switchu::titles::sdFootprint(titleId, title);
     if (!footprint.empty()) {
         body += "\n\n";
         body += i18n.tr("dialog.delete_software_files", "These folders on the SD card will be removed too:");
@@ -1487,19 +1491,24 @@ void CardsHomeActivity::confirmDeleteSoftware() {
     }
     m_audio.playSfx(Sfx::ModalShow);
     // Cancel is the default button: an accidental A does not delete.
+    std::vector<OverlayDialog::ButtonDef> deleteOptions;
+    deleteOptions.push_back({i18n.tr("button.cancel", "Cancel"), []() {}, true});
+    if (!footprint.empty()) {
+        deleteOptions.push_back({i18n.tr("dialog.mods_remove", "Remove"), [this, titleId, title]() {
+             startDeleteSoftware(titleId, title, false);
+         }, true});
+    }
+    deleteOptions.push_back({i18n.tr("button.delete", "Delete"), [this, titleId, title]() {
+         startDeleteSoftware(titleId, title, true);
+     }, true});
     m_userSelect->show(
         i18n.tr("dialog.delete_software", "Delete software?"), body,
-        {
-            {i18n.tr("button.cancel", "Cancel"), []() {}, true},
-            {i18n.tr("button.delete", "Delete"), [this, titleId, title]() {
-                 startDeleteSoftware(titleId, title);
-             }, true},
-        },
+        std::move(deleteOptions),
         0, {});
     focusManager().setFocus(m_userSelect.get());
 }
 
-void CardsHomeActivity::startDeleteSoftware(std::uint64_t titleId, const std::string& title) {
+void CardsHomeActivity::startDeleteSoftware(std::uint64_t titleId, const std::string& title, bool removeSdFiles) {
     if (deleteRunning())
         return;
     auto& i18n = nxui::I18n::instance();
@@ -1512,23 +1521,32 @@ void CardsHomeActivity::startDeleteSoftware(std::uint64_t titleId, const std::st
     }
     m_deleteTitleId = titleId;
     m_deleteTitle = title;
+    m_deleteRemoveSd = removeSdFiles;
     m_deleteResult = MAKERESULT(Module_Libnx, LibnxError_BadInput);
     m_deleteSdRemoved = 0;
     m_deleteSdFailure.clear();
     m_deleteDone.store(0);
-    m_deleteTotal.store(0);
-    m_deleteProgress->show(i18n.tr("game.uninstall_progress_title", "Deleting software"),
+    m_deleteTotal.store(removeSdFiles ? switchu::titles::countSdFootprint(titleId, title) : 1);
+    const bool isPt = i18n.activeLanguageTag().rfind("pt", 0) == 0;
+    const std::string progressTitle = removeSdFiles
+        ? i18n.tr("game.uninstall_progress_title", "Deleting software")
+        : (isPt ? "Removendo atalho" : "Removing shortcut");
+    m_deleteProgress->show(progressTitle,
                            i18n.tr("game.uninstall_progress", "Please wait. Do not turn off the console.") +
                                std::string("\n") + title,
                            -1.f);
-    DebugLog::log("[cards] delete queued title=%016llX", static_cast<unsigned long long>(titleId));
-    m_deleteFuture = m_core.threadPool().submit([this, titleId]() {
-        m_deleteTotal.store(switchu::titles::countSdFootprint(titleId));
+    DebugLog::log("[cards] delete queued title=%016llX removeSd=%d", static_cast<unsigned long long>(titleId), removeSdFiles ? 1 : 0);
+    m_deleteFuture = m_core.threadPool().submit([this, titleId, title, removeSdFiles]() {
         const Result nsRc = switchu::menu::ensureNsService("cards-delete");
         m_deleteResult = R_SUCCEEDED(nsRc) ? nsDeleteApplicationCompletely(titleId) : nsRc;
-        const auto report = switchu::titles::removeSdFootprint(titleId, &m_deleteDone);
-        m_deleteSdRemoved = report.removed;
-        m_deleteSdFailure = report.firstFailure;
+        if (removeSdFiles) {
+            const auto report = switchu::titles::removeSdFootprint(titleId, &m_deleteDone, title);
+            m_deleteSdRemoved = report.removed;
+            m_deleteSdFailure = report.firstFailure;
+        } else {
+            switchu::titles::removeCacheOnly(titleId);
+            m_deleteDone.store(1);
+        }
     });
 }
 
@@ -1585,7 +1603,11 @@ void CardsHomeActivity::pollDeleteSoftware() {
             m_scroll = static_cast<float>(m_selected);
         }
         m_audio.playSfx(Sfx::ConfirmPositive);
-        showToast(i18n.tr("dialog.delete_software_done", "The software was deleted."));
+        const bool isPt = i18n.activeLanguageTag().rfind("pt", 0) == 0;
+        const std::string toastMsg = !m_deleteRemoveSd
+            ? (isPt ? "O atalho foi removido da tela inicial." : "The shortcut was removed from the HOME menu.")
+            : i18n.tr("dialog.delete_software_done", "The software was deleted.");
+        showToast(toastMsg);
         m_refreshQueued = true;
         m_refreshDelayFrames = 3;
         return;
@@ -2382,11 +2404,11 @@ std::vector<CardsSheet::Section> CardsHomeActivity::settingsSections() {
         music.toggle = [this]() { return m_core.config().musicEnabled; };
         music.onChange = [this](int) {
             auto& c = m_core.config();
-            c.musicEnabled = !c.musicEnabled;
-            if (c.musicEnabled && m_audioStarted)
-                m_audio.play();
-            else if (!c.musicEnabled)
-                m_audio.stop();
+            const bool enable = !c.musicEnabled;
+            if (m_audioStarted || !enable)
+                m_core.audioServices().setMusicEnabled(c, enable, {});
+            else
+                c.musicEnabled = enable;
             saveConfig("cards music");
         };
         s.rows.push_back(std::move(music));
@@ -2985,6 +3007,45 @@ std::vector<CardsSheet::Section> CardsHomeActivity::settingsSections() {
         sgdbKey.detail = i18n.tr("cards.art_sgdb_key_desc", "Free at steamgriddb.com (Preferences > API)");
         s.rows.push_back(std::move(sgdbKey));
 
+        Row sgdbLang;
+        sgdbLang.label = i18n.tr("settings.steamgriddb.language", "Search language");
+        sgdbLang.detail = i18n.tr("settings.steamgriddb.language_desc",
+                                 "Preferred language for SteamGridDB game title searches.");
+        const std::vector<std::string> sgdbLangTags = {
+            "auto", "en", "ja", "es", "fr", "de", "it", "pt-BR", "ru", "zh-Hans", "zh-Hant", "ko"
+        };
+        const std::vector<std::string> sgdbLangNames = {
+            i18n.tr("common.auto", "Auto"),
+            i18n.tr("languages.en-US", "English"),
+            i18n.tr("languages.ja-JP", "Japanese"),
+            i18n.tr("languages.es-ES", "Spanish"),
+            i18n.tr("languages.fr-FR", "French"),
+            i18n.tr("languages.de-DE", "German"),
+            i18n.tr("languages.it-IT", "Italian"),
+            i18n.tr("languages.pt-BR", "Portuguese (Brazil)"),
+            i18n.tr("languages.ru-RU", "Russian"),
+            i18n.tr("languages.zh-CN", "Simplified Chinese"),
+            i18n.tr("languages.zh-TW", "Traditional Chinese"),
+            i18n.tr("languages.ko-KR", "Korean")
+        };
+        sgdbLang.value = [this, sgdbLangTags, sgdbLangNames]() {
+            const std::string& cur = m_core.config().steamGridDbLanguage;
+            auto it = std::find(sgdbLangTags.begin(), sgdbLangTags.end(), cur);
+            std::size_t idx = (it != sgdbLangTags.end()) ? static_cast<std::size_t>(std::distance(sgdbLangTags.begin(), it)) : 0;
+            return sgdbLangNames[idx];
+        };
+        sgdbLang.onChange = [this, reopen, sgdbLangTags](int dir) {
+            auto& c = m_core.config();
+            auto it = std::find(sgdbLangTags.begin(), sgdbLangTags.end(), c.steamGridDbLanguage);
+            int idx = (it != sgdbLangTags.end()) ? static_cast<int>(std::distance(sgdbLangTags.begin(), it)) : 0;
+            const int n = static_cast<int>(sgdbLangTags.size());
+            idx = ((idx + (dir < 0 ? -1 : 1)) % n + n) % n;
+            c.steamGridDbLanguage = sgdbLangTags[static_cast<std::size_t>(idx)];
+            saveConfig("cards steamgriddb language");
+            reopen();
+        };
+        s.rows.push_back(std::move(sgdbLang));
+
         all["images"] = std::move(s);
     }
     {
@@ -3121,7 +3182,7 @@ void CardsHomeActivity::openArtSheet(std::uint64_t titleId) {
     std::string titleName;
     const int idx = m_catalog.indexOf(titleId);
     if (idx >= 0 && idx < m_catalog.count())
-        titleName = m_catalog.at(idx).app.title;
+        titleName = m_catalog.at(idx).app.steamGridDbTitle(m_core.config().steamGridDbLanguage);
 
     Row card;
     card.label = tr.tr("cards.art_card", "Card image");
@@ -3507,16 +3568,18 @@ void CardsHomeActivity::startSaveAll(bool forceAll) {
     const std::string apiKey = m_core.config().steamGridDbApiKey;
     const bool boxArt = m_core.config().cards.boxArt;
     const bool titlePics = m_core.config().cards.titlePics;
+    const std::string sgdbLang = m_core.config().steamGridDbLanguage;
 
     auto promise = std::make_shared<std::promise<int>>();
     m_saveAllFuture = promise->get_future();
-    m_core.threadPool().submit([this, apps, forceAll, apiKey, boxArt, titlePics, promise]() {
+    m_core.threadPool().submit([this, apps, forceAll, apiKey, boxArt, titlePics, sgdbLang, promise]() {
         themeshop::http::ThreadCancelGuard guard(&m_saveAllStop);
         try {
             CardsArtSources::runSaveAll(m_core.net(), apiKey,
                                         apps, boxArt, titlePics, forceAll,
                                         m_saveAllDone, m_saveAllTotal, m_saveAllSaved,
-                                        m_saveAllStop);
+                                        m_saveAllStop,
+                                        sgdbLang);
             promise->set_value(m_saveAllSaved.load(std::memory_order_relaxed));
         } catch (...) {
             promise->set_exception(std::current_exception());

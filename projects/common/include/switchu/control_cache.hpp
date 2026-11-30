@@ -1,6 +1,52 @@
 #pragma once
+#ifdef __SWITCH__
 #include <switch.h>
+#else
+using Result = uint32_t;
+using u64 = uint64_t;
+using u32 = uint32_t;
+using u8 = uint8_t;
+#ifndef R_SUCCEEDED
+#define R_SUCCEEDED(res) ((res) == 0)
+#endif
+#ifndef R_FAILED
+#define R_FAILED(res) ((res) != 0)
+#endif
+struct NacpLanguageEntry {
+    char name[0x200];
+    char author[0x100];
+};
+struct NacpStruct {
+    NacpLanguageEntry lang[16];
+    char xpack_name[0x100];
+    uint32_t isbn;
+    uint8_t startup_user_account;
+    uint8_t startup_user_account_option;
+    uint8_t user_account_switch_flag;
+    uint8_t reserved[5];
+    uint64_t save_data_owner_id;
+    uint64_t user_account_save_data_size;
+    uint64_t user_account_save_data_journal_size;
+    uint64_t device_save_data_size;
+    uint64_t device_save_data_journal_size;
+    uint64_t bcat_delivery_cache_storage_size;
+    char application_error_code_category[0x10];
+    uint64_t rating_age[16];
+    char display_version[0x10];
+    uint64_t add_on_content_base_id;
+    uint64_t temporary_storage_size;
+    uint64_t cache_storage_size;
+    uint64_t cache_storage_journal_size;
+};
+struct NsApplicationControlData {
+    NacpStruct nacp;
+    uint8_t icon[0x20000];
+};
+inline Result nacpGetLanguageEntry(NacpStruct*, NacpLanguageEntry**) { return 1; }
+#endif
+#ifdef __SWITCH__
 #include <zlib.h>
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -10,6 +56,9 @@
 #include <string>
 #include <system_error>
 #include <vector>
+#include <mutex>
+#include <unordered_map>
+#include <memory>
 
 namespace switchu::control_cache {
 
@@ -251,6 +300,11 @@ inline bool writeIcon(uint64_t titleId, const uint8_t* data, size_t size) {
 }
 
 inline bool decompressNacpTitles(const NacpStruct& nacp, std::vector<uint8_t>& out) {
+#ifndef __SWITCH__
+    (void)nacp;
+    (void)out;
+    return false;
+#else
     const auto* nacpBytes = reinterpret_cast<const uint8_t*>(&nacp);
     const bool flagFormat1 = (nacpBytes[0x3215] == 0x01);
     const uint16_t bufferSize = *reinterpret_cast<const uint16_t*>(nacpBytes);
@@ -304,6 +358,7 @@ inline bool decompressNacpTitles(const NacpStruct& nacp, std::vector<uint8_t>& o
 
     out.clear();
     return false;
+#endif
 }
 
 inline bool fillMetaFromControlData(uint64_t titleId, const NsApplicationControlData& controlData,
@@ -336,6 +391,7 @@ inline bool fillMetaFromControlData(uint64_t titleId, const NsApplicationControl
 
     const NacpLanguageEntry* langEntry = nullptr;
 
+#ifdef __SWITCH__
     // 1. Try preferred system language
     SetLanguage sysLang = SetLanguage_ENUS;
     u64 sysLangCode = 0;
@@ -382,6 +438,7 @@ inline bool fillMetaFromControlData(uint64_t titleId, const NsApplicationControl
             langEntry = preferred;
         }
     }
+#endif
 
     if (!langEntry) {
         for (int i = 0; i < maxEntries; ++i) {
@@ -476,5 +533,109 @@ inline CacheOutcome writeFromControlData(uint64_t titleId,
         return CacheOutcome::WriteFailed;
     return meta.name[0] != '\0' ? CacheOutcome::Named : CacheOutcome::Unnamed;
 }
+
+
+inline std::vector<int> nacpCandidateSlotsForTag(const std::string& langTag) {
+    if (langTag == "ja") return {2};
+    if (langTag == "fr") return {3, 9};
+    if (langTag == "de") return {4};
+    if (langTag == "es") return {6, 5};
+    if (langTag == "it") return {7};
+    if (langTag == "nl") return {8};
+    if (langTag == "pt-BR") return {15, 10};
+    if (langTag == "pt") return {10, 15};
+    if (langTag == "ru") return {11};
+    if (langTag == "ko") return {12};
+    if (langTag == "zh-Hant" || langTag == "zh-TW") return {13};
+    if (langTag == "zh-Hans" || langTag == "zh-CN") return {14};
+    if (langTag == "en") return {0, 1};
+    return {};
+}
+
+#if defined(__SWITCH__) && defined(SWITCHU_MENU)
+inline std::string readNacpLocalizedTitle(uint64_t titleId, const std::string& langTag) {
+    constexpr uint64_t kFirstApplication = 0x0100000000010000ULL;
+    const bool isNative = (titleId >> 56) == 0x01ULL && titleId >= kFirstApplication;
+    if (!isNative || titleId == 0 || langTag == "auto" || langTag.empty())
+        return {};
+
+    const auto slots = nacpCandidateSlotsForTag(langTag);
+    if (slots.empty())
+        return {};
+
+    static std::mutex s_cacheMutex;
+    static std::unordered_map<std::uint64_t, std::unordered_map<std::string, std::string>> s_titleCache;
+
+    {
+        std::lock_guard<std::mutex> lock(s_cacheMutex);
+        auto itTitle = s_titleCache.find(titleId);
+        if (itTitle != s_titleCache.end()) {
+            auto itLang = itTitle->second.find(langTag);
+            if (itLang != itTitle->second.end())
+                return itLang->second;
+        }
+    }
+
+    // Allocate on heap to avoid 144 KiB stack allocation
+    auto control = std::make_unique<NsApplicationControlData>();
+    u64 actualSize = 0;
+    const Result rc = nsGetApplicationControlData(NsApplicationControlSource_Storage, titleId,
+                                                  control.get(), sizeof(NsApplicationControlData), &actualSize);
+    if (R_FAILED(rc) || actualSize < sizeof(NacpStruct))
+        return {};
+
+    std::vector<uint8_t> decompressed;
+    const bool isCompressed = decompressNacpTitles(control->nacp, decompressed);
+    const auto* langEntries = isCompressed
+        ? reinterpret_cast<const NacpLanguageEntry*>(decompressed.data())
+        : control->nacp.lang;
+    const int maxEntries = isCompressed
+        ? static_cast<int>(decompressed.size() / sizeof(NacpLanguageEntry))
+        : 16;
+
+    std::string result;
+    for (int slot : slots) {
+        if (slot >= 0 && slot < maxEntries) {
+            const auto* cand = &langEntries[slot];
+            if (cand->name[0] != '\0' && isValidUtf8(cand->name, sizeof(cand->name))) {
+                result = cand->name;
+                break;
+            }
+        }
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(s_cacheMutex);
+        s_titleCache[titleId][langTag] = result;
+    }
+    return result;
+}
+#else
+inline std::mutex& mockTitleMutex() {
+    static std::mutex s_m;
+    return s_m;
+}
+inline std::unordered_map<std::uint64_t, std::unordered_map<std::string, std::string>>& mockTitleMap() {
+    static std::unordered_map<std::uint64_t, std::unordered_map<std::string, std::string>> s_map;
+    return s_map;
+}
+inline void setMockNacpLocalizedTitle(uint64_t titleId, const std::string& langTag, const std::string& title) {
+    std::lock_guard<std::mutex> lock(mockTitleMutex());
+    mockTitleMap()[titleId][langTag] = title;
+}
+inline void clearMockNacpLocalizedTitles() {
+    std::lock_guard<std::mutex> lock(mockTitleMutex());
+    mockTitleMap().clear();
+}
+inline std::string readNacpLocalizedTitle(uint64_t titleId, const std::string& langTag) {
+    std::lock_guard<std::mutex> lock(mockTitleMutex());
+    auto it = mockTitleMap().find(titleId);
+    if (it != mockTitleMap().end()) {
+        auto itL = it->second.find(langTag);
+        if (itL != it->second.end()) return itL->second;
+    }
+    return {};
+}
+#endif
 
 }

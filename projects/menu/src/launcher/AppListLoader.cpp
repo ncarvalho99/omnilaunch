@@ -12,6 +12,7 @@
 #ifdef SWITCHU_MENU
 #include <switchu/control_cache.hpp>
 #include <switchu/ns_ext.hpp>
+#include <switchu/nexus_usb.hpp>
 #endif
 
 namespace {
@@ -101,6 +102,8 @@ bool fetchDaemonCatalog(std::vector<PendingApp>& out, bool prefetchIcons) {
         return false;
     }
 
+    const auto usbTitles = switchu::nexus_usb::loadUsbTitleIds();
+
     char tidBuf[17];
     out.clear();
     out.reserve(catalog.size());
@@ -114,6 +117,7 @@ bool fetchDaemonCatalog(std::vector<PendingApp>& out, bool prefetchIcons) {
         a.title   = std::move(ent.name);
         a.titleId = ent.titleId;
         a.viewFlags = ent.viewFlags;
+        a.isUsb   = switchu::nexus_usb::isUsbTitle(ent.titleId, usbTitles);
         a.startupUserKnown = ent.startupUserKnown;
         a.startupUserAccount = ent.startupUserKnown ? ent.startupUserAccount : 1;
         a.startupUserAccountOption = ent.startupUserKnown ? ent.startupUserAccountOption : 0;
@@ -195,6 +199,7 @@ void registerEntries(std::vector<PendingApp>& apps,
         entry.startupUserKnown = p.startupUserKnown;
         entry.startupUserAccount = p.startupUserAccount;
         entry.startupUserAccountOption = p.startupUserAccountOption;
+        entry.isUsb = p.isUsb;
         entry.kind = p.kind;
         entry.folderId = p.folderId;
         entry.folderPreviewCount = p.folderPreviewCount;
@@ -277,6 +282,8 @@ void AppListLoader::fetchApps(std::vector<PendingApp>& output, bool prefetchIcon
     std::vector<switchu::ns::ExtApplicationView> views;
     queryApplicationViews(records, views);
 
+    const auto usbTitles = switchu::nexus_usb::loadUsbTitleIds();
+
     output.reserve(records.size());
 
     for (size_t i = 0; i < records.size(); ++i) {
@@ -284,6 +291,7 @@ void AppListLoader::fetchApps(std::vector<PendingApp>& output, bool prefetchIcon
         std::snprintf(tidBuf, sizeof(tidBuf), "%016lX", (unsigned long)tid);
 
         uint32_t vf = views[i].flags;
+        const bool isUsb = switchu::nexus_usb::isUsbTitle(tid, usbTitles);
 
         switchu::control_cache::Meta meta{};
         if (switchu::control_cache::readMeta(tid, meta)) {
@@ -301,6 +309,7 @@ void AppListLoader::fetchApps(std::vector<PendingApp>& output, bool prefetchIcon
             a.englishTitle = !meta.english_name[0] ? a.title : meta.english_name;
             a.titleId = tid;
             a.viewFlags = vf;
+            a.isUsb = isUsb;
             a.startupUserKnown = true;
             a.startupUserAccount = meta.startup_user_account;
             a.startupUserAccountOption = meta.startup_user_account_option;
@@ -317,6 +326,7 @@ void AppListLoader::fetchApps(std::vector<PendingApp>& output, bool prefetchIcon
         a.title   = tidBuf;
         a.titleId = tid;
         a.viewFlags = vf;
+        a.isUsb = isUsb;
         a.startupUserKnown = false;
         a.startupUserAccount = 1;
         a.startupUserAccountOption = 0;

@@ -1,10 +1,13 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <mutex>
 #include <string>
 #include <vector>
+
+#include <switchu/service_endpoints.hpp>
 
 namespace nxui {
 class ThreadPool;
@@ -39,14 +42,22 @@ public:
         std::uint64_t revision = 0;
     };
 
-    static constexpr const char* kServiceUrl = "https://switchu-api.nclabs.dev";
+    static constexpr const char* kServiceUrl = switchu::endpoints::kMetadataBaseUrl;
+    static constexpr const char* kLegacyServiceUrl = switchu::endpoints::kLegacyApiBaseUrl;
+    static constexpr int kOverallDeadlineMs = 12000;
+
+    using HttpTransport = std::function<std::string(const std::string& url)>;
 
     void load(nxui::ThreadPool& pool, std::string title, std::string platform);
+    // Invalidate in-flight results and clear the prior title's metadata.
+    void clear();
     Snapshot snapshot() const;
 
-private:
-    static Snapshot fetch(std::string title, std::string platform, std::uint64_t revision);
+    // Public fetch with injectable transport for deterministic routing verification and testing
+    static Snapshot fetch(std::string title, std::string platform, std::uint64_t revision,
+                          const HttpTransport& transport = nullptr);
 
+private:
     mutable std::mutex m_mutex;
     Snapshot m_snapshot;
     std::future<void> m_future;

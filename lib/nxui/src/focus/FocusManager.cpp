@@ -13,7 +13,7 @@ std::vector<FocusManager*>& registry() {
     return *managers;
 }
 
-static bool isTouchInteractive(Widget* node) {
+[[maybe_unused]] static bool isTouchInteractive(Widget* node) {
     return node && node->isVisible()
         && (node->isFocusable() || !node->actions().empty());
 }
@@ -89,7 +89,13 @@ void FocusManager::changeFocus(int newIdx) {
 }
 
 void FocusManager::changeFocusTo(Widget* target) {
-    if (!target) return;
+    if (!target) {
+        auto* old = current();
+        m_index = -1;
+        if (old) old->onFocusLost();
+        if (m_cb) m_cb(old, nullptr);
+        return;
+    }
     // Find target in m_items
     for (int i = 0; i < (int)m_items.size(); ++i) {
         if (m_items[i] == target) {
@@ -110,6 +116,8 @@ void FocusManager::setFocus(int index) { changeFocus(index); }
 
 void FocusManager::setFocus(Widget* target) { changeFocusTo(target); }
 
+void FocusManager::clearFocus() { changeFocusTo(nullptr); }
+
 FocusManager::FocusManager() {
     registry().push_back(this);
 }
@@ -128,15 +136,23 @@ void FocusManager::invalidateWidget(Widget* w) {
     if (!w) return;
     if (m_touchTarget == w) m_touchTarget = nullptr;
 
+    const bool wasCurrent = (current() == w);
+
     // Remove from m_items
     auto it = std::find(m_items.begin(), m_items.end(), w);
     if (it != m_items.end()) {
-        int idx = (int)std::distance(m_items.begin(), it);
+        int removedIdx = static_cast<int>(std::distance(m_items.begin(), it));
         m_items.erase(it);
-        if (m_index >= (int)m_items.size())
-            m_index = std::max(0, (int)m_items.size() - 1);
-        else if (idx < m_index)
-            --m_index;
+        if (!wasCurrent && removedIdx < m_index) {
+            m_index--;
+        }
+    }
+
+    if (wasCurrent) {
+        m_index = -1;
+        if (m_cb) m_cb(w, nullptr);
+    } else if (m_index >= (int)m_items.size()) {
+        m_index = m_items.empty() ? 0 : (int)m_items.size() - 1;
     }
 }
 

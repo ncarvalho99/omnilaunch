@@ -9,12 +9,10 @@
 #include <mutex>
 #include <system_error>
 
-namespace {
-
 bool isGamePortPlatform(const std::string& platform) {
     static constexpr const char* kPlatforms[] = {
         "nintendo-switch", "pc", "playstation-5", "playstation-4", "xbox-series-x",
-        "xbox-one", "xbox-360", "playstation-3", "playstation-2", "playstation",
+        "xbox-one", "xbox-360", "xbox", "playstation-3", "playstation-2", "playstation",
         "gamecube", "wii", "wii-u", "nintendo-64", "super-nintendo", "nes",
         "game-boy-advance", "nintendo-ds", "nintendo-3ds", "psp", "playstation-vita",
         "dreamcast", "sega-genesis",
@@ -23,6 +21,8 @@ bool isGamePortPlatform(const std::string& platform) {
         if (platform == candidate) return true;
     return false;
 }
+
+namespace {
 
 template <typename T>
 void readJsonOpt(const nlohmann::json& j, const char* key, T& out) {
@@ -63,7 +63,24 @@ bool AppConfig::load() {
     readJsonOpt(j, "customBgmEnabled", customBgmEnabled);
     readJsonOpt(j, "customBgmShuffle", customBgmShuffle);
     readJsonOpt(j, "bgmRepeat", bgmRepeat);
+    // Absent in the file means the old default, which put downloads first.
+    audioSourcePreference = "custom_first";
     readJsonOpt(j, "audioSourcePreference", audioSourcePreference);
+    readJsonOpt(j, "legacyAudioSourcePreference", legacyAudioSourcePreference);
+    // A file without the marker predates the source split (version 0).
+    audioPolicyVersion = 0;
+    readJsonOpt(j, "audioPolicyVersion", audioPolicyVersion);
+    if (audioPolicyVersion < 2) {
+        // custom_first, theme_first and custom_only used to put downloaded
+        // songs in the automatic HOME queue. Rewrite them to the value that
+        // cannot be misread as "autoplay downloads", keeping the user's choice
+        // under its own key. Songs, volumes and every other preference are
+        // untouched; the next save persists the marker.
+        if (legacyAudioSourcePreference.empty())
+            legacyAudioSourcePreference = audioSourcePreference;
+        audioSourcePreference = "theme_only";
+        audioPolicyVersion = 2;
+    }
     readJsonOpt(j, "musicVolume", musicVolume);
     readJsonOpt(j, "sfxVolume", sfxVolume);
     readJsonOpt(j, "gridColumns", gridColumns);
@@ -223,6 +240,8 @@ bool AppConfig::load() {
     readJsonOpt(j, "steamGridDbShowInDynamicLine", steamGridDbShowInDynamicLine);
     readJsonOpt(j, "steamGridDbShowInFolders", steamGridDbShowInFolders);
     readJsonOpt(j, "steamGridDbApiKey", steamGridDbApiKey);
+    readJsonOpt(j, "steamGridDbLanguage", steamGridDbLanguage);
+    if (steamGridDbLanguage.empty()) steamGridDbLanguage = "auto";
     readJsonOpt(j, "ytdlBackendUrl", ytdlBackendUrl);
     readJsonOpt(j, "themePreset", themePreset);
     readJsonOpt(j, "lastPageTitleId", lastPageTitleId);
@@ -378,6 +397,9 @@ bool AppConfig::save() const {
     j["customBgmShuffle"] = customBgmShuffle;
     j["bgmRepeat"] = bgmRepeat;
     j["audioSourcePreference"] = audioSourcePreference;
+    j["audioPolicyVersion"] = audioPolicyVersion;
+    if (!legacyAudioSourcePreference.empty())
+        j["legacyAudioSourcePreference"] = legacyAudioSourcePreference;
     j["musicVolume"] = musicVolume;
     j["sfxVolume"] = sfxVolume;
     j["gridColumns"] = std::clamp(gridColumns, 3, 8);
@@ -485,6 +507,7 @@ bool AppConfig::save() const {
     j["steamGridDbShowInDynamicLine"] = steamGridDbShowInDynamicLine;
     j["steamGridDbShowInFolders"] = steamGridDbShowInFolders;
     j["steamGridDbApiKey"] = steamGridDbApiKey;
+    j["steamGridDbLanguage"] = steamGridDbLanguage;
     j["ytdlBackendUrl"] = ytdlBackendUrl;
     j["themePreset"] = (m_safe && !m_touchedTheme) ? m_savedTheme : themePreset;
     j["folderStyle"] = std::clamp(folderStyle, 0, switchu::folders::kFolderStyleCount - 1);

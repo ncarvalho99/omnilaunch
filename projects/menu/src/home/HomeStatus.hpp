@@ -27,6 +27,7 @@ public:
     explicit HomeStatus(Sampler sampler = read) : m_sampler(std::move(sampler)) {}
     void poll(nxui::ThreadPool& pool, Clock::time_point now = Clock::now(),
               bool freeSpace = false, bool gpuClock = false);
+    void cancel();
     const StatusReading& latest() const { return m_latest; }
 private:
     static StatusReading read(bool freeSpace, bool gpuClock);

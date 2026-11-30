@@ -18,6 +18,8 @@
 #include <system_error>
 #include <thread>
 
+#include <sys/stat.h>
+
 namespace {
 
 std::string percentEncode(const std::string& value) {
@@ -73,6 +75,26 @@ YouTubeClient::YouTubeClient() {
 
 YouTubeClient::~YouTubeClient() {
     cancelSearch();
+    std::unique_lock<std::mutex> lk(m_tasksMutex);
+    m_tasksIdle.wait(lk, [this] { return m_tasksInFlight == 0; });
+}
+
+void YouTubeClient::submit(std::function<void()> task) {
+    {
+        std::lock_guard<std::mutex> lk(m_tasksMutex);
+        ++m_tasksInFlight;
+    }
+    auto wrapped = [this, task = std::move(task)]() {
+        task();
+        // Last statement: after the notify the destructor may return.
+        std::lock_guard<std::mutex> lk(m_tasksMutex);
+        if (--m_tasksInFlight == 0)
+            m_tasksIdle.notify_all();
+    };
+    if (m_pool)
+        m_pool->submit(std::move(wrapped));
+    else
+        runInBackground(std::move(wrapped));
 }
 
 std::string YouTubeClient::musicDirectory() {
@@ -156,55 +178,129 @@ std::string YouTubeClient::sanitizeFilename(const std::string& name) {
     return result;
 }
 
-std::vector<YouTubeClient::TrackItem> YouTubeClient::tracksSnapshot() const {
+void YouTubeClient::setCollection(Collection c) {
     std::lock_guard<std::mutex> lk(m_tracksMutex);
-    return m_tracks;
+    m_collection = c;
+}
+
+YouTubeClient::Collection YouTubeClient::collection() const {
+    std::lock_guard<std::mutex> lk(m_tracksMutex);
+    return m_collection;
+}
+
+const std::vector<YouTubeClient::TrackItem>& YouTubeClient::viewLocked(Collection c) const {
+    switch (c) {
+    case Collection::Results: return m_results;
+    case Collection::Recent: return m_recent;
+    case Collection::Library:
+    default: return m_library;
+    }
+}
+
+size_t YouTubeClient::collectionCount(Collection c) const {
+    std::lock_guard<std::mutex> lk(m_tracksMutex);
+    return viewLocked(c).size();
+}
+
+bool YouTubeClient::recentAvailable() const {
+    std::lock_guard<std::mutex> lk(m_tracksMutex);
+    return m_recentReliable;
+}
+
+std::uint64_t YouTubeClient::libraryBytes() const {
+    std::lock_guard<std::mutex> lk(m_tracksMutex);
+    return m_libraryBytes;
 }
 
 size_t YouTubeClient::trackCount() const {
     std::lock_guard<std::mutex> lk(m_tracksMutex);
-    return m_tracks.size();
+    return viewLocked(m_collection).size();
 }
 
 bool YouTubeClient::getTrack(size_t index, TrackItem& outTrack) const {
     std::lock_guard<std::mutex> lk(m_tracksMutex);
-    if (index < m_tracks.size()) {
-        outTrack = m_tracks[index];
+    const auto& view = viewLocked(m_collection);
+    if (index < view.size()) {
+        outTrack = view[index];
         return true;
     }
     return false;
 }
 
-const YouTubeClient::TrackItem* YouTubeClient::trackAt(size_t index) const {
+int YouTubeClient::indexOfId(const std::string& id) const {
     std::lock_guard<std::mutex> lk(m_tracksMutex);
-    if (index < m_tracks.size()) {
-        return &m_tracks[index];
+    return music::indexOfId(viewLocked(m_collection), id);
+}
+
+bool YouTubeClient::getTrackById(const std::string& id, TrackItem& outTrack) const {
+    std::lock_guard<std::mutex> lk(m_tracksMutex);
+    const Collection order[] = {m_collection, Collection::Library, Collection::Results, Collection::Recent};
+    for (Collection c : order) {
+        const auto& view = viewLocked(c);
+        const int i = music::indexOfId(view, id);
+        if (i >= 0) {
+            outTrack = view[static_cast<size_t>(i)];
+            return true;
+        }
     }
-    return nullptr;
+    return false;
+}
+
+bool YouTubeClient::getTrackInView(const std::string& id, TrackItem& outTrack) const {
+    std::lock_guard<std::mutex> lk(m_tracksMutex);
+    const auto& view = viewLocked(m_collection);
+    const int i = music::indexOfId(view, id);
+    if (i < 0)
+        return false;
+    outTrack = view[static_cast<size_t>(i)];
+    return true;
+}
+
+YouTubeClient::TrackItem* YouTubeClient::findResultLocked(const std::string& id) {
+    const int i = music::indexOfId(m_results, id);
+    return i >= 0 ? &m_results[static_cast<size_t>(i)] : nullptr;
+}
+
+std::string YouTubeClient::lastSearchError() const {
+    std::lock_guard<std::mutex> lk(m_tracksMutex);
+    return m_lastSearchError;
 }
 
 void YouTubeClient::cancelSearch() {
     m_cancelRequested.store(true, std::memory_order_release);
 }
 
-void YouTubeClient::search(const std::string& query, SearchCallback cb) {
-    if (m_isSearching.load(std::memory_order_acquire)) {
-        if (cb) cb(false, "Already searching");
-        return;
-    }
+void YouTubeClient::clearResults() {
+    std::lock_guard<std::mutex> lk(m_tracksMutex);
+    m_results.clear();
+    m_lastSearchError.clear();
+}
 
-    m_lastQuery = query;
+void YouTubeClient::search(const std::string& query, SearchCallback cb) {
     if (query.empty()) {
-        loadInstalledTracks();
+        clearResults();
         if (cb) cb(true, "");
         return;
     }
 
-    m_isSearching.store(true, std::memory_order_release);
-    m_cancelRequested.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lk(m_tracksMutex);
+        if (m_isSearching.load(std::memory_order_acquire)) {
+            // One search at a time: the newer request replaces the running one,
+            // which is told to stop, and starts the moment it has. It used to be
+            // dropped, leaving an empty grid after the Theme Shop was reopened.
+            m_pendingQuery = query;
+            m_cancelRequested.store(true, std::memory_order_release);
+            if (cb) cb(true, "");
+            return;
+        }
+        m_isSearching.store(true, std::memory_order_release);
+        m_cancelRequested.store(false, std::memory_order_release);
+        m_pendingQuery.clear();
+    }
 
     auto task = [this, query, cb]() {
-        DebugLog::log("[youtube] Starting search for: '%s'", query.c_str());
+        DebugLog::log("[youtube] Starting search");
         std::vector<TrackItem> items;
         std::string err;
 
@@ -233,32 +329,40 @@ void YouTubeClient::search(const std::string& query, SearchCallback cb) {
             }
         }
 
-        if (m_cancelRequested.load(std::memory_order_acquire)) {
-            m_isSearching.store(false, std::memory_order_release);
-            if (cb) cb(false, "Search cancelled");
-            return;
-        }
-
+        // Commit, finish and pick up a waiting request in one critical section,
+        // so neither a late result nor a new request can slip past the other. A
+        // failed search keeps the previous results; one that found nothing
+        // replaces them with an empty list; the Library is never touched.
+        std::string next;
+        bool cancelled = false;
         {
             std::lock_guard<std::mutex> lk(m_tracksMutex);
-            m_tracks = std::move(items);
+            cancelled = m_cancelRequested.load(std::memory_order_acquire);
+            if (!cancelled) {
+                m_lastSearchError = err;
+                if (err.empty()) {
+                    music::dedupeById(items);
+                    m_results = std::move(items);
+                    syncResultsLocked();
+                }
+            }
+            next = std::move(m_pendingQuery);
+            m_pendingQuery.clear();
+            m_isSearching.store(false, std::memory_order_release);
         }
 
-        refreshDownloadedStatus();
-
-        m_isSearching.store(false, std::memory_order_release);
         if (cb) {
-            cb(err.empty(), err);
+            if (cancelled)
+                cb(next.empty() ? false : true, next.empty() ? "Search cancelled" : "");
+            else
+                cb(err.empty(), err);
         }
+        if (!next.empty())
+            search(next); // from this worker: submit() counts it before this task ends
     };
 
-    if (m_pool) {
-        m_pool->submit(std::move(task));
-    } else {
-        runInBackground(std::move(task));
-    }
+    submit(std::move(task));
 }
-
 std::vector<YouTubeClient::TrackItem> YouTubeClient::searchBackend(const std::string& query) {
     std::string url = m_backendUrl + "/api/search?q=" + percentEncode(query) + "&limit=24";
     std::string resp = themeshop::http::getText(url);
@@ -425,9 +529,93 @@ std::string YouTubeClient::resolveStreamUrl(const std::string& videoId, const st
     }
 }
 
+namespace {
+
+constexpr std::int64_t kMinValidTime = 946684800; // 2000-01-01: below this the card clock was never set
+
+std::int64_t fileModifiedAt(const std::string& path) {
+    struct stat st {};
+    if (::stat(path.c_str(), &st) != 0)
+        return 0;
+    return st.st_mtime >= kMinValidTime ? static_cast<std::int64_t>(st.st_mtime) : 0;
+}
+
+// <stem>.json next to the audio: remembers which video a file came from, so a
+// later search matches it by id instead of by a name guess. Not a song file
+// extension, so no player scan ever lists it.
+std::string sidecarPathFor(const std::string& audioPath) {
+    return std::filesystem::path(audioPath).replace_extension(".json").string();
+}
+
+void readSidecar(const std::string& audioPath, music::TrackItem& track) {
+    std::ifstream in(sidecarPathFor(audioPath), std::ios::binary);
+    if (!in)
+        return;
+    try {
+        const auto root = nlohmann::json::parse(in, nullptr, true, true);
+        if (!root.is_object())
+            return;
+        const std::string id = root.value("id", std::string());
+        if (music::validVideoId(id))
+            track.sourceId = id;
+        const std::string title = root.value("title", std::string());
+        if (!title.empty())
+            track.title = title;
+        track.author = root.value("author", std::string());
+        const std::string duration = root.value("duration", std::string());
+        if (music::durationSeconds(duration) > 0)
+            track.duration = duration;
+    } catch (...) {
+        // A damaged sidecar only loses the extra metadata.
+    }
+}
+
+bool writeSidecar(const std::string& audioPath, const music::TrackItem& track) {
+    const std::string path = sidecarPathFor(audioPath);
+    const std::string tmp = path + ".tmp";
+    nlohmann::json root;
+    root["id"] = track.id;
+    root["title"] = track.title;
+    root["author"] = track.author;
+    root["duration"] = track.duration;
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            DebugLog::log("[youtube] Failed to open sidecar tmp for writing: %s", tmp.c_str());
+            return false;
+        }
+        out << root.dump();
+        if (!out) {
+            DebugLog::log("[youtube] Failed to write sidecar content to: %s", tmp.c_str());
+            out.close();
+            std::error_code ec;
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    ec.clear();
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        DebugLog::log("[youtube] Failed to rename sidecar %s to %s (ec=%d)", tmp.c_str(), path.c_str(), ec.value());
+        std::filesystem::remove(tmp, ec);
+        return false;
+    }
+    return std::filesystem::is_regular_file(path, ec);
+}
+
+} // namespace
+
 void YouTubeClient::loadInstalledTracks() {
+    std::uint64_t scan = 0;
+    {
+        std::lock_guard<std::mutex> lk(m_tracksMutex);
+        scan = ++m_scanStarted;
+    }
     std::string musicDir = musicDirectory();
     std::vector<TrackItem> items;
+    std::uint64_t totalBytes = 0;
     std::error_code ec;
     if (std::filesystem::is_directory(musicDir, ec)) {
         for (const auto& entry : std::filesystem::directory_iterator(musicDir, ec)) {
@@ -436,6 +624,10 @@ void YouTubeClient::loadInstalledTracks() {
                 continue;
             }
             if (!entry.is_regular_file(ec))
+                continue;
+
+            const std::string filename = entry.path().filename().string();
+            if (filename.empty() || filename.front() == '.')
                 continue;
 
             std::error_code szEc;
@@ -449,13 +641,18 @@ void YouTubeClient::loadInstalledTracks() {
 
             if (ext == ".mp3" || ext == ".ogg" || ext == ".wav") {
                 TrackItem track;
-                track.id = "local:" + entry.path().filename().string();
+                track.id = "local:" + filename;
                 track.title = entry.path().stem().string();
-                track.author = "SD: /music";
-                track.duration = formatBytes(sz);
                 track.isDownloaded = true;
                 track.localFilePath = entry.path().string();
                 track.statusText = "✓ Instalado";
+                track.sizeBytes = szEc ? 0 : static_cast<std::uint64_t>(sz);
+                track.modifiedAt = fileModifiedAt(track.localFilePath);
+                readSidecar(track.localFilePath, track);
+                // A file downloaded here keeps its video id, so its cover is the
+                // one the search results already cached.
+                if (!track.sourceId.empty())
+                    track.id = track.sourceId;
 
                 std::string thumbPath = entry.path().string().substr(0, entry.path().string().find_last_of('.')) + ".jpg";
                 std::error_code thumbEc;
@@ -463,196 +660,282 @@ void YouTubeClient::loadInstalledTracks() {
                     track.thumbnailUrl = "file://" + thumbPath;
                 }
 
+                totalBytes += track.sizeBytes;
                 items.push_back(std::move(track));
             }
         }
     }
 
-    std::sort(items.begin(), items.end(), [](const TrackItem& a, const TrackItem& b) {
-        return a.title < b.title;
-    });
+    // Two files can claim one id; the id has to stay unique inside a list.
+    // Files whose stem exactly matches track.id take precedence.
+    {
+        std::sort(items.begin(), items.end(), [](const TrackItem& a, const TrackItem& b) {
+            const std::string stemA = std::filesystem::path(a.localFilePath).stem().string();
+            const std::string stemB = std::filesystem::path(b.localFilePath).stem().string();
+            const bool exactA = (!a.id.empty() && stemA == a.id);
+            const bool exactB = (!b.id.empty() && stemB == b.id);
+            if (exactA != exactB)
+                return exactA;
+            return a.title < b.title;
+        });
+
+        std::vector<TrackItem> unique;
+        unique.reserve(items.size());
+        for (auto& it : items) {
+            if (music::indexOfId(unique, it.id) >= 0)
+                it.id = "local:" + std::filesystem::path(it.localFilePath).filename().string();
+            unique.push_back(std::move(it));
+        }
+        std::sort(unique.begin(), unique.end(), [](const TrackItem& a, const TrackItem& b) {
+            return a.title < b.title;
+        });
+        items = std::move(unique);
+    }
+
+    // "Recent" needs at least two different real timestamps to say anything.
+    bool reliable = false;
+    {
+        std::int64_t first = 0;
+        for (const auto& it : items) {
+            if (it.modifiedAt <= 0)
+                continue;
+            if (first == 0)
+                first = it.modifiedAt;
+            else if (it.modifiedAt != first) {
+                reliable = true;
+                break;
+            }
+        }
+    }
 
     std::lock_guard<std::mutex> lk(m_tracksMutex);
-    m_tracks = std::move(items);
+    // A scan that started earlier but finished later describes an older card.
+    if (scan < m_scanCommitted)
+        return;
+    m_scanCommitted = scan;
+    m_recent = music::recentOrder(items);
+    m_library = std::move(items);
+    m_libraryBytes = totalBytes;
+    m_recentReliable = reliable;
+    syncResultsLocked();
 }
 
-bool YouTubeClient::deleteTrack(size_t trackIndex) {
+void YouTubeClient::reloadLibraryAsync() {
+    submit([this]() { loadInstalledTracks(); });
+}
+
+bool YouTubeClient::deleteTrack(const std::string& trackId) {
     std::string pathToDelete;
     {
         std::lock_guard<std::mutex> lk(m_tracksMutex);
-        if (trackIndex >= m_tracks.size())
-            return false;
-        pathToDelete = m_tracks[trackIndex].localFilePath;
-        if (pathToDelete.empty()) {
-            std::string cleanName = sanitizeFilename(m_tracks[trackIndex].title);
-            pathToDelete = musicDirectory() + "/" + cleanName + ".mp3";
+        const int lib = music::indexOfId(m_library, trackId);
+        if (lib >= 0) {
+            pathToDelete = m_library[static_cast<size_t>(lib)].localFilePath;
+        } else {
+            const int res = music::indexOfId(m_results, trackId);
+            if (res >= 0)
+                pathToDelete = m_results[static_cast<size_t>(res)].localFilePath;
         }
     }
-
-    if (!pathToDelete.empty()) {
-        std::error_code ec;
-        std::filesystem::remove(pathToDelete, ec);
-        std::string thumbPath = pathToDelete.substr(0, pathToDelete.find_last_of('.')) + ".jpg";
-        std::filesystem::remove(thumbPath, ec);
-        DebugLog::log("[youtube] Deleted track file: %s (ec=%d)", pathToDelete.c_str(), ec.value());
+    // Only a plain file directly inside the music folder is ours to remove.
+    if (pathToDelete.empty() || !music::isInsideMusicDir(pathToDelete, musicDirectory())) {
+        DebugLog::log("[youtube] Refused to delete '%s'", pathToDelete.c_str());
+        return false;
     }
 
-    if (m_lastQuery.empty()) {
-        loadInstalledTracks();
-    } else {
-        refreshDownloadedStatus();
+    std::error_code ec;
+    const bool removed = std::filesystem::remove(pathToDelete, ec);
+    const std::string thumbPath = pathToDelete.substr(0, pathToDelete.find_last_of('.')) + ".jpg";
+    std::filesystem::remove(thumbPath, ec);
+    std::filesystem::remove(sidecarPathFor(pathToDelete), ec);
+    DebugLog::log("[youtube] Deleted track file: %s (removed=%d)", pathToDelete.c_str(), removed ? 1 : 0);
+
+    // Drop it from the lists now; the rescan only confirms it.
+    {
+        std::lock_guard<std::mutex> lk(m_tracksMutex);
+        auto gone = [&](const TrackItem& it) { return it.localFilePath == pathToDelete; };
+        m_library.erase(std::remove_if(m_library.begin(), m_library.end(), gone), m_library.end());
+        m_recent.erase(std::remove_if(m_recent.begin(), m_recent.end(), gone), m_recent.end());
+        m_libraryBytes = 0;
+        for (const auto& it : m_library)
+            m_libraryBytes += it.sizeBytes;
+        syncResultsLocked();
     }
-    return true;
+    reloadLibraryAsync();
+    return removed;
 }
 
 void YouTubeClient::refreshDownloadedStatus() {
-    struct ExistingFile {
-        std::string normalized;
-        std::string stem;
-        std::string fullPath;
-    };
-    std::vector<ExistingFile> existingFiles;
-    std::error_code ec;
-    std::string musicDir = musicDirectory();
-    if (std::filesystem::is_directory(musicDir, ec)) {
-        for (const auto& entry : std::filesystem::directory_iterator(musicDir, ec)) {
-            if (ec) {
-                ec.clear();
-                continue;
-            }
-            if (!entry.is_regular_file(ec)) continue;
-            std::string filename = entry.path().filename().string();
-            if (filename.empty() || filename.front() == '.') continue;
+    loadInstalledTracks();
+}
 
-            std::error_code szEc;
-            auto sz = entry.file_size(szEc);
-            if (!szEc && sz < 1024) continue;
-
-            std::string ext = entry.path().extension().string();
-            std::transform(ext.begin(), ext.end(), ext.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (ext == ".mp3" || ext == ".ogg" || ext == ".wav") {
-                existingFiles.push_back({
-                    normalizedComparison(entry.path().stem().string()),
-                    entry.path().stem().string(),
-                    entry.path().string()
-                });
-            }
-        }
-    }
-
-    std::lock_guard<std::mutex> lk(m_tracksMutex);
-    for (auto& track : m_tracks) {
-        // A track counts as downloaded only when the file its own download
-        // would write is there: same name once both are reduced to letters and
-        // digits. A partial match used to count too, so after one download a
-        // short or non-Latin name (empty once reduced) matched every result:
-        // each search showed other songs as downloaded, and "Delete" on one of
-        // them removed the song that had really been downloaded.
+void YouTubeClient::syncResultsLocked() {
+    for (auto& track : m_results) {
+        // A track counts as downloaded only when its own file is there:
+        // 1. First priority: exact canonical video ID filename (<video_id>.mp3)
+        // 2. Second priority: valid legacy download matching clean title and source ID
+        //    (corrupted-name files like "Isaﾃｭas..." do not block downloading the new canonical file).
+        // 3. Third priority: un-tagged legacy files matching normalized clean title.
         const std::string cleanName = sanitizeFilename(track.title);
         const std::string cleanNorm = normalizedComparison(cleanName);
-        bool found = false;
-        std::string matchedPath;
-        if (!cleanName.empty()) {
-            for (const auto& existing : existingFiles) {
-                // Non-Latin names reduce to nothing: those match by exact name.
-                const bool same = cleanNorm.empty() ? existing.stem == cleanName
-                                                    : existing.normalized == cleanNorm;
+        const TrackItem* match = nullptr;
+
+        for (const auto& lib : m_library) {
+            const std::string stem = std::filesystem::path(lib.localFilePath).stem().string();
+            if (stem == track.id && lib.sourceId == track.id) {
+                match = &lib;
+                break;
+            }
+        }
+        if (!match) {
+            for (const auto& lib : m_library) {
+                if (!lib.sourceId.empty() && lib.sourceId == track.id) {
+                    const std::string stem = std::filesystem::path(lib.localFilePath).stem().string();
+                    if (stem == cleanName || lib.title == track.title) {
+                        match = &lib;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!match && !cleanName.empty()) {
+            for (const auto& lib : m_library) {
+                // A file with a recorded video id belongs to that video only.
+                if (!lib.sourceId.empty())
+                    continue;
+                const bool same = cleanNorm.empty() ? lib.title == cleanName
+                                                    : normalizedComparison(lib.title) == cleanNorm;
                 if (same) {
-                    found = true;
-                    matchedPath = existing.fullPath;
+                    match = &lib;
                     break;
                 }
             }
         }
-        // A download finished in this session is known by its exact path.
-        if (!found && !track.localFilePath.empty()) {
-            std::error_code existsEc;
-            found = std::filesystem::is_regular_file(track.localFilePath, existsEc);
-            if (found)
-                matchedPath = track.localFilePath;
-        }
-        track.isDownloaded = found;
-        if (found) {
-            track.localFilePath = matchedPath;
+        if (match) {
+            track.isDownloaded = true;
+            track.localFilePath = match->localFilePath;
+            track.sizeBytes = match->sizeBytes;
+            track.modifiedAt = match->modifiedAt;
             track.statusText = "✓ Instalado";
         } else {
+            track.isDownloaded = false;
             track.localFilePath.clear();
+            track.sizeBytes = 0;
+            track.modifiedAt = 0;
             track.statusText.clear();
         }
+        // The row may be a new object after a search; the running download is
+        // found again by id.
+        if (!m_activeDownloadId.empty() && track.id == m_activeDownloadId) {
+            track.isDownloading = true;
+            track.downloadProgress = m_activeDownloadProgress;
+        } else {
+            track.isDownloading = false;
+            if (!track.isDownloaded)
+                track.downloadProgress = 0.f;
+        }
     }
 }
 
-namespace {
-// The list can be replaced by a new search while a download runs, so the
-// download finds its track again by video id instead of by position.
-YouTubeClient::TrackItem* findTrackById(std::vector<YouTubeClient::TrackItem>& tracks,
-                                        const std::string& id) {
-    for (auto& track : tracks)
-        if (track.id == id)
-            return &track;
-    return nullptr;
-}
-} // namespace
-
-bool YouTubeClient::downloadTrack(size_t trackIndex, StatusProgressCallback onProgress, CompleteCallback onComplete) {
-    if (m_isDownloading.exchange(true)) {
-        if (onComplete) onComplete(false, "", "Another download is already in progress");
-        return false;
-    }
-
+bool YouTubeClient::downloadTrack(const std::string& trackId, StatusProgressCallback onProgress, CompleteCallback onComplete) {
     TrackItem track;
     {
-        std::lock_guard<std::mutex> lk(m_tracksMutex);
-        if (trackIndex >= m_tracks.size()) {
-            m_isDownloading.store(false);
-            if (onComplete) onComplete(false, "", "Invalid track index");
+        std::string refusal;
+        {
+            std::lock_guard<std::mutex> lk(m_tracksMutex);
+            if (!music::isYouTubeVideoId(trackId)) {
+                refusal = "Invalid YouTube video ID";
+            } else {
+                TrackItem* row = findResultLocked(trackId);
+                if (!row) {
+                    refusal = "Track not found";
+                } else if (row->isDownloaded) {
+                    refusal = "Already downloaded";
+                } else if (m_isDownloading.exchange(true)) {
+                    refusal = "Another download is already in progress";
+                } else {
+                    m_activeDownloadId = trackId;
+                    m_activeDownloadProgress = 0.01f;
+                    row->isDownloading = true;
+                    row->downloadProgress = 0.01f;
+                    track = *row;
+                }
+            }
+        }
+        if (!refusal.empty()) {
+            if (onComplete) onComplete(false, "", refusal);
             return false;
         }
-        m_tracks[trackIndex].isDownloading = true;
-        m_tracks[trackIndex].downloadProgress = 0.01f;
-        track = m_tracks[trackIndex];
     }
 
     auto task = [this, track, onProgress, onComplete]() {
-        std::string cleanName = sanitizeFilename(track.title);
         std::string musicDir = musicDirectory();
         std::error_code ec;
         std::filesystem::create_directories(musicDir, ec);
 
-        std::string destPath = musicDir + "/" + cleanName + ".mp3";
+        // Strict 11-char ASCII Video ID is used as stem.
+        // Destination collision check: FAT32 is case-insensitive, while video IDs are case-sensitive.
+        // Also protects against unrelated manually imported files.
+        std::string baseStem = track.id;
+        std::string chosenStem = baseStem;
+        int collisionSuffix = 1;
+        bool isReDownload = false;
+
+        while (collisionSuffix <= 100) {
+            std::string testAudio = musicDir + "/" + chosenStem + ".mp3";
+            std::string testJson = musicDir + "/" + chosenStem + ".json";
+            std::error_code checkEc;
+            const bool audioExists = std::filesystem::exists(testAudio, checkEc);
+            const bool jsonExists = std::filesystem::exists(testJson, checkEc);
+            if (!audioExists && !jsonExists) {
+                break; // Unoccupied slot found
+            }
+
+            // Slot occupied: check ownership in sidecar JSON
+            std::string occOwner;
+            if (jsonExists) {
+                std::ifstream occIn(testJson, std::ios::binary);
+                if (occIn) {
+                    try {
+                        auto j = nlohmann::json::parse(occIn, nullptr, false);
+                        if (j.is_object()) occOwner = j.value("id", "");
+                    } catch (...) {}
+                }
+            }
+
+            if (occOwner == track.id) {
+                // Same video ID: re-download / update of existing track
+                isReDownload = true;
+                break;
+            }
+
+            // Collision with an unrelated file or case-insensitive duplicate:
+            // generate next deterministic stem: <video_id>_<suffix>
+            chosenStem = baseStem + "_" + std::to_string(collisionSuffix++);
+        }
+
+        std::string destPath = musicDir + "/" + chosenStem + ".mp3";
+        std::string thumbDestPath = musicDir + "/" + chosenStem + ".jpg";
+        std::string sidecarDestPath = musicDir + "/" + chosenStem + ".json";
         std::string tempPath = musicDir + "/." + track.id + "_download.tmp";
 
         // Remove any previous temporary artifact
         std::filesystem::remove(tempPath, ec);
         ec.clear();
 
-        DebugLog::log("[youtube] Starting download for '%s' to '%s'", track.title.c_str(), destPath.c_str());
+        DebugLog::log("[youtube] Starting download for '%s' (id=%s) to '%s'", track.title.c_str(), track.id.c_str(), destPath.c_str());
 
         bool success = false;
         std::string errorMsg;
+        std::string registeredPath;
 
         try {
             std::string streamUrl = resolveStreamUrl(track.id, track.title, onProgress);
             DebugLog::log("[youtube] Resolved stream URL: %s", streamUrl.c_str());
 
             std::uint64_t expectedBytes = 5ULL * 1024ULL * 1024ULL;
-            int durSec = 0;
-            size_t colon = track.duration.find(':');
-            if (colon != std::string::npos) {
-                size_t secondColon = track.duration.find(':', colon + 1);
-                if (secondColon != std::string::npos) {
-                    durSec = std::atoi(track.duration.substr(0, colon).c_str()) * 3600
-                           + std::atoi(track.duration.substr(colon + 1, secondColon - colon - 1).c_str()) * 60
-                           + std::atoi(track.duration.substr(secondColon + 1).c_str());
-                } else {
-                    durSec = std::atoi(track.duration.substr(0, colon).c_str()) * 60
-                           + std::atoi(track.duration.substr(colon + 1).c_str());
-                }
-            }
-            if (durSec > 0) {
-                expectedBytes = static_cast<std::uint64_t>(durSec) * 24000ULL;
-            }
+            if (const std::uint64_t estimate = music::estimatedDownloadBytes(track.duration))
+                expectedBytes = estimate;
 
             const std::string trackId = track.id;
             auto progressCb = [this, trackId, onProgress, expectedBytes](std::uint64_t dl, std::uint64_t total) {
@@ -669,7 +952,8 @@ bool YouTubeClient::downloadTrack(size_t trackIndex, StatusProgressCallback onPr
                 }
                 {
                     std::lock_guard<std::mutex> lk(m_tracksMutex);
-                    if (auto* current = findTrackById(m_tracks, trackId))
+                    m_activeDownloadProgress = p;
+                    if (auto* current = findResultLocked(trackId))
                         current->downloadProgress = p;
                 }
                 if (onProgress) {
@@ -680,49 +964,129 @@ bool YouTubeClient::downloadTrack(size_t trackIndex, StatusProgressCallback onPr
             std::uint64_t written = themeshop::http::getToFile(streamUrl, tempPath, progressCb);
             DebugLog::log("[youtube] Download finished: %llu bytes written to %s",
                           static_cast<unsigned long long>(written), tempPath.c_str());
-            if (written > 1024) {
-                std::filesystem::remove(destPath, ec);
-                ec.clear();
-                std::filesystem::rename(tempPath, destPath, ec);
-                if (ec) {
-                    std::filesystem::copy_file(tempPath, destPath, std::filesystem::copy_options::overwrite_existing, ec);
-                    std::filesystem::remove(tempPath, ec);
-                }
+            if (written <= 1024) {
+                std::filesystem::remove(tempPath, ec);
+                errorMsg = "Arquivo baixado corrompido ou incompleto (tamanho < 1KB)";
+                DebugLog::log("[youtube] Downloaded file too small (%llu bytes)", static_cast<unsigned long long>(written));
+            } else if (!music::isValidMp3File(tempPath)) {
+                std::filesystem::remove(tempPath, ec);
+                errorMsg = "Arquivo baixado não é um formato MP3 válido";
+                DebugLog::log("[youtube] Downloaded file failed MP3 format validation: %s", tempPath.c_str());
+            } else {
+                bool placed = false;
+                std::string bakAudio = destPath + ".bak";
+                std::string bakJson = sidecarDestPath + ".bak";
+                std::string bakThumb = thumbDestPath + ".bak";
+                bool hasAudioBak = false;
+                bool hasJsonBak = false;
+                bool hasThumbBak = false;
 
-                // Download video thumbnail to disk alongside the audio track
-                if (!track.thumbnailUrl.empty() && track.thumbnailUrl.rfind("file://", 0) != 0) {
-                    std::string thumbDestPath = musicDir + "/" + cleanName + ".jpg";
-                    try {
-                        std::vector<std::uint8_t> thumbBytes;
-                        {
-                            std::lock_guard<std::mutex> lk(m_thumbMutex);
-                            auto it = m_thumbnailCache.find(track.id);
-                            if (it != m_thumbnailCache.end() && it->second) {
-                                std::lock_guard<std::mutex> innerLk(it->second->mutex);
-                                thumbBytes = it->second->bytes;
-                            }
-                        }
-                        if (thumbBytes.empty()) {
-                            thumbBytes = themeshop::http::getBytes(track.thumbnailUrl);
-                        }
-                        if (!thumbBytes.empty()) {
-                            std::ofstream out(thumbDestPath, std::ios::binary);
-                            if (out) {
-                                out.write(reinterpret_cast<const char*>(thumbBytes.data()), thumbBytes.size());
-                                DebugLog::log("[youtube] Saved thumbnail: %s (%zu bytes)", thumbDestPath.c_str(), thumbBytes.size());
-                            }
-                        }
-                    } catch (const std::exception& thEx) {
-                        DebugLog::log("[youtube] Failed to save thumbnail: %s", thEx.what());
+                if (isReDownload) {
+                    // Safe replacement: backup existing valid track files before placing new ones
+                    std::error_code bakEc;
+                    if (std::filesystem::exists(destPath, bakEc)) {
+                        std::filesystem::remove(bakAudio, bakEc);
+                        std::filesystem::rename(destPath, bakAudio, bakEc);
+                        hasAudioBak = !bakEc;
+                    }
+                    if (std::filesystem::exists(sidecarDestPath, bakEc)) {
+                        std::filesystem::remove(bakJson, bakEc);
+                        std::filesystem::rename(sidecarDestPath, bakJson, bakEc);
+                        hasJsonBak = !bakEc;
+                    }
+                    if (std::filesystem::exists(thumbDestPath, bakEc)) {
+                        std::filesystem::remove(bakThumb, bakEc);
+                        std::filesystem::rename(thumbDestPath, bakThumb, bakEc);
+                        hasThumbBak = !bakEc;
                     }
                 }
 
-                success = true;
-                if (onProgress) onProgress("Download concluído! (100%)", 1.0f);
-                std::this_thread::sleep_for(std::chrono::milliseconds(450));
-            } else {
-                std::filesystem::remove(tempPath, ec);
-                errorMsg = "Arquivo baixado corrompido ou incompleto (tamanho < 1KB)";
+                std::filesystem::rename(tempPath, destPath, ec);
+                placed = !ec;
+                if (!placed) {
+                    ec.clear();
+                    std::filesystem::copy_file(tempPath, destPath, std::filesystem::copy_options::overwrite_existing, ec);
+                    placed = !ec;
+                    std::error_code rmEc;
+                    std::filesystem::remove(tempPath, rmEc);
+                }
+
+                std::error_code statEc;
+                if (!placed || !std::filesystem::is_regular_file(destPath, statEc) ||
+                    std::filesystem::file_size(destPath, statEc) != written) {
+                    if (placed) {
+                        std::error_code rmFailEc;
+                        std::filesystem::remove(destPath, rmFailEc);
+                    }
+                    if (isReDownload && hasAudioBak) {
+                        std::error_code rstEc;
+                        std::filesystem::rename(bakAudio, destPath, rstEc);
+                        if (hasJsonBak) std::filesystem::rename(bakJson, sidecarDestPath, rstEc);
+                        if (hasThumbBak) std::filesystem::rename(bakThumb, thumbDestPath, rstEc);
+                    }
+                    errorMsg = "Could not save the song to the SD card";
+                    DebugLog::log("[youtube] Could not place %s (%d)", destPath.c_str(), ec.value());
+                } else {
+                    // Download video thumbnail to disk alongside the audio track
+                    if (!track.thumbnailUrl.empty() && track.thumbnailUrl.rfind("file://", 0) != 0) {
+                        try {
+                            std::vector<std::uint8_t> thumbBytes;
+                            {
+                                std::lock_guard<std::mutex> lk(m_thumbMutex);
+                                auto it = m_thumbnailCache.find(track.id);
+                                if (it != m_thumbnailCache.end() && it->second) {
+                                    std::lock_guard<std::mutex> innerLk(it->second->mutex);
+                                    thumbBytes = it->second->bytes;
+                                }
+                            }
+                            if (thumbBytes.empty()) {
+                                thumbBytes = themeshop::http::getBytes(track.thumbnailUrl);
+                            }
+                            if (!thumbBytes.empty()) {
+                                const std::string thumbTmp = thumbDestPath + ".tmp";
+                                std::ofstream out(thumbTmp, std::ios::binary | std::ios::trunc);
+                                if (out) {
+                                    out.write(reinterpret_cast<const char*>(thumbBytes.data()), thumbBytes.size());
+                                    out.close();
+                                    std::error_code thEc;
+                                    std::filesystem::remove(thumbDestPath, thEc);
+                                    thEc.clear();
+                                    std::filesystem::rename(thumbTmp, thumbDestPath, thEc);
+                                    if (thEc)
+                                        std::filesystem::remove(thumbTmp, thEc);
+                                    DebugLog::log("[youtube] Saved thumbnail: %s (%zu bytes)", thumbDestPath.c_str(), thumbBytes.size());
+                                }
+                            }
+                        } catch (const std::exception& thEx) {
+                            DebugLog::log("[youtube] Failed to save thumbnail: %s", thEx.what());
+                        }
+                    }
+
+                    // Write verifiable sidecar metadata
+                    const bool sidecarOk = writeSidecar(destPath, track);
+                    if (!sidecarOk) {
+                        errorMsg = "Falha ao gravar metadados da música no cartão SD";
+                        DebugLog::log("[youtube] writeSidecar failed for %s", destPath.c_str());
+                        std::error_code rmEc;
+                        std::filesystem::remove(destPath, rmEc);
+                        std::filesystem::remove(thumbDestPath, rmEc);
+                        if (isReDownload && hasAudioBak) {
+                            std::error_code rstEc;
+                            std::filesystem::rename(bakAudio, destPath, rstEc);
+                            if (hasJsonBak) std::filesystem::rename(bakJson, sidecarDestPath, rstEc);
+                            if (hasThumbBak) std::filesystem::rename(bakThumb, thumbDestPath, rstEc);
+                        }
+                    } else {
+                        // Success: remove backups if any were created
+                        if (isReDownload) {
+                            std::error_code rmBakEc;
+                            if (hasAudioBak) std::filesystem::remove(bakAudio, rmBakEc);
+                            if (hasJsonBak) std::filesystem::remove(bakJson, rmBakEc);
+                            if (hasThumbBak) std::filesystem::remove(bakThumb, rmBakEc);
+                        }
+                        success = true;
+                    }
+                }
             }
         } catch (const std::exception& ex) {
             errorMsg = ex.what();
@@ -733,33 +1097,51 @@ bool YouTubeClient::downloadTrack(size_t trackIndex, StatusProgressCallback onPr
             std::filesystem::remove(tempPath, ec);
         }
 
+        // H1 fix: Clear active download progress state under lock so syncResultsLocked()
+        // unmarks row as downloading, while m_isDownloading stays true to protect
+        // the finalization phase from concurrent downloads.
         {
             std::lock_guard<std::mutex> lk(m_tracksMutex);
-            if (auto* current = findTrackById(m_tracks, track.id)) {
-                current->isDownloading = false;
-                if (success) {
-                    current->isDownloaded = true;
-                    current->downloadProgress = 1.0f;
-                    current->localFilePath = destPath;
-                    current->statusText = "✓ Instalado";
-                } else {
-                    current->downloadProgress = 0.0f;
+            m_activeDownloadId.clear();
+            m_activeDownloadProgress = 0.f;
+        }
+
+        // Rescan library on all outcomes (success and failure):
+        // ensures search results flip from "downloading" to "downloaded" (success)
+        // or re-enable the download button (failure).
+        loadInstalledTracks();
+
+        if (success) {
+            // Confirm the finalized file is registered in the refreshed music library.
+            // Check exact destination path first, and verify matching sourceId.
+            std::lock_guard<std::mutex> lk(m_tracksMutex);
+            for (const auto& item : m_library) {
+                if (item.localFilePath == destPath && item.sourceId == track.id) {
+                    registeredPath = item.localFilePath;
+                    break;
                 }
+            }
+
+            if (registeredPath.empty()) {
+                success = false;
+                errorMsg = "Música baixada mas não encontrada na biblioteca";
+                DebugLog::log("[youtube] Track not found in library after scan: %s (%s)", track.id.c_str(), destPath.c_str());
+            } else {
+                destPath = registeredPath;
+                if (onProgress) onProgress("Download concluído! (100%)", 1.0f);
+                std::this_thread::sleep_for(std::chrono::milliseconds(450));
             }
         }
 
-        m_isDownloading.store(false);
         if (onComplete) {
             onComplete(success, success ? destPath : "", errorMsg);
         }
+
+        // Operation completely finished: release download ownership guard
+        m_isDownloading.store(false);
     };
 
-    if (m_pool) {
-        m_pool->submit(std::move(task));
-    } else {
-        runInBackground(std::move(task));
-    }
-
+    submit(std::move(task));
     return true;
 }
 
@@ -838,11 +1220,7 @@ void YouTubeClient::primeThumbnail(const std::string& videoId, const std::string
         }
     };
 
-    if (m_pool) {
-        m_pool->submit(std::move(fetchTask));
-    } else {
-        runInBackground(std::move(fetchTask));
-    }
+    submit(std::move(fetchTask));
 }
 
 void YouTubeClient::updateThumbnailTextures() {

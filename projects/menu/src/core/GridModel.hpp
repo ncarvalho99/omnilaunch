@@ -5,6 +5,7 @@
 #include <vector>
 #include <utility>
 #include "WidgetStore.hpp"
+#include <switchu/control_cache.hpp>
 
 inline bool isNativeApplicationId(uint64_t titleId) {
     constexpr uint64_t kFirstApplication = 0x0100000000010000ULL;
@@ -29,6 +30,7 @@ struct AppEntry {
     std::string id;
     std::string title;
     std::string englishTitle;
+    std::string customSearchTitle;
     uint64_t    titleId = 0;
     int         iconTexIndex = -1;
     nxui::Color       tint = nxui::Color::white();
@@ -48,12 +50,47 @@ struct AppEntry {
     int widgetRows = 1;
     std::string widgetAssetRef;
     bool isFavorite = false;
+    bool isUsb = false;
 
     bool isApplication() const { return kind == GridEntryKind::Application; }
     bool isFolder() const { return kind == GridEntryKind::Folder; }
     bool isWidget() const { return kind == GridEntryKind::Widget; }
-    const std::string& steamGridDbTitle() const {
-        return englishTitle.empty() ? title : englishTitle;
+    bool isUsbGame() const { return isUsb; }
+    std::pair<std::string, std::string> steamGridDbQueries(const std::string& prefLang = "auto") const {
+        if (!customSearchTitle.empty()) {
+            return {customSearchTitle, ""};
+        }
+        if (prefLang == "en") {
+            const std::string primary = !englishTitle.empty() ? englishTitle : title;
+            const std::string fallback = (!title.empty() && title != primary) ? title : "";
+            return {primary, fallback};
+        }
+        if (prefLang == "auto" || prefLang.empty() || titleId == 0) {
+            const std::string primary = !title.empty() ? title : englishTitle;
+            const std::string fallback = (!englishTitle.empty() && englishTitle != primary) ? englishTitle : "";
+            return {primary, fallback};
+        }
+        const std::string localized = switchu::control_cache::readNacpLocalizedTitle(titleId, prefLang);
+        std::string primary;
+        std::string fallback;
+        if (!localized.empty()) {
+            primary = localized;
+            fallback = !englishTitle.empty() ? englishTitle : title;
+        } else {
+            primary = !englishTitle.empty() ? englishTitle : title;
+            fallback = (!title.empty() && title != primary) ? title : "";
+        }
+        if (fallback == primary)
+            fallback = "";
+        return {primary, fallback};
+    }
+
+    std::string steamGridDbTitle(const std::string& prefLang = "auto") const {
+        return steamGridDbQueries(prefLang).first;
+    }
+
+    std::string steamGridDbFallbackTitle(const std::string& prefLang = "auto") const {
+        return steamGridDbQueries(prefLang).second;
     }
 
     bool isGameCard() const {
@@ -69,9 +106,11 @@ struct AppEntry {
         return switchu::ns::viewHasFlag(viewFlags, switchu::ns::AppViewFlag_NeedsVerify);
     }
     bool canLaunch() const {
+        if (isUsb) return true;
         return switchu::ns::viewHasFlag(viewFlags, switchu::ns::AppViewFlag_CanLaunch);
     }
     bool hasContents() const {
+        if (isUsb) return true;
         return switchu::ns::viewHasFlag(viewFlags, switchu::ns::AppViewFlag_HasMainContents);
     }
     // Asks ns (one IPC): the NeedsUpdate view bit is set on every installed
@@ -85,7 +124,7 @@ struct AppEntry {
 #endif
     }
     bool isLaunchable() const {
-        if (viewFlags == 0) return true;
+        if (viewFlags == 0 || isUsb) return true;
         return canLaunch();
     }
 

@@ -1,10 +1,13 @@
 #pragma once
 
 #include "GameMetadataClient.hpp"
+#include "DossierLogic.hpp"
+#include "DossierPaint.hpp"
 #include "settings/TabbedOverlayScreen.hpp"
 
 #include <nxui/core/Texture.hpp>
 
+#include <atomic>
 #include <future>
 #include <functional>
 #include <memory>
@@ -41,12 +44,35 @@ public:
     // It preserves downloaded metadata and the selected artwork instead of
     // requesting the online dossier again.
     void resumeFromChild();
+    void refreshArtwork(std::uint64_t titleId) { if (titleId == m_titleId && m_active) loadLocalArt(); }
+    // A new or restored cover: drop the one handed over at open so the live
+    // icon (reloaded by the caller) or a fresh read replaces it.
+    // IconStreamer::forceReload frees the grid textures this screen borrows as its live cover.
+    // Called before any such reload so the next frame cannot draw a freed texture. The cover then
+    // falls back to the bytes read at open (m_coverTexture) until the caller supplies fresh ones.
+    void detachLiveCover() { m_liveCover = nullptr; }
+    void refreshCover(std::uint64_t titleId, std::vector<std::uint8_t> coverBytes) {
+        if (titleId != m_titleId) return;
+        m_coverTexture = {};
+        m_coverBytes = std::move(coverBytes);
+        m_coverUploadPending = !m_coverBytes.empty();
+    }
     // Applies a corrected online-lookup string (from the "Edit search title"
     // action) and re-fetches metadata with it. Leaves the displayed title
     // and everything else untouched -- only the string sent to the catalogue
     // changes.
     void updateSearchTitle(std::string searchTitle);
-    bool isImageExpanded() const { return m_imageExpanded; }
+    // What the controller hint capsule offers right now (A3).
+    dossier::HintKind hintKind() const {
+        return dossier::hintFor(m_focusZone, m_imageExpanded, m_summaryExpanded,
+                                !m_localOnly && m_snapshot.phase == GameMetadataClient::Phase::Failed);
+    }
+    bool summaryCanExpand() const { return m_summaryMaxScrollLine > 0; }
+    void cancelTouchGesture() { m_gesture.cancel(); }
+    // Borrowed until the next dossier artwork update or close; consumers must
+    // resolve it on each render rather than retain the returned pointer.
+    const nxui::Texture* cinematicBackdrop() const;
+    const nxui::Texture* currentCoverTexture() const;
     std::uint64_t titleId() const { return m_titleId; }
     const std::string& title() const { return m_title; }
     const std::string& searchTitle() const { return m_searchTitle; }
@@ -82,14 +108,18 @@ public:
     void setFolderActionLabel(std::string label) { m_folderActionLabel = std::move(label); }
 
 protected:
+    void onHide() override;
     void buildTabs() override;
     bool usesCustomContentLayout() const override { return true; }
     bool customContentUsesPanel() const override { return true; }
     bool drawsCustomContentPanel() const override { return false; }
     bool hidesTabRail() const override { return true; }
+    bool ownsFullScreen() const override { return true; }
     void drawCustomContent(nxui::Renderer& ren, const nxui::Rect& panel,
                            const nxui::Rect& content, float opacity) override;
     void updateCustomContent(float dt) override;
+    bool handleCustomTouch(nxui::Input& input, const nxui::Rect& panel, const nxui::Rect& tabs,
+                           const nxui::Rect& content) override;
     bool handleCustomPressA() override;
     bool handleCustomPressB() override;
     bool handleCustomNavUp() override;
@@ -97,27 +127,32 @@ protected:
     bool handleCustomNavLeft() override;
     bool handleCustomNavRight() override;
     std::string currentAccessibilitySummary() const override;
+    void currentAccessibilityParts(std::string& context, std::string& position,
+                                   std::string& summary, bool& forceRepeat) const override;
     std::string onlineStatusMessage() const;
+    std::string synopsisText() const;
+    std::string headingText() const;
 
 private:
     enum class ImagePhase { Idle, Loading, Downloaded, Ready, Failed };
-    enum class FocusZone { Screenshots, Summary, Actions };
+    using FocusZone = dossier::Zone;
+    dossier::Availability focusAvailability() const;
     // Gallery/Active artwork/Restore default/Manage mods stay fixed at 0-3.
     // What follows depends on port state, so draw, activate and nav-clamp all
     // read the same list instead of three separately hand-kept index maps.
     struct RailAction {
         std::string label;
         ActionCb callback;
+        dossier::Icon icon = dossier::Icon::Gallery;
     };
     std::vector<RailAction> railActions() const;
-    std::vector<std::string> actionLabels() const;
     struct ImageState {
         std::mutex mutex;
+        std::atomic<bool> cancelled{false};
         ImagePhase phase = ImagePhase::Idle;
-        std::vector<std::uint8_t> bytes;
+        nxui::DecodedImage decoded;
         std::future<void> future;
         nxui::Texture texture;
-        int maxSide = 1024;
     };
 
     void clearImages();
@@ -126,14 +161,9 @@ private:
     const nxui::Texture* imageTexture(const std::string& url) const;
     ImagePhase imagePhase(const std::string& url) const;
     void syncLocalCover();
+    void loadLocalArt();
     void clampScreenshotSelection();
     void activateAction();
-    nxui::Rect heroRect(const nxui::Rect& content) const;
-    nxui::Rect thumbnailRect(const nxui::Rect& content, int index, int total) const;
-    static nxui::Rect fitTexture(const nxui::Rect& rect, const nxui::Texture& texture);
-    static std::string ellipsize(nxui::Font* font, const std::string& text, float maxWidth, float scale);
-    static std::vector<std::string> wrapText(nxui::Font* font, const std::string& text,
-                                             float maxWidth, float scale, int maxLines);
 
     nxui::ThreadPool* m_pool = nullptr;
     nxui::GpuDevice* m_gpu = nullptr;
@@ -149,6 +179,25 @@ private:
     std::string m_modSummary;
     std::string m_playTime;
     std::vector<std::uint8_t> m_coverBytes;
+    struct LocalArt {
+        nxui::DecodedImage hero;
+        nxui::DecodedImage logo;
+        nxui::Rect logoBounds;
+        std::future<void> future;
+        bool decoded = false;
+        bool heroLoaded = false;
+        bool logoLoaded = false;
+        int retryFrames = 0;
+    };
+    std::shared_ptr<LocalArt> m_localArt;
+    std::vector<nxui::Rect> m_hitActions;
+    std::vector<std::pair<int, nxui::Rect>> m_hitThumbs;
+    nxui::Rect m_hitSummary;
+    enum class TouchKind { Action = 1, Screenshot, Expanded, Summary };
+    dossier::TouchGesture m_gesture;
+    nxui::Texture m_heroTexture;
+    nxui::Texture m_logoTexture;
+    nxui::Rect m_logoBounds;
     nxui::Texture m_coverTexture;
     nxui::Texture* m_liveCover = nullptr;
     bool m_coverUploadPending = false;
@@ -156,6 +205,8 @@ private:
     int m_selectedScreenshot = 0;
     int m_selectedAction = 0;
     int m_summaryScrollLine = 0;
+    int m_summaryMaxScrollLine = 0;
+    bool m_summaryExpanded = false;
     FocusZone m_focusZone = FocusZone::Screenshots;
     bool m_imageExpanded = false;
     bool m_localOnly = false;

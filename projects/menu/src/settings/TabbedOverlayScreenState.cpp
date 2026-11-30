@@ -260,11 +260,20 @@ void TabbedOverlayScreen::invalidateBackdropCache() {
 }
 
 nxui::Rect TabbedOverlayScreen::panelRect() const {
+    if (m_mode == ScreenMode::ThemeShop) {
+        return {42.f, 36.f, 1196.f, 630.f};
+    }
+    if (ownsFullScreen())
+        return {0.f, 0.f, 1280.f, 720.f};
     return rect();
 }
 
 nxui::Rect TabbedOverlayScreen::panelRect(float scale) const {
     nxui::Rect panel = panelRect();
+    // The open/close fade of a full-screen view is opacity only: shrinking the
+    // rect would clip the artwork to a floating window while it animates.
+    if (ownsFullScreen())
+        return panel;
     if (scale < 1.f) {
         float width = panel.width * scale;
         float height = panel.height * scale;
@@ -282,6 +291,9 @@ nxui::Rect TabbedOverlayScreen::tabsRect() const {
 }
 
 nxui::Rect TabbedOverlayScreen::tabsRect(const nxui::Rect& panel) const {
+    if (m_mode == ScreenMode::ThemeShop) {
+        return { panel.x, panel.y, 266.f, panel.height };
+    }
     const float headerH = overlayHeaderHeight();
     return { panel.x + kInnerPad, panel.y + kInnerPad + headerH,
              overlayTabWidth(), panel.height - 2 * kInnerPad - headerH };
@@ -293,6 +305,9 @@ nxui::Rect TabbedOverlayScreen::contentRect() const {
 }
 
 nxui::Rect TabbedOverlayScreen::contentRect(const nxui::Rect& panel) const {
+    if (m_mode == ScreenMode::ThemeShop) {
+        return { panel.x + 293.f, panel.y + 18.f, 882.f, panel.height - 24.f };
+    }
     const float headerH = overlayHeaderHeight();
     float left = panel.x + kInnerPad + overlayTabWidth() + kInnerPad;
     return { left, panel.y + kInnerPad + headerH,

@@ -1,9 +1,12 @@
 #include "ThemeShopScreen.hpp"
+#include "BannerClient.hpp"
 
 #include "ThemeHttp.hpp"
 #include "PreviewDiskCache.hpp"
+#include "ThemeShopPreviewAdmission.hpp"
 
 #include "core/DebugLog.hpp"
+#include "core/IconPack.hpp"
 
 #include <nxui/core/GpuDevice.hpp>
 #include <nxui/core/I18n.hpp>
@@ -21,6 +24,7 @@
 #include <cctype>
 #include <chrono>
 #include <cstdio>
+#include <new>
 #include <stdexcept>
 #include <unordered_set>
 
@@ -41,12 +45,12 @@ constexpr int kMaxCachedPreviewBytesEntries = 64;
 // pixel na tela lia texels espalhados, sem mipmap, e a loja gastava 20 ms de
 // GPU por quadro contra 10 na home. 640 continua acima do cartao e corta a
 // amostragem pela metade.
-constexpr int kCommunityPreviewMaxSide = 640;
+constexpr int kCommunityPreviewMaxSide = 480;
 
 // A folha e uma grade, nao uma foto: reduzi-la a 640 encolhe cada celula junto
 // e a tela cheia vira mosaico. Ela ja e gerada no tamanho certo, entao vai
 // inteira.
-constexpr int kPreviewSheetMaxSide = 2560;   // a folha HD tem 2560x1152
+constexpr int kPreviewSheetMaxSide = 640;    // Narrow GPU: 640 cap slashes memory by 72%
 
 // Covers come off the card, so nothing is gained by reading several at once,
 // and something is lost: each decode holds the image at its source size before
@@ -138,17 +142,21 @@ std::string gridPreviewPathOf(const ThemeCatalogClient::Entry& entry) {
 
 ThemeShopScreen::ThemeShopScreen()
     : TabbedOverlayScreen(ScreenMode::ThemeShop) {
+    setRect({42.f, 36.f, 1196.f, 630.f});
+    setCornerRadius(22.f);
 }
 
 void ThemeShopScreen::setThreadPool(nxui::ThreadPool* pool) {
     m_threadPool = pool;
     m_youTubeClient.setThreadPool(pool);
+    BannerClient::instance().setThreadPool(pool);
 }
 
 void ThemeShopScreen::setRenderContext(nxui::GpuDevice* gpu, nxui::Renderer* renderer) {
     m_gpu = gpu;
     m_renderer = renderer;
     m_youTubeClient.setRenderContext(gpu, renderer);
+    BannerClient::instance().setRenderContext(gpu, renderer);
 }
 
 bool ThemeShopScreen::consumeRenderDiagnosticsFrame() {
@@ -190,6 +198,7 @@ void ThemeShopScreen::refreshCommunityCatalog() {
 
     m_catalogClient.refresh(*m_threadPool);
     syncCommunityCatalog(m_catalogClient.snapshot());
+    BannerClient::instance().refresh(false);
 }
 
 void ThemeShopScreen::setThemeShopState(const std::vector<ThemeShopEntry>& entries,
@@ -276,6 +285,11 @@ int ThemeShopScreen::detailScreenshotCount() const {
     if (!entry)
         return 0;
 
+    if (isIconTab()) {
+        if (const auto* inv = iconInventory(entry->id))
+            return static_cast<int>(inv->icons.size());
+        return 0;
+    }
     return (int)entry->screenshots.size();
 }
 
@@ -283,6 +297,15 @@ std::string ThemeShopScreen::currentDetailCommunityPreviewPath() const {
     const auto* entry = selectedCommunityThemeEntry();
     if (!entry)
         return {};
+    if (isIconTab()) {
+        if (const auto* inv = iconInventory(entry->id)) {
+            if (!inv->icons.empty()) {
+                const int index = std::clamp(m_detailScreenshotIndex, 0, static_cast<int>(inv->icons.size()) - 1);
+                return inv->icons[static_cast<size_t>(index)].source;
+            }
+        }
+        return {};
+    }
 
     // A folha tambem em tela cheia, agora que a celula tem 256x144 e amplia 4.5x
     // em vez de 7x. Um tema animado apresentado por foto parada nao mostra o que
@@ -344,7 +367,7 @@ void ThemeShopScreen::applySearchFilter() {
     m_themeShopEntries.clear();
     m_themeShopEntries.reserve(m_allThemeShopEntries.size());
     for (const auto& entry : m_allThemeShopEntries) {
-        if (matchesSearch(entry, needleLower))
+        if (entry.animatedWallpaper == m_installedThemeAnimated && matchesSearch(entry, needleLower))
             m_themeShopEntries.push_back(entry);
     }
 
@@ -358,6 +381,21 @@ void ThemeShopScreen::applySearchFilter() {
         for (const auto& entry : m_allIconEntries)
             if (matchesSearch(entry, needleLower))
                 m_communityEntries.push_back(entry);
+        if (m_iconsFilterIndex < 3) {
+            const auto metric = m_iconsFilterIndex == 0 ? &ThemeCatalogClient::Entry::downloads7d
+                : m_iconsFilterIndex == 1 ? &ThemeCatalogClient::Entry::updatedAt
+                                          : &ThemeCatalogClient::Entry::publishedAt;
+            if (std::none_of(m_allIconEntries.begin(), m_allIconEntries.end(),
+                             [metric](const auto& entry) { return !entry.builtin && (entry.*metric).has_value(); }))
+                m_iconsFilterIndex = 3;
+            if (m_iconsFilterIndex < 3) {
+                std::stable_sort(m_communityEntries.begin(), m_communityEntries.end(),
+                    [metric](const auto& left, const auto& right) {
+                        if (left.builtin != right.builtin) return left.builtin;
+                        return left.*metric > right.*metric;
+                    });
+            }
+        }
     } else {
         m_communityEntries.reserve(m_allCommunityEntries.size());
         for (const auto& entry : m_allCommunityEntries) {
@@ -495,7 +533,7 @@ std::string ThemeShopScreen::resolveCommunityPreviewUrl(const ThemeCatalogClient
 }
 
 std::string ThemeShopScreen::resolveCommunityPreviewUrl(const std::string& previewPath) const {
-    if (previewPath.empty())
+    if (previewPath.empty() || startsWith(previewPath, "romfs:") || startsWith(previewPath, "sdmc:"))
         return {};
     if (startsWith(previewPath, "https://") || startsWith(previewPath, "http://"))
         return previewPath;
@@ -510,12 +548,18 @@ std::string ThemeShopScreen::resolveCommunityPreviewUrl(const std::string& previ
 // What identifies the published revision of the entry a preview belongs to:
 // its version and archive size / hash. A republished theme or pack changes it,
 // which makes the SD copy of its preview stale (PreviewDiskCache).
+std::string ThemeShopScreen::previewRevisionToken(const ThemeCatalogClient::Entry& e) const {
+    return e.id + "|" + e.version + "|" + std::to_string(e.packageBytes) + "|" + e.packageSha256;
+}
+
 std::string ThemeShopScreen::previewRevisionToken(const std::string& previewPath) const {
     auto owns = [&](const ThemeCatalogClient::Entry& e) {
         if (previewPath.empty())
             return false;
         if (e.cover == previewPath || e.thumbSheet == previewPath || e.thumbSheetHd == previewPath)
             return true;
+        for (const auto& icon : e.iconPreviews)
+            if (icon.url == previewPath) return true;
         return std::find(e.screenshots.begin(), e.screenshots.end(), previewPath) != e.screenshots.end();
     };
     auto token = [](const ThemeCatalogClient::Entry& e) {
@@ -623,6 +667,44 @@ void ThemeShopScreen::primeInstalledPreview(const std::string& previewPath) {
     if (!slot)
         slot = std::make_shared<PreviewImageState>();
 
+    // Reap completed future on the render thread if ready
+    if (slot->future.valid() && slot->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+            slot->future.get();
+        } catch (const nxui::ThreadPoolStopped&) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            if (!slot->cancelled && slot->phase == PreviewPhase::Loading)
+                slot->phase = PreviewPhase::Idle;
+        } catch (const std::bad_alloc&) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            if (!slot->cancelled) {
+                slot->phase = PreviewPhase::Idle;
+                slot->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            }
+        } catch (const std::exception& ex) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            slot->phase = PreviewPhase::Failed;
+            slot->failureCount += 1;
+            slot->decoded = nxui::DecodedImage();
+            DebugLog::log("[themeshop] installed preview task failed: %s", ex.what());
+        } catch (...) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            slot->phase = PreviewPhase::Failed;
+            slot->failureCount += 1;
+        }
+    }
+
+    std::chrono::steady_clock::time_point retryAfter;
+    {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        retryAfter = slot->enqueueRetryAfter;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (slot->future.valid() || now < retryAfter) {
+        if (slot->future.valid()) m_hasPendingInstalledPreviewWork = true;
+        return;
+    }
+
     const int maxSide = isPreviewSheetPath(previewPath)
         ? kPreviewSheetMaxSide : kCommunityPreviewMaxSide;
 
@@ -663,6 +745,13 @@ void ThemeShopScreen::primeInstalledPreview(const std::string& previewPath) {
         return;
     }
 
+    if (!m_threadPool->acceptingTasks()) {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        if (!slot->cancelled && slot->phase == PreviewPhase::Loading)
+            slot->phase = PreviewPhase::Idle;
+        return;
+    }
+
     // One decode at a time.
     //
     // Submitting all five covers at once measured worse than the synchronous
@@ -681,7 +770,9 @@ void ThemeShopScreen::primeInstalledPreview(const std::string& previewPath) {
         if (!cached.second || cached.second == slot)
             continue;
         std::lock_guard<std::mutex> lk(cached.second->mutex);
-        if (cached.second->phase == PreviewPhase::Loading)
+        if (themeshop::preview::occupiesInstalledSlot(
+                cached.second->phase == PreviewPhase::Loading,
+                cached.second->phase == PreviewPhase::Downloaded))
             ++decodesInFlight;
     }
     if (decodesInFlight >= kMaxInstalledPreviewDecodesInFlight) {
@@ -695,11 +786,30 @@ void ThemeShopScreen::primeInstalledPreview(const std::string& previewPath) {
 
     m_hasPendingInstalledPreviewWork = true;
     auto state = slot;
-    slot->future = m_threadPool->submit([state, previewPath, maxSide]() {
+    const std::size_t estDecoded = isPreviewSheetPath(previewPath)
+        ? (static_cast<std::size_t>(kPreviewSheetMaxSide) * 360 * 4) // 640x360x4 = 921,600 B (< 1 MiB)
+        : (1280 * 720 * 4); // 3,686,400 B
+
+    themeshop::preview::submit([&] {
+    // Installed artwork is read from SD card, so it retains 0 compressed bytes in RAM!
+    auto byteRes = m_previewLedger->tryReserve(0, estDecoded);
+    auto reservation = themeshop::preview::reserve(m_installedDecodeOccupied);
+    if (!byteRes || !reservation) {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        if (!slot->cancelled && slot->phase == PreviewPhase::Loading) {
+            slot->phase = PreviewPhase::Idle;
+            slot->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        }
+        return;
+    }
+    slot->future = m_threadPool->submit([state, previewPath, maxSide, reservation, byteRes, ledger = m_previewLedger]() {
+        {
+            std::lock_guard<std::mutex> lk(state->mutex);
+            if (state->cancelled)
+                return;
+        }
         nxui::DecodedImage image = nxui::Texture::decodeFile(previewPath, maxSide);
         std::lock_guard<std::mutex> lk(state->mutex);
-        // Dropped while it was decoding. The pixels go, and the phase is left
-        // where the cancelling side put it.
         if (state->cancelled)
             return;
         if (!image.valid()) {
@@ -707,8 +817,21 @@ void ThemeShopScreen::primeInstalledPreview(const std::string& previewPath) {
             state->failureCount += 1;
             return;
         }
-        state->decoded = std::move(image);
-        state->phase = PreviewPhase::Downloaded;
+        const std::size_t actualBytes = image.rgba.size();
+        if (byteRes && byteRes->commitToRetained(0, actualBytes)) {
+            state->retainedDecodedBytes = actualBytes;
+            state->decoded = std::move(image);
+            state->phase = PreviewPhase::Downloaded;
+        } else {
+            state->phase = PreviewPhase::Failed;
+        }
+    });
+    }, [&] {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        if (!slot->cancelled && slot->phase == PreviewPhase::Loading) {
+            slot->phase = PreviewPhase::Idle;
+            slot->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        }
     });
 }
 
@@ -730,6 +853,16 @@ void ThemeShopScreen::syncFinishedInstalledPreviewLoads() {
             if (state->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                 try {
                     state->future.get();
+                } catch (const nxui::ThreadPoolStopped&) {
+                    std::lock_guard<std::mutex> lk(state->mutex);
+                    if (!state->cancelled && state->phase == PreviewPhase::Loading)
+                        state->phase = PreviewPhase::Idle;
+                } catch (const std::bad_alloc&) {
+                    std::lock_guard<std::mutex> lk(state->mutex);
+                    if (!state->cancelled) {
+                        state->phase = PreviewPhase::Idle;
+                        state->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                    }
                 } catch (const std::exception& ex) {
                     std::lock_guard<std::mutex> lk(state->mutex);
                     state->phase = PreviewPhase::Failed;
@@ -750,15 +883,18 @@ void ThemeShopScreen::syncFinishedInstalledPreviewLoads() {
         }
 
         nxui::DecodedImage image;
+        std::size_t decodedBytesToRelease = 0;
         {
             std::lock_guard<std::mutex> lk(state->mutex);
             if (state->phase != PreviewPhase::Downloaded)
                 continue;
-            // Moved, not copied. Unlike a community preview, whose compressed
-            // bytes are worth keeping so it can come back without the network,
-            // this one is already on the card: re-reading it is a file open.
             image = std::move(state->decoded);
             state->decoded = nxui::DecodedImage();
+            decodedBytesToRelease = state->retainedDecodedBytes;
+            state->retainedDecodedBytes = 0;
+        }
+        if (decodedBytesToRelease > 0) {
+            m_previewLedger->releaseRetainedDecoded(decodedBytesToRelease);
         }
 
         // Uploaded the same frame it is ready, with no per-frame cap. The cap
@@ -805,6 +941,10 @@ void ThemeShopScreen::clearInstalledPreviewCache() {
         state->cancelled = true;
         state->decoded = nxui::DecodedImage();
         state->texture = nxui::Texture();
+        if (state->retainedDecodedBytes > 0) {
+            m_previewLedger->releaseRetainedDecoded(state->retainedDecodedBytes);
+            state->retainedDecodedBytes = 0;
+        }
     }
 
     m_installedPreviewCache.clear();
@@ -867,6 +1007,53 @@ void ThemeShopScreen::primeCommunityPreview(const std::string& previewPath) {
     if (!slot)
         slot = std::make_shared<PreviewImageState>();
 
+    // Reap completed future on the render thread if ready
+    if (slot->future.valid() && slot->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+            slot->future.get();
+        } catch (const nxui::ThreadPoolStopped&) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            if (!slot->cancelled && slot->phase == PreviewPhase::Loading)
+                slot->phase = PreviewPhase::Idle;
+        } catch (const std::bad_alloc&) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            if (!slot->cancelled) {
+                slot->phase = PreviewPhase::Idle;
+                slot->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            }
+        } catch (const std::exception& ex) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            slot->phase = PreviewPhase::Failed;
+            slot->failureCount += 1;
+            slot->bytes.clear();
+            if (slot->retainedCompressedBytes > 0) {
+                m_previewLedger->releaseRetainedCompressed(slot->retainedCompressedBytes);
+                slot->retainedCompressedBytes = 0;
+            }
+            DebugLog::log("[themeshop] preview task failed: %s", ex.what());
+        } catch (...) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            slot->phase = PreviewPhase::Failed;
+            slot->failureCount += 1;
+            slot->bytes.clear();
+            if (slot->retainedCompressedBytes > 0) {
+                m_previewLedger->releaseRetainedCompressed(slot->retainedCompressedBytes);
+                slot->retainedCompressedBytes = 0;
+            }
+        }
+    }
+
+    std::chrono::steady_clock::time_point retryAfter;
+    {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        retryAfter = slot->enqueueRetryAfter;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (slot->future.valid() || now < retryAfter) {
+        if (slot->future.valid()) m_hasPendingCommunityPreviewWork = true;
+        return;
+    }
+
     bool canStart = false;
     {
         std::lock_guard<std::mutex> lk(slot->mutex);
@@ -882,13 +1069,39 @@ void ThemeShopScreen::primeCommunityPreview(const std::string& previewPath) {
             slot->cancelled = false;
         }
 
+        if (slot->phase == PreviewPhase::Ready) {
+            if (slot->texture.valid()) {
+                return;
+            }
+            const bool hasUsableData = (!slot->bytes.empty()) || (slot->iconPreview && slot->decoded.valid());
+            if (hasUsableData) {
+                slot->phase = PreviewPhase::Downloaded;
+                m_hasPendingCommunityPreviewWork = true;
+                DebugLog::log("[theme-preview] page=%d url=%s phase=Downloaded compressed_bytes=%zu pending_work=1 action=reactivate_upload",
+                              currentPage(), url.c_str(), slot->bytes.size());
+                return;
+            }
+            slot->phase = PreviewPhase::Idle;
+        }
+
+        if (slot->phase == PreviewPhase::Downloaded) {
+            const bool hasUsableData = (!slot->bytes.empty()) || (slot->iconPreview && slot->decoded.valid());
+            if (hasUsableData) {
+                m_hasPendingCommunityPreviewWork = true;
+                DebugLog::log("[theme-preview] page=%d url=%s phase=Downloaded compressed_bytes=%zu pending_work=1 action=reactivate_upload",
+                              currentPage(), url.c_str(), slot->bytes.size());
+                return;
+            }
+            slot->phase = PreviewPhase::Idle;
+        }
+
         if (slot->phase == PreviewPhase::Idle
             || (slot->phase == PreviewPhase::Failed && slot->failureCount < kMaxPreviewFailureCount)) {
             canStart = true;
         }
     }
 
-    if (!canStart)
+    if (!canStart || !m_threadPool->acceptingTasks())
         return;
 
     int inFlightDownloads = 0;
@@ -910,11 +1123,29 @@ void ThemeShopScreen::primeCommunityPreview(const std::string& previewPath) {
     if (inFlightDownloads >= kMaxPreviewDownloadsInFlight)
         return;
 
+    const bool iconPreview = url.find("/icons/") != std::string::npos
+        && url.find("/previews/") != std::string::npos;
+    if (iconPreview) {
+        // A slow renderer may have completed downloads waiting for upload.
+        // Bound decoded icon buffers as well as active download workers.
+        int pendingIcons = 0;
+        for (const auto& entry : m_communityPreviewCache) {
+            if (!entry.second) continue;
+            std::lock_guard<std::mutex> lk(entry.second->mutex);
+            if (entry.second->iconPreview && (entry.second->phase == PreviewPhase::Loading
+                                               || entry.second->phase == PreviewPhase::Downloaded))
+                ++pendingIcons;
+        }
+        if (pendingIcons >= kMaxPreviewDownloadsInFlight)
+            return;
+    }
+
     bool shouldStart = false;
     {
         std::lock_guard<std::mutex> lk(slot->mutex);
         if (slot->phase == PreviewPhase::Idle
             || (slot->phase == PreviewPhase::Failed && slot->failureCount < kMaxPreviewFailureCount)) {
+            slot->iconPreview = iconPreview;
             slot->phase = PreviewPhase::Loading;
             shouldStart = true;
         }
@@ -924,8 +1155,21 @@ void ThemeShopScreen::primeCommunityPreview(const std::string& previewPath) {
         return;
 
     m_hasPendingCommunityPreviewWork = true;
+    const std::size_t estComp = isPreviewSheetPath(previewPath) ? (1024 * 1024) : (300 * 1024);
+    const std::size_t estDec = iconPreview ? (160 * 160 * 4) : 0;
+
+    themeshop::preview::submit([&] {
+    auto byteRes = m_previewLedger->tryReserve(estComp, estDec);
+    if (!byteRes) {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        if (!slot->cancelled && slot->phase == PreviewPhase::Loading) {
+            slot->phase = PreviewPhase::Idle;
+            slot->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        }
+        return;
+    }
     const std::string token = previewRevisionToken(previewPath);
-    slot->future = m_threadPool->submit([slot, url, token]() {
+    slot->future = m_threadPool->submit([slot, url, token, iconPreview, byteRes, ledger = m_previewLedger]() {
         try {
             {
                 std::lock_guard<std::mutex> lk(slot->mutex);
@@ -933,31 +1177,78 @@ void ThemeShopScreen::primeCommunityPreview(const std::string& previewPath) {
                     return;
             }
 
-            // The SD card first: a preview already downloaded for this
-            // revision of the theme / pack is not asked for again.
+            const std::size_t maxLimit = iconPreview
+                ? themeshop::preview::kMaxIconPreviewBytes
+                : themeshop::preview::kMaxCommunityPreviewBytes;
+
             std::vector<std::uint8_t> bytes;
-            if (!themeshop::previewcache::load(url, token, bytes)) {
-                bytes = themeshop::http::getBytes(url);
+            const auto loadRes = themeshop::previewcache::loadResult(url, token, bytes, maxLimit);
+            if (loadRes.status != themeshop::previewcache::LoadStatus::Ok &&
+                loadRes.status != themeshop::previewcache::LoadStatus::ExceededLimit) {
+                bytes = themeshop::http::getBytesLimited(url, maxLimit);
                 themeshop::previewcache::store(url, token, bytes);
             }
+            nxui::DecodedImage decoded;
+            if (iconPreview && !bytes.empty())
+                decoded = nxui::Texture::decodeMemory(bytes.data(), bytes.size(), 160);
             std::lock_guard<std::mutex> lk(slot->mutex);
             if (slot->cancelled) {
                 slot->bytes.clear();
+                if (slot->retainedCompressedBytes > 0) {
+                    ledger->releaseRetainedCompressed(slot->retainedCompressedBytes);
+                    slot->retainedCompressedBytes = 0;
+                }
                 return;
             }
-            slot->bytes = std::move(bytes);
-            if (slot->bytes.empty()) {
+            slot->iconPreview = iconPreview;
+            const std::size_t compBytes = bytes.size();
+            const std::size_t decBytes = (iconPreview && decoded.valid()) ? decoded.rgba.size() : 0;
+            if (byteRes && byteRes->commitToRetained(compBytes, decBytes)) {
+                if (slot->retainedCompressedBytes > 0) {
+                    ledger->releaseRetainedCompressed(slot->retainedCompressedBytes);
+                }
+                slot->retainedCompressedBytes = compBytes;
+                slot->retainedDecodedBytes = decBytes;
+                slot->decoded = std::move(decoded);
+                slot->bytes = std::move(bytes);
+                if (slot->bytes.empty() || (iconPreview && !slot->decoded.valid())) {
+                    slot->failureCount += 1;
+                    slot->phase = PreviewPhase::Failed;
+                } else {
+                    slot->failureCount = 0;
+                    slot->phase = PreviewPhase::Downloaded;
+                }
+            } else {
                 slot->failureCount += 1;
                 slot->phase = PreviewPhase::Failed;
-            } else {
-                slot->failureCount = 0;
-                slot->phase = PreviewPhase::Downloaded;
+            }
+        } catch (const themeshop::http::ExceededLimit&) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            if (slot->cancelled)
+                return;
+            slot->bytes.clear();
+            if (slot->retainedCompressedBytes > 0) {
+                ledger->releaseRetainedCompressed(slot->retainedCompressedBytes);
+                slot->retainedCompressedBytes = 0;
+            }
+            slot->failureCount = 2; // do not retry oversize
+            slot->phase = PreviewPhase::Failed;
+            DebugLog::log("[themeshop] preview exceeded size limit: %s", url.c_str());
+        } catch (const std::bad_alloc&) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            if (!slot->cancelled) {
+                slot->phase = PreviewPhase::Idle;
+                slot->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
             }
         } catch (const std::exception& ex) {
             std::lock_guard<std::mutex> lk(slot->mutex);
             if (slot->cancelled)
                 return;
             slot->bytes.clear();
+            if (slot->retainedCompressedBytes > 0) {
+                ledger->releaseRetainedCompressed(slot->retainedCompressedBytes);
+                slot->retainedCompressedBytes = 0;
+            }
             slot->failureCount += 1;
             slot->phase = PreviewPhase::Failed;
             DebugLog::log("[themeshop] preview fetch failed: %s", ex.what());
@@ -966,9 +1257,20 @@ void ThemeShopScreen::primeCommunityPreview(const std::string& previewPath) {
             if (slot->cancelled)
                 return;
             slot->bytes.clear();
+            if (slot->retainedCompressedBytes > 0) {
+                ledger->releaseRetainedCompressed(slot->retainedCompressedBytes);
+                slot->retainedCompressedBytes = 0;
+            }
             slot->failureCount += 1;
             slot->phase = PreviewPhase::Failed;
             DebugLog::log("[themeshop] preview fetch failed: unknown error");
+        }
+    });
+    }, [&] {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        if (!slot->cancelled && slot->phase == PreviewPhase::Loading) {
+            slot->phase = PreviewPhase::Idle;
+            slot->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         }
     });
 }
@@ -980,6 +1282,54 @@ void ThemeShopScreen::primeCommunityPreview(const ThemeCatalogClient::Entry& ent
 void ThemeShopScreen::primeVisibleCommunityPreviews() {
     if (!isCommunityTab() || m_communityEntries.empty())
         return;
+
+    if (isIconTab()) {
+        const auto* selected = selectedCommunityThemeEntry();
+        if (selected && m_detailOpen) {
+            const auto* inv = iconInventory(selected->id);
+            if (inv && !inv->icons.empty()) {
+                const std::string token = previewRevisionToken(*selected);
+                int cur = std::clamp(m_detailScreenshotIndex, 0, (int)inv->icons.size() - 1);
+                for (int idx : {cur, cur - 1, cur + 1, cur - 2, cur + 2}) {
+                    if (idx >= 0 && idx < (int)inv->icons.size()) {
+                        const auto& d = inv->icons[(size_t)idx];
+                        const std::string key = (d.isLocal ? "local:" : "remote:") + d.source;
+                        primeIconPreview(key, d.source, d.isLocal, false, token);
+                    }
+                }
+            }
+        }
+
+        int scrollRow = m_communityScrollRow;
+        int start = scrollRow * kCommunityPreviewGridCols;
+        int end = std::min((int)m_communityEntries.size(), start + kCommunityPreviewEntriesPerPage);
+        for (int i = start; i < end; ++i) {
+            const auto& entry = m_communityEntries[(size_t)i];
+            const auto* inv = iconInventory(entry.id);
+            if (!inv) continue;
+            const std::string token = previewRevisionToken(entry);
+            if (inv->cardAtlas && inv->cardAtlas->valid()) {
+                const std::string atlasKey = "atlas:" + inv->cardAtlas->url;
+                primeIconPreview(atlasKey, inv->cardAtlas->url, inv->local, true, token);
+                if (iconPreviewPhase(atlasKey) == PreviewPhase::Failed || iconPreviewStalled(atlasKey)) {
+                    const size_t count = std::min<size_t>(6, inv->icons.size());
+                    for (size_t j = 0; j < count; ++j) {
+                        const auto& d = inv->icons[j];
+                        const std::string key = (d.isLocal ? "local:" : "remote:") + d.source;
+                        primeIconPreview(key, d.source, d.isLocal, false, token);
+                    }
+                }
+            } else {
+                const size_t count = std::min<size_t>(6, inv->icons.size());
+                for (size_t j = 0; j < count; ++j) {
+                    const auto& d = inv->icons[j];
+                    const std::string key = (d.isLocal ? "local:" : "remote:") + d.source;
+                    primeIconPreview(key, d.source, d.isLocal, false, token);
+                }
+            }
+        }
+        return;
+    }
 
     std::unordered_set<std::string> queuedUrls;
     auto queuePreview = [&](const std::string& previewPath) {
@@ -1005,13 +1355,10 @@ void ThemeShopScreen::primeVisibleCommunityPreviews() {
     int scrollRow = m_communityScrollRow;
     int start = scrollRow * kCommunityPreviewGridCols;
     int end = std::min((int)m_communityEntries.size(), start + kCommunityPreviewEntriesPerPage);
-    for (int i = start; i < end; ++i)
-        // Esta e a funcao que de fato baixa para a pagina visivel, e pedia a
-        // capa. Todo o resto ja usava a folha -- desenho, detalhe, poda,
-        // sincronizacao -- e nada disso adiantava com o download apontando para
-        // outro arquivo. A grade mostrava "indisponivel" ate alguem abrir um
-        // tema, porque so o caminho do detalhe pedia a folha.
-        queuePreview(gridPreviewPathOf(m_communityEntries[(size_t)i]));
+    for (int i = start; i < end; ++i) {
+        const auto& entry = m_communityEntries[(size_t)i];
+        queuePreview(gridPreviewPathOf(entry));
+    }
 }
 
 void ThemeShopScreen::syncFinishedCommunityPreviewLoads() {
@@ -1040,17 +1387,21 @@ void ThemeShopScreen::syncFinishedCommunityPreviewLoads() {
             if (state->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
                 try {
                     state->future.get();
-                } catch (const std::exception& ex) {
+                } catch (const nxui::ThreadPoolStopped&) {
                     std::lock_guard<std::mutex> lk(state->mutex);
-                    state->phase = PreviewPhase::Failed;
-                    state->failureCount += 1;
-                    state->bytes.clear();
+                    if (!state->cancelled && state->phase == PreviewPhase::Loading)
+                        state->phase = PreviewPhase::Idle;
+                } catch (const std::bad_alloc&) {
+                    std::lock_guard<std::mutex> lk(state->mutex);
+                    if (!state->cancelled) {
+                        state->phase = PreviewPhase::Idle;
+                        state->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                    }
+                } catch (const std::exception& ex) {
+                    themeshop::preview::reapCommunityPreviewException(state, m_previewLedger, PreviewPhase::Failed);
                     DebugLog::log("[themeshop] preview task failed: %s", ex.what());
                 } catch (...) {
-                    std::lock_guard<std::mutex> lk(state->mutex);
-                    state->phase = PreviewPhase::Failed;
-                    state->failureCount += 1;
-                    state->bytes.clear();
+                    themeshop::preview::reapCommunityPreviewException(state, m_previewLedger, PreviewPhase::Failed);
                     DebugLog::log("[themeshop] preview task failed: unknown error");
                 }
             } else {
@@ -1059,13 +1410,16 @@ void ThemeShopScreen::syncFinishedCommunityPreviewLoads() {
         }
 
         std::vector<std::uint8_t> bytes;
+        nxui::DecodedImage decoded;
+        bool iconPreview = false;
         {
             std::lock_guard<std::mutex> lk(state->mutex);
             if (state->phase == PreviewPhase::Downloaded) {
                 if (wanted.find(entry.first) == wanted.end()) {
                     // Fora de uso: os bytes ficam, a textura nao nasce. Quando
                     // voltar a ser preciso, sobe sem ir a rede.
-                } else if (uploadsThisFrame >= kMaxPreviewUploadsPerFrame) {
+                } else if (uploadsThisFrame >= kMaxPreviewUploadsPerFrame ||
+                           std::chrono::steady_clock::now() < state->enqueueRetryAfter) {
                     hasPendingWork = true;
                 } else {
                     // Copied, not moved. The compressed bytes are what lets a
@@ -1073,19 +1427,37 @@ void ThemeShopScreen::syncFinishedCommunityPreviewLoads() {
                     // they are tens of kilobytes against the megabyte the
                     // decoded texture occupies, so they are the half worth
                     // keeping when the texture has to go.
-                    bytes = state->bytes;
+                    iconPreview = state->iconPreview;
+                    if (iconPreview) {
+                        decoded = std::move(state->decoded);
+                        const std::size_t rel = state->retainedDecodedBytes;
+                        state->retainedDecodedBytes = 0;
+                        if (rel > 0) m_previewLedger->releaseRetainedDecoded(rel);
+                    } else {
+                        try {
+                            bytes = state->bytes;
+                        } catch (const std::bad_alloc&) {
+                            // Keep the source and defer the upload without charging
+                            // an image failure or retrying the allocation this frame.
+                            state->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                            hasPendingWork = true;
+                            ++uploadsThisFrame;
+                        }
+                    }
                 }
             }
         }
 
-        if (bytes.empty())
+        if (iconPreview ? !decoded.valid() : bytes.empty())
             continue;
 
         ++uploadsThisFrame;
         nxui::Texture uploaded;
-        bool ok = uploaded.loadFromMemory(*m_gpu, *m_renderer, bytes.data(), bytes.size(),
-                                          isPreviewSheetPath(state->url)
-                                              ? kPreviewSheetMaxSide : kCommunityPreviewMaxSide);
+        bool ok = iconPreview
+            ? uploaded.loadFromDecoded(*m_gpu, *m_renderer, decoded)
+            : uploaded.loadFromMemory(*m_gpu, *m_renderer, bytes.data(), bytes.size(),
+                                      isPreviewSheetPath(state->url)
+                                          ? kPreviewSheetMaxSide : kCommunityPreviewMaxSide);
         std::lock_guard<std::mutex> lk(state->mutex);
         if (ok) {
             state->texture = std::move(uploaded);
@@ -1146,7 +1518,7 @@ void ThemeShopScreen::parkCommunityPreviews() {
         if (state) {
             std::lock_guard<std::mutex> lk(state->mutex);
             const bool settled = state->phase == PreviewPhase::Ready || state->phase == PreviewPhase::Downloaded;
-            keep = settled && !state->bytes.empty() && parked < kMaxParkedPreviews;
+            keep = !state->iconPreview && settled && !state->bytes.empty() && parked < kMaxParkedPreviews;
             state->texture = nxui::Texture();
             if (keep) {
                 state->phase = PreviewPhase::Downloaded;
@@ -1154,6 +1526,15 @@ void ThemeShopScreen::parkCommunityPreviews() {
             } else {
                 state->cancelled = true;
                 state->bytes.clear();
+                state->decoded = nxui::DecodedImage();
+                if (state->retainedCompressedBytes > 0) {
+                    m_previewLedger->releaseRetainedCompressed(state->retainedCompressedBytes);
+                    state->retainedCompressedBytes = 0;
+                }
+                if (state->retainedDecodedBytes > 0) {
+                    m_previewLedger->releaseRetainedDecoded(state->retainedDecodedBytes);
+                    state->retainedDecodedBytes = 0;
+                }
             }
         }
         if (keep)
@@ -1162,11 +1543,14 @@ void ThemeShopScreen::parkCommunityPreviews() {
             it = m_communityPreviewCache.erase(it);
     }
     m_hasPendingCommunityPreviewWork = parked > 0;
+    trimIconPreviewCache({});
 }
 
 void ThemeShopScreen::clearCommunityPreviewCache() {
-    if (m_communityPreviewCache.empty())
+    if (m_communityPreviewCache.empty() && m_iconPreviewCache.empty())
         return;
+
+    clearIconPreviewCache();
 
     if (m_gpu)
         m_gpu->waitIdle();
@@ -1179,7 +1563,16 @@ void ThemeShopScreen::clearCommunityPreviewCache() {
         std::lock_guard<std::mutex> lk(state->mutex);
         state->cancelled = true;
         state->bytes.clear();
+        state->decoded = nxui::DecodedImage();
         state->texture = nxui::Texture();
+        if (state->retainedCompressedBytes > 0) {
+            m_previewLedger->releaseRetainedCompressed(state->retainedCompressedBytes);
+            state->retainedCompressedBytes = 0;
+        }
+        if (state->retainedDecodedBytes > 0) {
+            m_previewLedger->releaseRetainedDecoded(state->retainedDecodedBytes);
+            state->retainedDecodedBytes = 0;
+        }
     }
 
     m_communityPreviewCache.clear();
@@ -1200,20 +1593,36 @@ std::unordered_set<std::string> ThemeShopScreen::wantedCommunityPreviewUrls() co
 
     int start = m_communityScrollRow * kCommunityPreviewGridCols;
     int end = std::min((int)m_communityEntries.size(), start + kCommunityPreviewEntriesPerPage);
-    for (int i = start; i < end; ++i)
-        want(gridPreviewPathOf(m_communityEntries[(size_t)i]));
+    for (int i = start; i < end; ++i) {
+        const auto& entry = m_communityEntries[(size_t)i];
+        want(gridPreviewPathOf(entry));
+        if (isIconTab() && !entry.builtin) {
+            const size_t count = std::min<size_t>(6, entry.iconPreviews.size());
+            for (size_t j = 0; j < count; ++j)
+                want(entry.iconPreviews[j].url);
+        }
+    }
 
     if (const auto* selected = selectedCommunityThemeEntry()) {
         want(gridPreviewPathOf(*selected));
-        if (m_detailOpen)
+        if (m_detailOpen) {
             want(currentDetailCommunityPreviewPath());
+            if (isIconTab() && !selected->builtin && !selected->iconPreviews.empty()) {
+                const int count = static_cast<int>(selected->iconPreviews.size());
+                for (int neighbor : {m_detailScreenshotIndex - 1, m_detailScreenshotIndex + 1})
+                    if (neighbor >= 0 && neighbor < count)
+                        want(selected->iconPreviews[static_cast<size_t>(neighbor)].url);
+            }
+        }
     }
     return urls;
 }
 
 void ThemeShopScreen::trimCommunityPreviewCache() {
-    if (m_communityPreviewCache.empty())
+    if (m_communityPreviewCache.empty()) {
+        trimIconPreviewCache(wantedIconPreviewKeys());
         return;
+    }
 
     if (!isCommunityTab()) {
         parkCommunityPreviews();
@@ -1223,16 +1632,18 @@ void ThemeShopScreen::trimCommunityPreviewCache() {
     std::unordered_set<std::string> retainedUrls = wantedCommunityPreviewUrls();
 
 
-    bool willErase = false;
-    for (auto it = m_communityPreviewCache.begin(); it != m_communityPreviewCache.end();) {
-        if (retainedUrls.find(it->first) == retainedUrls.end()) {
-            willErase = true;
-            break;
+    bool willReleaseTexture = false;
+    for (auto it = m_communityPreviewCache.begin(); it != m_communityPreviewCache.end(); ++it) {
+        if (retainedUrls.find(it->first) == retainedUrls.end() && it->second) {
+            std::lock_guard<std::mutex> lk(it->second->mutex);
+            if (it->second->texture.valid()) {
+                willReleaseTexture = true;
+                break;
+            }
         }
-        ++it;
     }
 
-    if (willErase && m_gpu)
+    if (willReleaseTexture && m_gpu)
         m_gpu->waitIdle();
 
     // Leaving a page used to erase the entry outright, which threw away the
@@ -1245,8 +1656,13 @@ void ThemeShopScreen::trimCommunityPreviewCache() {
     // cap the old behaviour applies and the entry is dropped for real.
     int erased = 0;
     int retainedBytes = 0;
+    std::size_t retainedCompressedTotal = 0;
     for (auto it = m_communityPreviewCache.begin(); it != m_communityPreviewCache.end();) {
         if (retainedUrls.find(it->first) != retainedUrls.end()) {
+            if (it->second) {
+                std::lock_guard<std::mutex> lk(it->second->mutex);
+                retainedCompressedTotal += it->second->retainedCompressedBytes;
+            }
             ++it;
             continue;
         }
@@ -1257,24 +1673,29 @@ void ThemeShopScreen::trimCommunityPreviewCache() {
             const bool hasBytes = !it->second->bytes.empty();
             const bool settled = it->second->phase == PreviewPhase::Ready
                               || it->second->phase == PreviewPhase::Downloaded;
-            keepBytes = hasBytes && settled && retainedBytes < kMaxCachedPreviewBytesEntries;
+            const std::size_t itemBytes = it->second->bytes.size();
+            keepBytes = !it->second->iconPreview && hasBytes && settled &&
+                        retainedBytes < kMaxCachedPreviewBytesEntries &&
+                        (retainedCompressedTotal + itemBytes <= themeshop::preview::kMaxRetainedCompressedBytes);
             if (keepBytes) {
-                // Back to Downloaded: the upload step picks it up again when
-                // the preview is next needed, without a request.
-                //
-                // And it has to be told there is work, because that step is
-                // gated on a flag that only the download path used to raise.
-                // Without this the revived entry sits at Downloaded forever and
-                // the preview reads as loading and never arrives -- which is
-                // exactly what this cache change first shipped as.
                 it->second->texture = nxui::Texture();
                 it->second->phase = PreviewPhase::Downloaded;
                 m_hasPendingCommunityPreviewWork = true;
                 ++retainedBytes;
+                retainedCompressedTotal += itemBytes;
             } else {
                 it->second->cancelled = true;
                 it->second->bytes.clear();
+                it->second->decoded = nxui::DecodedImage();
                 it->second->texture = nxui::Texture();
+                if (it->second->retainedCompressedBytes > 0) {
+                    m_previewLedger->releaseRetainedCompressed(it->second->retainedCompressedBytes);
+                    it->second->retainedCompressedBytes = 0;
+                }
+                if (it->second->retainedDecodedBytes > 0) {
+                    m_previewLedger->releaseRetainedDecoded(it->second->retainedDecodedBytes);
+                    it->second->retainedDecodedBytes = 0;
+                }
             }
         }
 
@@ -1291,6 +1712,8 @@ void ThemeShopScreen::trimCommunityPreviewCache() {
                       erased,
                       m_communityPreviewCache.size());
     }
+
+    trimIconPreviewCache(wantedIconPreviewKeys());
 }
 
 void ThemeShopScreen::syncCommunityCatalog(const ThemeCatalogClient::Snapshot& snapshot) {
@@ -1359,9 +1782,19 @@ void ThemeShopScreen::pollMusicDownloads() {
 
 void ThemeShopScreen::searchYouTube(const std::string& query) {
     m_youtubeSearchQuery = query;
-    m_musicScrollRow = 0;
-    m_musicSelectedIndex = 0;
-    m_youTubeClient.search(query, [this](bool ok, const std::string& err) {
+    m_musicDeleteArmedId.clear();
+    if (query.empty()) {
+        // An empty query clears the search; the songs on the card stay.
+        m_youTubeClient.search(query);
+        setMusicCollection(YouTubeClient::Collection::Library);
+        return;
+    }
+    // The grid shows the Results while they load (spinner), and the Library is
+    // not touched by the search.
+    m_musicSelectedId[(int)YouTubeClient::Collection::Results].clear();
+    m_musicScrollRow[(int)YouTubeClient::Collection::Results] = 0;
+    setMusicCollection(YouTubeClient::Collection::Results);
+    m_youTubeClient.search(query, [](bool ok, const std::string& err) {
         if (!ok) {
             DebugLog::log("[themeshop] YouTube search error: %s", err.c_str());
         }
@@ -1370,16 +1803,800 @@ void ThemeShopScreen::searchYouTube(const std::string& query) {
 
 void ThemeShopScreen::resetMusicTabState() {
     m_youtubeSearchQuery.clear();
-    m_musicScrollRow = 0;
-    m_musicSelectedIndex = 0;
-    m_youTubeClient.loadInstalledTracks();
+    m_musicDeleteArmedId.clear();
+    for (int i = 0; i < music::kCollectionCount; ++i) {
+        m_musicScrollRow[i] = 0;
+        m_musicSelectedId[i].clear();
+    }
+    m_youTubeClient.cancelSearch();
+    m_youTubeClient.clearResults();
+    m_youTubeClient.setCollection(YouTubeClient::Collection::Library);
+    m_youTubeClient.reloadLibraryAsync();
 }
 
-const YouTubeClient::TrackItem* ThemeShopScreen::selectedMusicTrack() const {
+bool ThemeShopScreen::selectedMusicTrack(YouTubeClient::TrackItem& out) const {
     if (!isMusicTab())
-        return nullptr;
-    int idx = currentSelectedIndex();
+        return false;
+    const int idx = currentSelectedIndex();
     if (idx < 0)
+        return false;
+    return m_youTubeClient.getTrack(static_cast<size_t>(idx), out);
+}
+
+// Once per frame, on the UI thread: what the shared player is doing, which
+// header buttons the Music tab has, and the finished download (if any).
+void ThemeShopScreen::updateMusicState() {
+    m_musicState = m_musicStateCb ? m_musicStateCb() : MusicPlaybackState{};
+    m_musicPlayerVisible = m_musicState.active && m_musicTransportCb != nullptr;
+
+    // "Recent" appears only when the card gave real, distinct download times.
+    if (!m_youTubeClient.recentAvailable()
+        && m_youTubeClient.collection() == YouTubeClient::Collection::Recent) {
+        setMusicCollection(YouTubeClient::Collection::Library);
+    }
+
+    const bool headerFocused = m_focusArea == FocusArea::Content
+        && m_contentFocusArea == ContentFocusArea::Header;
+    const HeaderAction focused = headerFocused ? headerActionAt(m_headerButtonIndex) : HeaderAction::Search;
+
+    std::vector<HeaderAction> headers{HeaderAction::MusicLibrary, HeaderAction::MusicResults};
+    if (m_youTubeClient.recentAvailable())
+        headers.push_back(HeaderAction::MusicRecent);
+    if (m_musicPlayerVisible) {
+        headers.push_back(HeaderAction::MusicPrev);
+        headers.push_back(HeaderAction::MusicPlayPause);
+        headers.push_back(HeaderAction::MusicNext);
+    }
+    headers.push_back(HeaderAction::Search);
+    if (headers != m_musicHeaders) {
+        m_musicHeaders = std::move(headers);
+        if (headerFocused) {
+            const int keep = musicHeaderIndexOf(focused);
+            // A control that went away hands focus to the active collection.
+            m_headerButtonIndex = keep >= 0 ? keep : defaultHeaderIndex();
+        }
+    }
+
+    // A search that just finished: show what it found, or why it found nothing.
+    const bool searching = m_youTubeClient.isSearching();
+    if (m_musicWasSearching && !searching) {
+        if (m_youTubeClient.collection() == YouTubeClient::Collection::Results
+            && m_youTubeClient.collectionCount(YouTubeClient::Collection::Results) > 0
+            && m_focusArea == FocusArea::Content && !m_detailOpen) {
+            m_contentFocusArea = ContentFocusArea::Grid;
+            setCurrentSelectedIndex(0);
+        }
+    }
+    m_musicWasSearching = searching;
+
+    finishMusicDownloads();
+}
+
+void ThemeShopScreen::finishMusicDownloads() {
+    MusicDownloadDone done;
+    bool progress = false;
+    std::string progressMessage;
+    float progress01 = 0.f;
+    {
+        std::lock_guard<std::mutex> lk(m_musicDoneMutex);
+        if (m_musicDone.progressPending) {
+            progress = true;
+            progressMessage = std::move(m_musicDone.progressMessage);
+            progress01 = m_musicDone.progress01;
+            m_musicDone.progressPending = false;
+        }
+        if (m_musicDone.pending) {
+            done = m_musicDone;
+            m_musicDone = MusicDownloadDone{};
+            progress = false; // the result supersedes a progress report
+        }
+    }
+    if (progress && m_progressUpdateCb)
+        m_progressUpdateCb(progressMessage, progress01);
+    if (!done.pending)
+        return;
+    auto& i18n = nxui::I18n::instance();
+    if (m_progressHideCb)
+        m_progressHideCb();
+    if (!done.ok) {
+        requestToast(i18n.tr("themeshop.music.download_error", "Download failed: ") + done.error, 4.0f);
+        return;
+    }
+    if (m_musicDownloadedCb)
+        m_musicDownloadedCb();
+    const std::string title = done.title;
+    const std::string path = done.path;
+    std::vector<DialogButtonDef> btns;
+    btns.push_back({i18n.tr("themeshop.music.play_now", "Play Now"), [this, path, title]() {
+        if (m_playMusicCb) {
+            if (!m_playMusicCb(path, title)) {
+                auto& i18n = nxui::I18n::instance();
+                requestToast(i18n.tr("themeshop.music.play_error", "Could not play track: not found in library."), 3.5f);
+            }
+        }
+    }});
+    btns.push_back({i18n.tr("button.ok", "OK"), []() {}});
+    requestDialog(i18n.tr("themeshop.music.finished_title", "Download Finished!"),
+                  "'" + title + "'\n\n"
+                      + i18n.tr("themeshop.music.finished_msg",
+                                "was successfully downloaded to your music library!\n\nWould you like to play it now?"),
+                  std::move(btns));
+}
+
+void ThemeShopScreen::startMusicDownload(const std::string& trackId) {
+    auto& i18n = nxui::I18n::instance();
+    YouTubeClient::TrackItem track;
+    if (!m_youTubeClient.getTrackById(trackId, track))
+        return;
+    if (track.isDownloading || m_youTubeClient.isDownloadActive()) {
+        requestToast(i18n.tr("themeshop.music.download_busy", "Download already in progress."), 2.5f);
+        return;
+    }
+    if (m_progressShowCb)
+        m_progressShowCb(i18n.tr("themeshop.music.download_title", "Downloading Music"),
+                         i18n.tr("themeshop.music.download_prep", "Preparing MP3 stream..."), 0.05f);
+
+    // Runs on the worker: it only leaves the latest report for the UI thread,
+    // which owns the dialog.
+    auto onProgress = [this](const std::string& msg, float p) {
+        std::lock_guard<std::mutex> lk(m_musicDoneMutex);
+        m_musicDone.progressPending = true;
+        m_musicDone.progressMessage = msg;
+        m_musicDone.progress01 = p;
+    };
+    const std::string title = track.title;
+    // Runs on a worker thread: it only leaves a note; the UI thread acts on it.
+    auto onComplete = [this, title](bool ok, const std::string& path, const std::string& err) {
+        std::lock_guard<std::mutex> lk(m_musicDoneMutex);
+        m_musicDone.pending = true;
+        m_musicDone.ok = ok;
+        m_musicDone.title = title;
+        m_musicDone.path = path;
+        m_musicDone.error = err;
+    };
+    if (!m_youTubeClient.downloadTrack(trackId, onProgress, onComplete)) {
+        // The refusal already left its reason in the mailbox.
+        DebugLog::log("[themeshop] Music download refused for %s", trackId.c_str());
+    }
+}
+
+void ThemeShopScreen::activateMusicPrimary(const YouTubeClient::TrackItem& track) {
+    auto& i18n = nxui::I18n::instance();
+    const auto caps = music::capabilitiesFor(track);
+    if (caps.canPlay) {
+        const bool current = m_musicState.active && m_musicState.path == track.localFilePath;
+        if (current && m_musicTransportCb) {
+            m_musicTransportCb(MusicTransport::TogglePause);
+            return;
+        }
+        if (m_playMusicCb) {
+            if (m_playMusicCb(track.localFilePath, track.title)) {
+                requestToast(i18n.tr("themeshop.music.playing", "Playing: ") + track.title, 2.5f);
+            } else {
+                requestToast(i18n.tr("themeshop.music.play_error", "Could not play track: not found in library."), 3.5f);
+            }
+        }
+        return;
+    }
+    if (track.isDownloading) {
+        requestToast(i18n.tr("themeshop.music.download_busy", "Download already in progress."), 2.5f);
+        return;
+    }
+    if (caps.canDownload)
+        startMusicDownload(track.id);
+}
+
+void ThemeShopScreen::removeMusicTrack(const YouTubeClient::TrackItem& track) {
+    auto& i18n = nxui::I18n::instance();
+    if (!music::capabilitiesFor(track).canRemove)
+        return;
+    // A removed song cannot be brought back: the second press confirms.
+    if (m_musicDeleteArmedId != track.id) {
+        m_musicDeleteArmedId = track.id;
+        requestToast(i18n.tr("themeshop.music.delete_confirm", "Press again to delete this song from the SD card."), 3.f);
+        return;
+    }
+    m_musicDeleteArmedId.clear();
+    const std::string path = track.localFilePath;
+    const std::string id = track.id;
+    // The player lets go of the file first (it may be the song playing).
+    if (m_musicFileRemovingCb)
+        m_musicFileRemovingCb(path);
+    const bool removed = m_youTubeClient.deleteTrack(id);
+    closeDetail();
+    requestToast(removed ? i18n.tr("themeshop.music.deleted", "Track deleted from SD card.")
+                         : i18n.tr("themeshop.music.delete_failed", "The song could not be deleted."),
+                 2.5f);
+    if (m_musicDownloadedCb)
+        m_musicDownloadedCb();
+    ensureSelectionVisible();
+}
+const ThemeShopScreen::IconPackPreviewInventory* ThemeShopScreen::iconInventory(const std::string& packId) const {
+    auto it = m_iconInventories.find(packId);
+    if (it != m_iconInventories.end())
+        return &it->second;
+    return nullptr;
+}
+
+void ThemeShopScreen::rebuildIconInventories() {
+    m_iconInventories.clear();
+    const std::vector<std::string> kCanonicalOrder = {
+        "album.png", "controller.png", "gamecard.png", "homebrew.png", "music_player.png",
+        "mii_editor.png", "network.png", "power.png", "settings.png", "toggle.png",
+        "themes.png", "eshop.png", "friends.png", "hekate.png", "manager.png",
+        "media_center.png", "news.png", "sphaira.png", "storage.png", "nextendo.png",
+        "discord.png", "browser.png", "battery.png", "bell.png", "pointer_hand.png"
+    };
+
+    for (const auto& entry : m_allIconEntries) {
+        IconPackPreviewInventory inv;
+        inv.packId = entry.id;
+        inv.revision = previewRevisionToken(entry);
+        inv.builtin = entry.builtin;
+        inv.local = entry.builtin || installedIconPack(entry.id) != nullptr;
+
+        if (entry.builtin) {
+            ThemeCatalogClient::CardAtlas atlas;
+            atlas.url = "romfs:/icons/builtin_card_atlas.png";
+            atlas.width = 384;
+            atlas.height = 64;
+            atlas.cellWidth = 64;
+            atlas.cellHeight = 64;
+            for (size_t i = 0; i < 6 && i < kCanonicalOrder.size(); ++i) {
+                inv.representativeIcons[i] = kCanonicalOrder[i];
+                ThemeCatalogClient::CardAtlas::IconCell cell;
+                cell.file = kCanonicalOrder[i];
+                cell.x = (float)(i * 64);
+                cell.y = 0.f;
+                cell.width = 64.f;
+                cell.height = 64.f;
+                atlas.icons.push_back(std::move(cell));
+            }
+            inv.cardAtlas = std::move(atlas);
+
+            for (const auto& f : kCanonicalOrder) {
+                IconPreviewDescriptor d;
+                d.fileName = f;
+                d.id = f.size() > 4 ? f.substr(0, f.size() - 4) : f;
+                d.labelKey = "iconstore.icon." + d.id;
+                d.source = "romfs:/icons/" + f;
+                d.isLocal = true;
+                inv.icons.push_back(std::move(d));
+            }
+        } else if (installedIconPack(entry.id) != nullptr) {
+            auto files = iconpack::packIconFiles(entry.id);
+            for (size_t i = 0; i < 6; ++i) {
+                inv.representativeIcons[i] = (i < files.size()) ? files[i] : std::string{};
+            }
+            for (const auto& f : files) {
+                IconPreviewDescriptor d;
+                d.fileName = f;
+                d.id = f.size() > 4 ? f.substr(0, f.size() - 4) : f;
+                d.labelKey = "iconstore.icon." + d.id;
+                d.source = iconpack::installPath(entry.id) + "/" + f;
+                d.isLocal = true;
+                inv.icons.push_back(std::move(d));
+            }
+        } else {
+            if (entry.cardAtlas && entry.cardAtlas->valid()) {
+                inv.cardAtlas = entry.cardAtlas;
+            }
+            for (size_t i = 0; i < 6; ++i) {
+                inv.representativeIcons[i] = (i < entry.iconPreviews.size()) ? entry.iconPreviews[i].fileName : std::string{};
+            }
+            for (const auto& p : entry.iconPreviews) {
+                IconPreviewDescriptor d;
+                d.fileName = p.fileName;
+                d.id = p.id;
+                d.labelKey = p.labelKey;
+                d.source = p.url;
+                d.isLocal = false;
+                inv.icons.push_back(std::move(d));
+            }
+        }
+        m_iconInventories[entry.id] = std::move(inv);
+    }
+}
+
+void ThemeShopScreen::primeIconPreview(const std::string& key, const std::string& source,
+                                      bool isLocal, bool isAtlas, const std::string& token) {
+    if (!m_threadPool || key.empty() || source.empty())
+        return;
+
+    auto& slot = m_iconPreviewCache[key];
+    if (!slot)
+        slot = std::make_shared<IconTextureEntry>();
+
+    // Reap completed future on the render thread if ready
+    if (slot->future.valid() && slot->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        try {
+            slot->future.get();
+        } catch (const nxui::ThreadPoolStopped&) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            if (!slot->cancelled && slot->phase == PreviewPhase::Loading)
+                slot->phase = PreviewPhase::Idle;
+        } catch (const std::bad_alloc&) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            if (!slot->cancelled) {
+                slot->phase = PreviewPhase::Idle;
+                slot->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            }
+        } catch (...) {
+            std::lock_guard<std::mutex> lk(slot->mutex);
+            slot->phase = PreviewPhase::Failed;
+            slot->failureCount += 1;
+            slot->bytes.clear();
+            if (slot->retainedCompressedBytes > 0) {
+                m_previewLedger->releaseRetainedCompressed(slot->retainedCompressedBytes);
+                slot->retainedCompressedBytes = 0;
+            }
+        }
+    }
+
+    std::chrono::steady_clock::time_point retryAfter;
+    {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        retryAfter = slot->enqueueRetryAfter;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (slot->future.valid() || now < retryAfter) {
+        if (slot->future.valid()) m_hasPendingIconPreviewWork = true;
+        return;
+    }
+
+    {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        if (slot->key != key) {
+            slot->key = key;
+            slot->source = source;
+            slot->isLocal = isLocal;
+            slot->isAtlas = isAtlas;
+            slot->phase = PreviewPhase::Idle;
+            slot->failureCount = 0;
+            slot->cancelled = false;
+            slot->bytes.clear();
+            slot->decoded = nxui::DecodedImage();
+            slot->texture = nxui::Texture();
+        }
+
+        if (slot->phase == PreviewPhase::Ready && slot->texture.valid())
+            return;
+        if (slot->phase == PreviewPhase::Loading)
+            return;
+        if (slot->phase == PreviewPhase::Downloaded && slot->decoded.valid())
+            return;
+        if (slot->phase == PreviewPhase::Failed && slot->failureCount >= 2)
+            return;
+        if (!m_threadPool->acceptingTasks())
+            return;
+
+        slot->phase = PreviewPhase::Loading;
+        slot->loadingSince = std::chrono::steady_clock::now();
+        slot->cancelled = false;
+    }
+
+    m_hasPendingIconPreviewWork = true;
+    auto state = slot;
+    const std::size_t estComp = isAtlas ? (500 * 1024) : (64 * 1024);
+    const std::size_t estDec = isAtlas ? (512 * 512 * 4) : (160 * 160 * 4);
+
+    themeshop::preview::submit([&] {
+    auto byteRes = m_previewLedger->tryReserve(estComp, estDec);
+    if (!byteRes) {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        if (!slot->cancelled && slot->phase == PreviewPhase::Loading) {
+            slot->phase = PreviewPhase::Idle;
+            slot->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        }
+        return;
+    }
+    slot->future = m_threadPool->submit([state, source, isLocal, isAtlas, token, byteRes, ledger = m_previewLedger]() {
+        try {
+            {
+                std::lock_guard<std::mutex> lk(state->mutex);
+                if (state->cancelled)
+                    return;
+            }
+
+            nxui::DecodedImage image;
+            std::vector<std::uint8_t> compressed;
+            const std::size_t maxLimit = isAtlas
+                ? themeshop::preview::kMaxAtlasPreviewBytes
+                : themeshop::preview::kMaxIconPreviewBytes;
+
+            if (isAtlas) {
+                DebugLog::log("[icon-atlas] pack=%s source=%s phase=loading",
+                              state->key.c_str(), source.c_str());
+            }
+
+            if (isLocal) {
+                const int maxSide = isAtlas ? 512 : 160;
+#ifndef SWITCHU_HOMEBREW
+                constexpr const char* builtinPrefix = "romfs:/icons/";
+                if (source.rfind(builtinPrefix, 0) == 0) {
+                    const std::string sdPath = std::string("sdmc:/switch/OmniLaunch/icons/") +
+                        source.substr(std::char_traits<char>::length(builtinPrefix));
+                    image = nxui::Texture::decodeFile(sdPath, maxSide);
+                }
+#endif
+                if (!image.valid())
+                    image = nxui::Texture::decodeFile(source, maxSide);
+            } else {
+                std::vector<std::uint8_t> bytes;
+                {
+                    std::lock_guard<std::mutex> lk(state->mutex);
+                    if (!state->bytes.empty())
+                        bytes = state->bytes;
+                }
+                if (bytes.empty()) {
+                    const auto loadRes = themeshop::previewcache::loadResult(source, token, bytes, maxLimit);
+                    if (loadRes.status != themeshop::previewcache::LoadStatus::Ok &&
+                        loadRes.status != themeshop::previewcache::LoadStatus::ExceededLimit) {
+                        bytes = themeshop::http::getBytesLimited(source, maxLimit);
+                        themeshop::previewcache::store(source, token, bytes);
+                    }
+                }
+                if (!bytes.empty()) {
+                    const int maxSide = isAtlas ? 512 : 160;
+                    image = nxui::Texture::decodeMemory(bytes.data(), bytes.size(), maxSide);
+                    compressed = std::move(bytes);
+                }
+            }
+
+            std::lock_guard<std::mutex> lk(state->mutex);
+            if (state->cancelled) {
+                state->bytes.clear();
+                if (state->retainedCompressedBytes > 0) {
+                    ledger->releaseRetainedCompressed(state->retainedCompressedBytes);
+                    state->retainedCompressedBytes = 0;
+                }
+                state->decoded = nxui::DecodedImage();
+                return;
+            }
+
+            if (isAtlas) {
+                DebugLog::log("[icon-atlas] pack=%s source=%s decoded_width=%d decoded_height=%d valid=%d",
+                              state->key.c_str(), source.c_str(), image.width, image.height, image.valid() ? 1 : 0);
+            }
+
+            if (!image.valid()) {
+                state->failureCount += 1;
+                state->phase = PreviewPhase::Failed;
+                DebugLog::log("[icon-preview] decode failed: %s", source.c_str());
+            } else {
+                const std::size_t compBytes = compressed.size();
+                const std::size_t decBytes = image.rgba.size();
+                if (byteRes && byteRes->commitToRetained(compBytes, decBytes)) {
+                    if (state->retainedCompressedBytes > 0) {
+                        ledger->releaseRetainedCompressed(state->retainedCompressedBytes);
+                    }
+                    state->retainedCompressedBytes = compBytes;
+                    state->retainedDecodedBytes = decBytes;
+                    state->decoded = std::move(image);
+                    if (!compressed.empty())
+                        state->bytes = std::move(compressed);
+                    state->failureCount = 0;
+                    state->phase = PreviewPhase::Downloaded;
+                } else {
+                    state->failureCount += 1;
+                    state->phase = PreviewPhase::Failed;
+                }
+            }
+        } catch (const themeshop::http::ExceededLimit&) {
+            std::lock_guard<std::mutex> lk(state->mutex);
+            if (state->cancelled)
+                return;
+            state->failureCount = 2; // do not retry oversize
+            state->phase = PreviewPhase::Failed;
+            DebugLog::log("[icon-preview] exceeded size limit: %s", source.c_str());
+        } catch (const std::bad_alloc&) {
+            std::lock_guard<std::mutex> lk(state->mutex);
+            if (!state->cancelled) {
+                state->phase = PreviewPhase::Idle;
+                state->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            }
+        } catch (const std::exception& ex) {
+            std::lock_guard<std::mutex> lk(state->mutex);
+            if (state->cancelled)
+                return;
+            state->failureCount += 1;
+            state->phase = PreviewPhase::Failed;
+            DebugLog::log("[icon-preview] task failed: %s: %s", source.c_str(), ex.what());
+        } catch (...) {
+            std::lock_guard<std::mutex> lk(state->mutex);
+            if (state->cancelled)
+                return;
+            state->failureCount += 1;
+            state->phase = PreviewPhase::Failed;
+            DebugLog::log("[icon-preview] task failed: %s: unknown error", source.c_str());
+        }
+    });
+    }, [&] {
+        std::lock_guard<std::mutex> lk(slot->mutex);
+        if (!slot->cancelled && slot->phase == PreviewPhase::Loading) {
+            slot->phase = PreviewPhase::Idle;
+            slot->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+        }
+    });
+}
+
+const nxui::Texture* ThemeShopScreen::iconPreviewTexture(const std::string& key) const {
+    if (key.empty())
         return nullptr;
-    return m_youTubeClient.trackAt(static_cast<size_t>(idx));
+    auto it = m_iconPreviewCache.find(key);
+    if (it == m_iconPreviewCache.end() || !it->second)
+        return nullptr;
+    std::lock_guard<std::mutex> lk(it->second->mutex);
+    if (it->second->phase == PreviewPhase::Ready && it->second->texture.valid())
+        return &it->second->texture;
+    return nullptr;
+}
+
+bool ThemeShopScreen::iconPreviewStalled(const std::string& key) const {
+    constexpr auto kIconAtlasStall = std::chrono::seconds(5);
+    auto it = m_iconPreviewCache.find(key);
+    if (it == m_iconPreviewCache.end() || !it->second)
+        return false;
+    std::lock_guard<std::mutex> lk(it->second->mutex);
+    const auto phase = it->second->phase;
+    if (phase != PreviewPhase::Loading && phase != PreviewPhase::Downloaded)
+        return false;
+    return it->second->loadingSince != std::chrono::steady_clock::time_point{}
+        && std::chrono::steady_clock::now() - it->second->loadingSince > kIconAtlasStall;
+}
+
+ThemeShopScreen::PreviewPhase ThemeShopScreen::iconPreviewPhase(const std::string& key) const {
+    if (key.empty())
+        return PreviewPhase::Failed;
+    auto it = m_iconPreviewCache.find(key);
+    if (it == m_iconPreviewCache.end() || !it->second)
+        return PreviewPhase::Idle;
+    std::lock_guard<std::mutex> lk(it->second->mutex);
+    if (it->second->phase == PreviewPhase::Idle && it->second->isAtlas &&
+        std::chrono::steady_clock::now() < it->second->enqueueRetryAfter)
+        return PreviewPhase::Loading; // suppress per-icon fallback during pressure cooldown
+    return it->second->phase;
+}
+
+void ThemeShopScreen::syncFinishedIconPreviewLoads() {
+    if (!m_gpu || !m_renderer || !m_hasPendingIconPreviewWork)
+        return;
+
+    bool hasPendingWork = false;
+    constexpr int kMaxIconUploadsPerFrame = 6;
+    int uploadsThisFrame = 0;
+
+    for (auto& entry : m_iconPreviewCache) {
+        auto& state = entry.second;
+        if (!state)
+            continue;
+
+        if (state->future.valid()) {
+            if (state->future.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                try {
+                    state->future.get();
+                } catch (const nxui::ThreadPoolStopped&) {
+                    std::lock_guard<std::mutex> lk(state->mutex);
+                    if (!state->cancelled && state->phase == PreviewPhase::Loading)
+                        state->phase = PreviewPhase::Idle;
+                } catch (const std::bad_alloc&) {
+                    std::lock_guard<std::mutex> lk(state->mutex);
+                    if (!state->cancelled) {
+                        state->phase = PreviewPhase::Idle;
+                        state->enqueueRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+                    }
+                } catch (...) {
+                    std::lock_guard<std::mutex> lk(state->mutex);
+                    state->phase = PreviewPhase::Failed;
+                    state->failureCount += 1;
+                    state->bytes.clear();
+                    if (state->retainedCompressedBytes > 0) {
+                        m_previewLedger->releaseRetainedCompressed(state->retainedCompressedBytes);
+                        state->retainedCompressedBytes = 0;
+                    }
+                }
+            } else {
+                hasPendingWork = true;
+                continue;
+            }
+        }
+
+        nxui::DecodedImage image;
+        std::size_t decBytesToRelease = 0;
+        {
+            std::lock_guard<std::mutex> lk(state->mutex);
+            if (state->phase == PreviewPhase::Downloaded && state->decoded.valid()) {
+                if (uploadsThisFrame >= kMaxIconUploadsPerFrame) {
+                    hasPendingWork = true;
+                    continue;
+                }
+                image = std::move(state->decoded);
+                state->decoded = nxui::DecodedImage();
+                decBytesToRelease = state->retainedDecodedBytes;
+                state->retainedDecodedBytes = 0;
+            }
+        }
+        if (decBytesToRelease > 0) {
+            m_previewLedger->releaseRetainedDecoded(decBytesToRelease);
+        }
+
+        if (!image.valid())
+            continue;
+
+        ++uploadsThisFrame;
+        nxui::Texture tex;
+        bool ok = tex.loadFromDecoded(*m_gpu, *m_renderer, image);
+        if (state->isAtlas) {
+            DebugLog::log("[icon-atlas] pack=%s upload_result=%d texture_valid=%d phase=%s",
+                          state->key.c_str(), ok ? 1 : 0, tex.valid() ? 1 : 0,
+                          ok ? "Ready" : "Failed");
+        }
+        std::lock_guard<std::mutex> lk(state->mutex);
+        if (ok) {
+            state->texture = std::move(tex);
+            state->phase = PreviewPhase::Ready;
+            state->failureCount = 0;
+        } else {
+            state->failureCount += 1;
+            state->phase = PreviewPhase::Failed;
+        }
+    }
+
+    m_hasPendingIconPreviewWork = hasPendingWork;
+}
+
+std::unordered_set<std::string> ThemeShopScreen::wantedIconPreviewKeys() const {
+    std::unordered_set<std::string> keys;
+    if (!isIconTab())
+        return keys;
+
+    int start = m_communityScrollRow * kCommunityPreviewGridCols;
+    int end = std::min((int)m_communityEntries.size(), start + kCommunityPreviewEntriesPerPage);
+    for (int i = start; i < end; ++i) {
+        const auto& entry = m_communityEntries[(size_t)i];
+        const auto* inv = iconInventory(entry.id);
+        if (!inv) continue;
+        if (inv->cardAtlas && inv->cardAtlas->valid()) {
+            const std::string atlasKey = "atlas:" + inv->cardAtlas->url;
+            keys.insert(atlasKey);
+            if (iconPreviewPhase(atlasKey) == PreviewPhase::Failed || iconPreviewStalled(atlasKey)) {
+                const size_t count = std::min<size_t>(6, inv->icons.size());
+                for (size_t j = 0; j < count; ++j) {
+                    const auto& d = inv->icons[j];
+                    keys.insert((d.isLocal ? "local:" : "remote:") + d.source);
+                }
+            }
+        } else {
+            const size_t count = std::min<size_t>(6, inv->icons.size());
+            for (size_t j = 0; j < count; ++j) {
+                const auto& d = inv->icons[j];
+                keys.insert((d.isLocal ? "local:" : "remote:") + d.source);
+            }
+        }
+    }
+
+    if (const auto* selected = selectedCommunityThemeEntry()) {
+        const auto* inv = iconInventory(selected->id);
+        if (inv && m_detailOpen) {
+            const int count = static_cast<int>(inv->icons.size());
+            if (count > 0) {
+                int cur = std::clamp(m_detailScreenshotIndex, 0, count - 1);
+                for (int idx : {cur - 2, cur - 1, cur, cur + 1, cur + 2}) {
+                    if (idx >= 0 && idx < count) {
+                        const auto& d = inv->icons[(size_t)idx];
+                        keys.insert((d.isLocal ? "local:" : "remote:") + d.source);
+                    }
+                }
+            }
+        }
+    }
+
+    return keys;
+}
+
+void ThemeShopScreen::trimIconPreviewCache(const std::unordered_set<std::string>& wantedKeys) {
+    if (m_iconPreviewCache.empty())
+        return;
+
+    bool hadValidTexture = false;
+    for (const auto& entry : m_iconPreviewCache) {
+        if (!entry.second) continue;
+        if (wantedKeys.find(entry.first) == wantedKeys.end()) {
+            std::lock_guard<std::mutex> lk(entry.second->mutex);
+            if (entry.second->texture.valid()) {
+                hadValidTexture = true;
+                break;
+            }
+        }
+    }
+
+    if (hadValidTexture && m_gpu)
+        m_gpu->waitIdle();
+
+    constexpr size_t kMaxCachedCompressedBytes = 48;
+    size_t retainedBytesCount = 0;
+    std::size_t retainedCompressedTotal = 0;
+
+    for (auto it = m_iconPreviewCache.begin(); it != m_iconPreviewCache.end();) {
+        if (wantedKeys.find(it->first) != wantedKeys.end()) {
+            if (it->second) {
+                std::lock_guard<std::mutex> lk(it->second->mutex);
+                retainedCompressedTotal += it->second->retainedCompressedBytes;
+            }
+            ++it;
+            continue;
+        }
+
+        auto& state = it->second;
+        bool keepEntry = false;
+        if (state) {
+            std::lock_guard<std::mutex> lk(state->mutex);
+            state->texture = nxui::Texture();
+            state->decoded = nxui::DecodedImage();
+            if (state->retainedDecodedBytes > 0) {
+                m_previewLedger->releaseRetainedDecoded(state->retainedDecodedBytes);
+                state->retainedDecodedBytes = 0;
+            }
+            const std::size_t itemBytes = state->bytes.size();
+            if (state->phase != PreviewPhase::Loading && !state->isLocal && !state->bytes.empty() &&
+                retainedBytesCount < kMaxCachedCompressedBytes &&
+                (retainedCompressedTotal + itemBytes <= themeshop::preview::kMaxRetainedCompressedBytes)) {
+                // The worker reuses the retained bytes when the key is wanted again.
+                state->phase = PreviewPhase::Idle;
+                state->cancelled = false;
+                keepEntry = true;
+                ++retainedBytesCount;
+                retainedCompressedTotal += itemBytes;
+            } else {
+                state->cancelled = true;
+                state->bytes.clear();
+                if (state->retainedCompressedBytes > 0) {
+                    m_previewLedger->releaseRetainedCompressed(state->retainedCompressedBytes);
+                    state->retainedCompressedBytes = 0;
+                }
+            }
+        }
+
+        if (keepEntry)
+            ++it;
+        else
+            it = m_iconPreviewCache.erase(it);
+    }
+}
+
+void ThemeShopScreen::clearIconPreviewCache() {
+    if (m_iconPreviewCache.empty())
+        return;
+
+    bool hadValidTexture = false;
+    for (const auto& entry : m_iconPreviewCache) {
+        if (!entry.second) continue;
+        std::lock_guard<std::mutex> lk(entry.second->mutex);
+        if (entry.second->texture.valid()) {
+            hadValidTexture = true;
+            break;
+        }
+    }
+
+    if (hadValidTexture && m_gpu)
+        m_gpu->waitIdle();
+
+    for (auto& entry : m_iconPreviewCache) {
+        if (!entry.second) continue;
+        std::lock_guard<std::mutex> lk(entry.second->mutex);
+        entry.second->cancelled = true;
+        entry.second->bytes.clear();
+        entry.second->decoded = nxui::DecodedImage();
+        entry.second->texture = nxui::Texture();
+        if (entry.second->retainedCompressedBytes > 0) {
+            m_previewLedger->releaseRetainedCompressed(entry.second->retainedCompressedBytes);
+            entry.second->retainedCompressedBytes = 0;
+        }
+        if (entry.second->retainedDecodedBytes > 0) {
+            m_previewLedger->releaseRetainedDecoded(entry.second->retainedDecodedBytes);
+            entry.second->retainedDecodedBytes = 0;
+        }
+    }
+    m_iconPreviewCache.clear();
+    m_hasPendingIconPreviewWork = false;
 }

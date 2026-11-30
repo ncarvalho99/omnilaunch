@@ -1,3 +1,4 @@
+#include "steamgriddb/SteamGridDbManager.hpp"
 #include "GameGalleryClient.hpp"
 
 #include "themeshop/ThemeHttp.hpp"
@@ -47,19 +48,22 @@ std::uint64_t readId(const nlohmann::json& value) {
 } // namespace
 
 void GameGalleryClient::load(nxui::ThreadPool& pool, std::string title, Category category,
-                             std::string dimensions) {
+                             std::string dimensions, std::uint64_t titleId) {
     std::lock_guard<std::mutex> lock(m_mutex);
     const std::uint64_t revision = ++m_revision;
+    const std::uint64_t bindingGen = (titleId != 0)
+        ? SteamGridDbManager::currentBindingGeneration(titleId)
+        : 0;
     m_snapshot = {};
     m_snapshot.phase = Phase::Loading;
     m_snapshot.category = category;
     m_snapshot.revision = revision;
 
     m_future = pool.submit([this, title = std::move(title), category,
-                            dimensions = std::move(dimensions), revision]() {
+                            dimensions = std::move(dimensions), revision, titleId, bindingGen]() {
         Snapshot next;
         try {
-            next = fetch(title, category, dimensions, revision);
+            next = fetch(title, category, dimensions, revision, titleId, bindingGen);
         } catch (const std::exception& ex) {
             next.phase = Phase::Failed;
             next.category = category;
@@ -86,28 +90,84 @@ GameGalleryClient::Snapshot GameGalleryClient::snapshot() const {
 GameGalleryClient::Snapshot GameGalleryClient::fetch(std::string title,
                                                       Category category,
                                                       std::string dimensions,
-                                                      std::uint64_t revision) {
-    const std::string searchBody = themeshop::http::getText(
-        std::string(kServiceUrl) + "/v1/search?query=" + encodeUrlComponent(title));
-    const nlohmann::json search = nlohmann::json::parse(searchBody);
-    const auto gamesIt = search.find("games");
-    if (gamesIt == search.end() || !gamesIt->is_array() || gamesIt->empty())
-        throw std::runtime_error("No SteamGridDB match found");
+                                                      std::uint64_t revision,
+                                                      std::uint64_t titleId,
+                                                      std::uint64_t bindingGeneration) {
+    std::uint64_t gameId = 0;
+    std::string matchedName;
 
-    const std::string wanted = lowerAscii(title);
-    const nlohmann::json* game = &gamesIt->front();
-    for (const auto& candidate : *gamesIt) {
-        if (candidate.value("name", std::string()) == title) {
-            game = &candidate;
-            break;
+    const std::string expanded = SteamGridDbManager::expandQueryAlias(title);
+    const std::string query = !expanded.empty() ? expanded : title;
+
+    if (titleId != 0) {
+        const long long existingId = SteamGridDbManager::resolvedGameId(titleId, query);
+        if (existingId > 0) {
+            gameId = static_cast<std::uint64_t>(existingId);
+            matchedName = title;
         }
-        if (lowerAscii(candidate.value("name", std::string())) == wanted)
-            game = &candidate;
     }
 
-    const std::uint64_t gameId = readId(game->value("id", nlohmann::json()));
-    if (gameId == 0)
-        throw std::runtime_error("SteamGridDB match has no valid id");
+    if (gameId == 0) {
+        const std::string searchBody = themeshop::http::getText(
+            std::string(kServiceUrl) + "/v1/search?query=" + encodeUrlComponent(query));
+        const nlohmann::json search = nlohmann::json::parse(searchBody);
+        const auto gamesIt = search.find("games");
+        if (gamesIt == search.end() || !gamesIt->is_array() || gamesIt->empty())
+            throw std::runtime_error("No SteamGridDB match found");
+
+        const std::string wanted = lowerAscii(query);
+        const std::string wantedExpanded = lowerAscii(expanded);
+        const std::string titleLower = lowerAscii(title);
+
+        const nlohmann::json* game = nullptr;
+        for (const auto& candidate : *gamesIt) {
+            if (!candidate.is_object() || !candidate.contains("id")) continue;
+            const std::string candName = candidate.value("name", std::string());
+            const std::string candLower = lowerAscii(candName);
+            if (candName == query || (!expanded.empty() && candName == expanded) || candName == title) {
+                game = &candidate;
+                break;
+            }
+            if (candLower == wanted || (!wantedExpanded.empty() && candLower == wantedExpanded) || candLower == titleLower) {
+                game = &candidate;
+                break;
+            }
+        }
+        if (!game) {
+            for (const auto& candidate : *gamesIt) {
+                if (!candidate.is_object() || !candidate.contains("id")) continue;
+                const std::string candName = candidate.value("name", std::string());
+                const std::string candLower = lowerAscii(candName);
+                if (candLower.find("(mod)") != std::string::npos && wanted.find("(mod)") == std::string::npos) {
+                    continue; // Skip unsolicited fan mods
+                }
+                if (SteamGridDbManager::hasSequelMismatch(query, candName) ||
+                    (!expanded.empty() && SteamGridDbManager::hasSequelMismatch(expanded, candName))) {
+                    continue; // Disallow conflicting sequels
+                }
+                if (!wantedExpanded.empty() && candLower.rfind(wantedExpanded, 0) == 0) {
+                    game = &candidate;
+                    break;
+                }
+                if (candLower.rfind(wanted, 0) == 0) {
+                    game = &candidate;
+                    break;
+                }
+            }
+        }
+        if (!game) {
+            throw std::runtime_error("No compatible SteamGridDB match found for '" + title + "'");
+        }
+
+        gameId = readId(game->value("id", nlohmann::json()));
+        if (gameId == 0)
+            throw std::runtime_error("SteamGridDB match has no valid id");
+        matchedName = game->value("name", title);
+        if (titleId != 0 && gameId > 0) {
+            SteamGridDbManager::setResolvedGameIdIfGeneration(
+                titleId, bindingGeneration, static_cast<long long>(gameId), matchedName, query);
+        }
+    }
 
     const char* kind = category == Category::Grids ? "grids" : "heroes";
     const std::string assetBody = themeshop::http::getText(
@@ -123,7 +183,7 @@ GameGalleryClient::Snapshot GameGalleryClient::fetch(std::string title,
     result.category = category;
     result.revision = revision;
     result.gameId = gameId;
-    result.matchedName = game->value("name", title);
+    result.matchedName = matchedName.empty() ? title : matchedName;
     for (const auto& item : *assetsIt) {
         const std::string url = item.value("url", std::string());
         const std::string thumb = item.value("thumb", url);

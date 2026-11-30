@@ -574,6 +574,7 @@ void VideoPlayer::decodeLoop() {
     bool gaveUp = false;
     int decodeErrors = 0;
     int transferErrors = 0;
+    int seekRecoveries = 0;
     int convertErrors = 0;
     int lateDrops = 0;
     double framePts = 0.0;
@@ -586,6 +587,7 @@ void VideoPlayer::decodeLoop() {
             av_frame_unref(decFrame);
             haveFrame = false;
         }
+        av_frame_unref(swFrame);
         readEof = decEof = drainSent = false;
     };
 
@@ -640,6 +642,13 @@ void VideoPlayer::decodeLoop() {
                 // packets (the decoder usually recovers at the next keyframe),
                 // and give up when it never does.
                 if (++decodeErrors >= kMaxConsecutiveDecodeErrors) {
+                    if (m_loop && ++seekRecoveries <= 3) {
+                        DebugLog::log("[video] decoder error threshold reached, attempting seek recovery (%d/3)", seekRecoveries);
+                        clearQueue();
+                        doSeek(0.0);
+                        decodeErrors = 0;
+                        break;
+                    }
                     gaveUp = true;
                     break;
                 }
@@ -683,21 +692,24 @@ void VideoPlayer::decodeLoop() {
             bool convertible = true;
 #if defined(SWITCHU_HAS_NVTEGRA)
             if (decFrame->format == AV_PIX_FMT_NVTEGRA) {
-                swFrame->format = AV_PIX_FMT_NV12;
-                if (av_hwframe_transfer_data(swFrame, decFrame, 0) == 0) {
+                if (swFrame->format != AV_PIX_FMT_NV12 || swFrame->width != decFrame->width || swFrame->height != decFrame->height) {
+                    av_frame_unref(swFrame);
+                    swFrame->format = AV_PIX_FMT_NV12;
+                    swFrame->width = decFrame->width;
+                    swFrame->height = decFrame->height;
+                }
+                const int transferRc = av_hwframe_transfer_data(swFrame, decFrame, 0);
+                if (transferRc == 0) {
                     f = swFrame;
                     transferErrors = 0;
                 } else {
-                    // The hardware frame is opaque to swscale: converting it
-                    // reads garbage. Skip this frame instead.
+                    if (transferErrors == 0)
+                        DebugLog::log("[video] hardware frame transfer failed rc=%d", transferRc);
                     convertible = false;
-                    // Its own counter: every successful receive resets
-                    // decodeErrors, so a transfer that fails every time would
-                    // otherwise stay at 1 and never give up.
+                    av_frame_unref(swFrame);
                     if (++transferErrors >= kMaxConsecutiveDecodeErrors) {
                         DebugLog::log("[video] hardware frame transfer kept failing, closing wallpaper");
                         m_failed.store(true, std::memory_order_release);
-                        av_frame_unref(swFrame);
                         av_frame_unref(decFrame);
                         break;
                     }
@@ -765,7 +777,7 @@ void VideoPlayer::decodeLoop() {
                 break;
             }
 
-            av_frame_unref(swFrame);
+            // Retain swFrame NV12 buffer across frames to avoid repeated 3.11 MB heap allocations
             av_frame_unref(decFrame);
             haveFrame = false;
 

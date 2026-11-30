@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "updated_at": "2026-11-18T13:45:00Z",
+  "banners": {
+    "icons": [
+      {
+        "id": "icons_banner_01",
+        "title": "Deixe seu OmniLaunch com a sua cara!",
+        "subtitle": "Explore e personalize com os melhores pacotes de ícones.",
+        "badge": "star",
+        "imageUrl": "https://themes.nclabs.dev/banners/icons_banner_01.png",
+        "bgStart": "#001d4a",
+        "bgEnd": "#003882",
+        "order": 1,
+        "active": true
+      }
+    ],
+    "music": [
+      {
+        "id": "music_banner_01",
+        "title": "Milhões de músicas ao seu alcance!",
+        "subtitle": "Pesquise, ouça e aproveite!",
+        "badge": "youtube",
+        "imageUrl": "https://themes.nclabs.dev/banners/music_banner_01.png",
+        "bgStart": "#13032b",
+        "bgEnd": "#340763",
+        "order": 1,
+        "active": true
+      }
+    ]
+  }
+}

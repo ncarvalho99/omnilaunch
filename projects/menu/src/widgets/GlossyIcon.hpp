@@ -45,6 +45,11 @@ public:
     void setIsGameCard(bool gc)     { m_isGameCard = gc; }
     bool isGameCard() const         { return m_isGameCard; }
 
+    void setIsUsb(bool usb)         { m_isUsb = usb; }
+    bool isUsb() const              { return m_isUsb; }
+    void setUsbTexture(nxui::Texture* tex) { m_usbTex = tex; }
+    nxui::Texture* usbTexture() const      { return m_usbTex; }
+
     void setNotLaunchable(bool nl)  { m_notLaunchable = nl; }
     bool isNotLaunchable() const    { return m_notLaunchable; }
     void setLoadingColor(const nxui::Color& color) { m_loadingColor = color; }
@@ -159,6 +164,7 @@ private:
     std::string m_title;
     nxui::Texture*    m_tex = nullptr;
     nxui::Texture*    m_gameCardTex = nullptr;
+    nxui::Texture*    m_usbTex = nullptr;
     nxui::Texture*    m_wideGameHero = nullptr;
     nxui::Texture*    m_wideGameLogo = nullptr;
     nxui::Texture*    m_wideGameIcon = nullptr;
@@ -168,6 +174,7 @@ private:
     bool        m_suspended = false;
     bool        m_motionPaused = false;
     bool        m_isGameCard = false;
+    bool        m_isUsb = false;
     bool        m_notLaunchable = false;
     bool        m_isFavorite = false;
     bool        m_customArtwork = false;

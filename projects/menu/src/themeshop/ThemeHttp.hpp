@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstddef>
 #include <list>
 #include <stdexcept>
 #include <string>
@@ -43,6 +44,56 @@ struct Cancelled : std::runtime_error {
     Cancelled() : std::runtime_error("HTTP request cancelled") {}
 };
 
+// Thrown when an HTTP response body exceeds the caller-specified size limit.
+// Distinguishes an oversized response from a generic network or server failure
+// so callers can reject the transfer without pointless retries.
+struct ExceededLimit : std::runtime_error {
+    explicit ExceededLimit(std::size_t limit = 0)
+        : std::runtime_error("HTTP response exceeded size limit" +
+                             (limit > 0 ? ": " + std::to_string(limit) + " bytes" : ""))
+        , m_limit(limit) {}
+    std::size_t limit() const noexcept { return m_limit; }
+private:
+    std::size_t m_limit = 0;
+};
+
+// Thrown when memory allocation fails while buffering an HTTP response.
+// Inherits std::bad_alloc so catch(const std::bad_alloc&) handles it uniformly.
+struct AllocationFailure : std::bad_alloc {
+    const char* what() const noexcept override {
+        return "HTTP response buffer allocation failed";
+    }
+};
+
+// Thrown when an HTTP request returns a non-2xx status code.
+struct HttpError : std::runtime_error {
+    explicit HttpError(long code, const std::string& msg = "")
+        : std::runtime_error(!msg.empty() ? msg : ("HTTP error " + std::to_string(code)))
+        , m_code(code) {}
+    long code() const noexcept { return m_code; }
+private:
+    long m_code = 0;
+};
+
+// Typed status for inspecting results without exception throwing.
+enum class ResultStatus {
+    Ok,
+    Cancelled,
+    ExceededLimit,
+    AllocationFailure,
+    NetworkError,
+    HttpError
+};
+
+struct HttpResult {
+    ResultStatus status = ResultStatus::NetworkError;
+    long httpCode = 0;
+    std::vector<std::uint8_t> bytes;
+    std::string error;
+
+    constexpr explicit operator bool() const noexcept { return status == ResultStatus::Ok; }
+};
+
 // Per-transfer cancel for every request made on this thread while it is
 // alive (getBytes/getText/postJson/getToFile). A worker that runs a whole
 // install sets it once instead of threading a flag through every call.
@@ -60,12 +111,18 @@ std::vector<std::uint8_t> getBytes(const std::string& url,
                                    const std::list<std::string>& headers = {},
                                    const ProgressCallback& onProgress = {});
 
+// Bounded response body for untrusted JSON and image endpoints. Aborts while
+// receiving, before allocating beyond maxBytes; redirects retain the same
+// official-host restrictions as getBytes.
+std::vector<std::uint8_t> getBytesLimited(const std::string& url, std::size_t maxBytes,
+                                         const std::list<std::string>& headers = {});
+
+// Typed non-throwing alternative to getBytesLimited.
+HttpResult getBytesResult(const std::string& url, std::size_t maxBytes = 0,
+                          const std::list<std::string>& headers = {},
+                          const ProgressCallback& onProgress = {});
+
 // Grava a resposta direto em disco, sem passar pela memoria.
-//
-// getBytes acumula o corpo inteiro em um ostringstream e ainda o copia duas
-// vezes ate virar vetor -- para um pacote de tema de 40 MB isso passa de 150 MB
-// de pico, e o download morre com "Failed writing body". Serve para JSON, nao
-// para arquivos grandes.
 //
 // Devolve o total de bytes escritos. Lanca em erro de HTTP ou de escrita.
 std::uint64_t getToFile(const std::string& url,
@@ -79,11 +136,7 @@ std::string getText(const std::string& url,
                     const std::list<std::string>& headers = {});
 
 // Connection test (HomeNX G4, requirement C-NET-7) against the project's own
-// server, whose /speedtest/ endpoints require the client key. It lives here
-// because this module is the only code allowed to send that key; the URLs are
-// fixed below and never come from the caller.
-// Blocking: run it on a worker. Cancelled by the frontend/terminal scope and
-// by `cancel`.
+// server, whose /speedtest/ endpoints require the client key.
 enum class SpeedProbeKind { Ping, Download, Upload };
 struct SpeedProbeResult {
     bool ok = false;

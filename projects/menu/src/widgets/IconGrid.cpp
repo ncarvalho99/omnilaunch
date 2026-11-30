@@ -56,33 +56,64 @@ std::string resolveFlowCoverPath(std::uint64_t titleId) {
     struct stat st;
     std::string found;
 
+    // Directory-first order: custom game_art/ takes absolute precedence over covers/
+    // 1. SwitchU game_art cover slot (custom covers applied from Dossier/Gallery)
     for (const char* ext : exts) {
-        // 1. OmniLaunch config covers root (SteamGridDB 600x900 covers or manual drops)
-        std::string p1 = std::string("sdmc:/config/OmniLaunch/covers/") + hexUpper + ext;
-        std::error_code ec;
-        if (std::filesystem::is_regular_file(p1, ec) || (stat(p1.c_str(), &st) == 0 && S_ISREG(st.st_mode))) { found = std::move(p1); break; }
-        p1 = std::string("sdmc:/config/OmniLaunch/covers/") + hexLower + ext;
-        if (std::filesystem::is_regular_file(p1, ec) || (stat(p1.c_str(), &st) == 0 && S_ISREG(st.st_mode))) { found = std::move(p1); break; }
-
-        // 2. OmniLaunch app covers root
-        std::string p2 = std::string("sdmc:/switch/OmniLaunch/covers/") + hexUpper + ext;
-        if (std::filesystem::is_regular_file(p2, ec) || (stat(p2.c_str(), &st) == 0 && S_ISREG(st.st_mode))) { found = std::move(p2); break; }
-        p2 = std::string("sdmc:/switch/OmniLaunch/covers/") + hexLower + ext;
-        if (std::filesystem::is_regular_file(p2, ec) || (stat(p2.c_str(), &st) == 0 && S_ISREG(st.st_mode))) { found = std::move(p2); break; }
-
-        // 3. SwitchU game_art cover slot (custom covers applied from Dossier/Gallery)
-        std::string p3 = std::string("sdmc:/config/OmniLaunch/game_art/") + hexUpper + "/cover" + ext;
-        if (std::filesystem::is_regular_file(p3, ec) || (stat(p3.c_str(), &st) == 0 && S_ISREG(st.st_mode))) { found = std::move(p3); break; }
-        p3 = std::string("sdmc:/config/OmniLaunch/game_art/") + hexLower + "/cover" + ext;
-        if (std::filesystem::is_regular_file(p3, ec) || (stat(p3.c_str(), &st) == 0 && S_ISREG(st.st_mode))) { found = std::move(p3); break; }
-
-        // 4. sLaunch covers root (shared SD cover art)
-        std::string p4 = std::string("sdmc:/slaunch/covers/") + hexUpper + ext;
-        if (std::filesystem::is_regular_file(p4, ec) || (stat(p4.c_str(), &st) == 0 && S_ISREG(st.st_mode))) { found = std::move(p4); break; }
-        p4 = std::string("sdmc:/slaunch/covers/") + hexLower + ext;
-        if (std::filesystem::is_regular_file(p4, ec) || (stat(p4.c_str(), &st) == 0 && S_ISREG(st.st_mode))) { found = std::move(p4); break; }
+        for (const char* id : {hexUpper, hexLower}) {
+            std::string p3 = std::string("sdmc:/config/OmniLaunch/game_art/") + id + "/cover" + ext;
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(p3, ec) || (stat(p3.c_str(), &st) == 0 && S_ISREG(st.st_mode))) {
+                found = std::move(p3);
+                break;
+            }
+        }
+        if (!found.empty()) break;
     }
 
+    // 2. OmniLaunch config covers root (SteamGridDB 600x900 covers or manual drops)
+    if (found.empty()) {
+        for (const char* ext : exts) {
+            for (const char* id : {hexUpper, hexLower}) {
+                std::string p1 = std::string("sdmc:/config/OmniLaunch/covers/") + id + ext;
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(p1, ec) || (stat(p1.c_str(), &st) == 0 && S_ISREG(st.st_mode))) {
+                    found = std::move(p1);
+                    break;
+                }
+            }
+            if (!found.empty()) break;
+        }
+    }
+
+    // 3. OmniLaunch app covers root
+    if (found.empty()) {
+        for (const char* ext : exts) {
+            for (const char* id : {hexUpper, hexLower}) {
+                std::string p2 = std::string("sdmc:/switch/OmniLaunch/covers/") + id + ext;
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(p2, ec) || (stat(p2.c_str(), &st) == 0 && S_ISREG(st.st_mode))) {
+                    found = std::move(p2);
+                    break;
+                }
+            }
+            if (!found.empty()) break;
+        }
+    }
+
+    // 4. sLaunch covers root (shared SD cover art)
+    if (found.empty()) {
+        for (const char* ext : exts) {
+            for (const char* id : {hexUpper, hexLower}) {
+                std::string p4 = std::string("sdmc:/slaunch/covers/") + id + ext;
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(p4, ec) || (stat(p4.c_str(), &st) == 0 && S_ISREG(st.st_mode))) {
+                    found = std::move(p4);
+                    break;
+                }
+            }
+            if (!found.empty()) break;
+        }
+    }
     if (!found.empty()) {
         std::lock_guard<std::mutex> lock(s_coverPathMutex);
         s_coverPathCache[titleId] = found;
@@ -3275,6 +3306,13 @@ void IconGrid::renderCards(nxui::Renderer& ren) {
                                    nxui::Color::white().withAlpha(alpha));
         }
 
+        // USB badge
+        if (icon->isUsb() && icon->usbTexture() && icon->usbTexture()->valid()) {
+            ren.drawTextureRounded(icon->usbTexture(),
+                                   {c.rect.right() - 12.f - 32.f, c.rect.bottom() - 12.f - 32.f, 32.f, 32.f}, 6.f,
+                                   nxui::Color::white().withAlpha(alpha));
+        }
+
         // Receding neighbor dimming (C-VIS-3)
         if (c.chosen < 0.999f) {
             ren.drawRoundedRect(c.rect, nxui::Color(0.f, 0.f, 0.f, 0.30f * (1.0f - c.chosen) * alpha), kCardRadius);
@@ -4220,6 +4258,12 @@ void IconGrid::renderList(nxui::Renderer& ren) {
             if (activeIcon->isGameCard() && activeIcon->gameCardTexture() && activeIcon->gameCardTexture()->valid()) {
                 ren.drawTextureRounded(activeIcon->gameCardTexture(),
                                        {artRect.x + 8.f, artRect.y + 8.f, 28.f, 28.f}, 4.f);
+            }
+
+            // USB badge on art (bottom-right corner)
+            if (activeIcon->isUsb() && activeIcon->usbTexture() && activeIcon->usbTexture()->valid()) {
+                ren.drawTextureRounded(activeIcon->usbTexture(),
+                                       {artRect.right() - 8.f - 28.f, artRect.bottom() - 8.f - 28.f, 28.f, 28.f}, 4.f);
             }
 
             // Title

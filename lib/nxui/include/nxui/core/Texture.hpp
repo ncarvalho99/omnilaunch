@@ -1,5 +1,6 @@
 #pragma once
 #include <nxui/core/Types.hpp>
+#include <nxui/core/DecodedImage.hpp>
 #include <nxui/core/GpuDevice.hpp>
 #ifdef NXUI_BACKEND_DEKO3D
 #include <deko3d.hpp>
@@ -20,16 +21,6 @@ class Renderer;
 // the card and turning JPEG into pixels is hundreds of milliseconds, and
 // uploading the result is microseconds. Only the upload has to happen on the
 // render thread, so the expensive half is split out to be done anywhere.
-struct DecodedImage {
-    std::vector<std::uint8_t> rgba;
-    int width  = 0;
-    int height = 0;
-
-    bool valid() const {
-        return width > 0 && height > 0
-            && rgba.size() >= static_cast<std::size_t>(width) * height * 4;
-    }
-};
 
 class Texture {
 public:
@@ -40,12 +31,13 @@ public:
     // deko3d move semantics
     Texture(Texture&& o) noexcept
         : m_image(o.m_image)
-        , m_mem(static_cast<dk::MemBlock&&>(o.m_mem))
-        , m_width(o.m_width), m_height(o.m_height)
-        , m_slot(o.m_slot), m_valid(o.m_valid)
+        , m_mem(std::move(o.m_mem))
         , m_allocSize(o.m_allocSize)
         , m_gpu(o.m_gpu)
         , m_ren(o.m_ren)
+        , m_width(o.m_width), m_height(o.m_height)
+        , m_slot(o.m_slot), m_valid(o.m_valid)
+        , m_lastStatus(o.m_lastStatus)
     {
         o.m_width = o.m_height = 0;
         o.m_slot = -1;
@@ -57,14 +49,15 @@ public:
     Texture& operator=(Texture&& o) noexcept {
         if (this != &o) {
             retireGpuResources();
-            m_mem   = nullptr;
+            m_mem.reset();
             m_image = o.m_image;
-            m_mem   = static_cast<dk::MemBlock&&>(o.m_mem);
-            m_width = o.m_width;  m_height = o.m_height;
-            m_slot  = o.m_slot;   m_valid  = o.m_valid;
+            m_mem   = std::move(o.m_mem);
             m_allocSize = o.m_allocSize;
             m_gpu = o.m_gpu;
             m_ren = o.m_ren;
+            m_width = o.m_width;  m_height = o.m_height;
+            m_slot  = o.m_slot;   m_valid  = o.m_valid;
+            m_lastStatus = o.m_lastStatus;
             o.m_width = o.m_height = 0;
             o.m_slot = -1;
             o.m_valid = false;
@@ -152,6 +145,7 @@ public:
 
     // Descriptor slot in the renderer's image descriptor set
     int  descriptorSlot() const { return m_slot; }
+    LoadStatus lastLoadStatus() const { return m_lastStatus; }
 
 #ifdef NXUI_BACKEND_DEKO3D
     dk::Image&       image()       { return m_image; }
@@ -178,7 +172,7 @@ private:
 #endif
 #ifdef NXUI_BACKEND_DEKO3D
     dk::Image          m_image;
-    dk::UniqueMemBlock m_mem;
+    DkBackedBlock      m_mem;
     uint32_t m_allocSize = 0;
     GpuDevice* m_gpu = nullptr;
     // Guardado para devolver o slot de descritor ao morrer. Sem isso cada
@@ -192,6 +186,7 @@ private:
     int m_height = 0;
     int m_slot   = -1;
     bool m_valid = false;
+    LoadStatus m_lastStatus = LoadStatus::Ok;
 };
 
 } // namespace nxui

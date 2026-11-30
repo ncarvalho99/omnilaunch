@@ -15,11 +15,17 @@
 #include <thread>
 #include <vector>
 #include <cstddef>
+#include <stdexcept>
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
 
 namespace nxui {
+
+class ThreadPoolStopped : public std::runtime_error {
+public:
+    ThreadPoolStopped() : std::runtime_error("ThreadPool is shutting down") {}
+};
 
 class ThreadPool {
 public:
@@ -69,7 +75,7 @@ public:
             std::lock_guard<std::mutex> lk(m_mutex);
             if (m_stop) {
                 promise->set_exception(std::make_exception_ptr(
-                    std::runtime_error("ThreadPool is shutting down")));
+                    ThreadPoolStopped()));
                 return future;
             }
             m_queue.push([t = std::move(task), p = std::move(promise)]() {

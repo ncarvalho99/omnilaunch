@@ -251,6 +251,8 @@ void WiiUMenuApp::startEditGhost(GlossyIcon* sourceIcon) {
     ghost->setCustomArtwork(sourceIcon->customArtwork());
     ghost->setIsGameCard(sourceIcon->isGameCard());
     ghost->setGameCardTexture(sourceIcon->gameCardTexture());
+    ghost->setIsUsb(sourceIcon->isUsb());
+    ghost->setUsbTexture(sourceIcon->usbTexture());
     ghost->setNotLaunchable(sourceIcon->isNotLaunchable());
     ghost->setCornerRadius(sourceIcon->cornerRadius());
     ghost->setBlurEnabled(false);
@@ -1043,6 +1045,7 @@ void WiiUMenuApp::wireFocusCallback() {
             (m_themeShop && m_themeShop->isActive()) ||
             (m_gameGallery && m_gameGallery->isActive()) ||
             (m_gameMods && m_gameMods->isActive()) ||
+            (m_artworkScreen && m_artworkScreen->isActive()) ||
             (m_gameDetails && m_gameDetails->isActive()) ||
             (m_settings && m_settings->isActive()) ||
             (m_steamGridDbPicker && m_steamGridDbPicker->isActive()) ||
@@ -1707,9 +1710,13 @@ void WiiUMenuApp::handleSystemAction(SysAction a) {
 
 #if 1 // Upstream 1.2 cursor follows dynamic layout and route transitions.
 void WiiUMenuApp::updateCursor() {
+    if (!m_cursor)
+        return;
+
     if (m_lockScreen.isLocked() ||
         (m_gameGallery && m_gameGallery->isActive()) ||
         (m_gameMods && m_gameMods->isActive()) ||
+        (m_artworkScreen && m_artworkScreen->isActive()) ||
         (m_gameDetails && m_gameDetails->isActive()) ||
         (m_steamGridDbPicker && m_steamGridDbPicker->isActive()) ||
         (m_mediaCenterScreen && m_mediaCenterScreen->isActive()) ||
@@ -1780,16 +1787,18 @@ void WiiUMenuApp::updateCursor() {
         // directly avoids a second easing curve that would visibly lag behind.
         // A folder tile is clear glass, so the cursor's bloom washed colour over
         // its contents. The ring alone marks the selection there.
-        m_cursor->setBloomEnabled(!(cur->tag() == "glossy_icon" &&
-            static_cast<GlossyIcon*>(cur)->entryKind() == GridEntryKind::Folder));
-        const bool carouselScrolling = movingLineFocus
-                                    && (morphing || m_grid->isDynamicLineScrolling());
-        const float targetRadius = xmbFocus ? 18.f :
-            (cur->tag() == "glossy_icon" ? static_cast<GlossyIcon*>(cur)->cornerRadius() + 4.f : 18.f);
-        m_cursor->moveTo(fr.expanded(4.f), targetRadius, carouselScrolling ? 0.f : 0.2f);
-        m_cursor->setVisible(true);
+        if (m_cursor) {
+            m_cursor->setBloomEnabled(!(cur->tag() == "glossy_icon" &&
+                static_cast<GlossyIcon*>(cur)->entryKind() == GridEntryKind::Folder));
+            const bool carouselScrolling = movingLineFocus
+                                        && (morphing || m_grid->isDynamicLineScrolling());
+            const float targetRadius = xmbFocus ? 18.f :
+                (cur->tag() == "glossy_icon" ? static_cast<GlossyIcon*>(cur)->cornerRadius() + 4.f : 18.f);
+            m_cursor->moveTo(fr.expanded(4.f), targetRadius, carouselScrolling ? 0.f : 0.2f);
+            m_cursor->setVisible(true);
+        }
     } else {
-        m_cursor->setVisible(false);
+        if (m_cursor) m_cursor->setVisible(false);
     }
 }
 #endif

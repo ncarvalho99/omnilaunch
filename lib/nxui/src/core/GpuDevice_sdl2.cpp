@@ -37,14 +37,23 @@ void GpuDevice::shutdown() {
     m_bulkTeardown = false;
 }
 
+// The SDL2 path has no deko3d queue to fault.
+bool GpuDevice::isQueueInError() const { return false; }
+GpuDevice::DebugSink GpuDevice::s_debugSink = nullptr;
+GpuDevice::FlushSink GpuDevice::s_flushSink = nullptr;
+
 int GpuDevice::beginFrame() {
     m_slot = (m_slot + 1) % NUM_FB;
     return m_slot;
 }
 
-void GpuDevice::endFrame() {
+bool GpuDevice::endFrame() {
     SDL_RenderPresent(m_sdlRenderer);
+    return true;
 }
+
+bool GpuDevice::pollQueueFault(const char*) { return false; }
+bool GpuDevice::confirmLastFrame() { return true; }
 
 void GpuDevice::waitIdle() {
     // No-op for SDL2 — rendering is synchronous

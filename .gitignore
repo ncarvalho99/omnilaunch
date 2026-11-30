@@ -174,3 +174,6 @@ id_ed25519
 
 # Third-party binaries bundled into the package at build time (not redistributed in source)
 /vendor-bin/
+
+# Generated dossier preview renders and fixtures (local evidence only).
+/integration-preview-out/

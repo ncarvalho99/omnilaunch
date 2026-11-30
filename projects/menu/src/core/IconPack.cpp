@@ -96,6 +96,61 @@ std::string resolve(const std::string& fileName, const std::string& fallbackPath
     return fallbackPath;
 }
 
+std::string resolveForPack(const std::string& packId, const std::string& fileName) {
+    if (!fileName.empty() && fileName.find("..") == std::string::npos) {
+        if (!packId.empty() && packId != "default" && safeId(packId)) {
+            std::string candidate = installPath(packId) + "/" + fileName;
+            if (regularFile(candidate))
+                return candidate;
+        }
+        return "romfs:/icons/" + fileName;
+    }
+    return {};
+}
+
+const std::vector<std::string>& canonicalPreviewFiles() {
+    static const std::vector<std::string> files = {
+        "controller.png", "album.png", "settings.png", "music_player.png", "gamecard.png", "homebrew.png"
+    };
+    return files;
+}
+
+std::vector<std::string> packIconFiles(const std::string& packId) {
+    static const std::vector<std::string> kCanonicalOrder = {
+        "album.png", "controller.png", "gamecard.png", "homebrew.png", "music_player.png",
+        "mii_editor.png", "network.png", "power.png", "settings.png", "toggle.png",
+        "themes.png", "eshop.png", "friends.png", "hekate.png", "manager.png",
+        "media_center.png", "news.png", "sphaira.png", "storage.png", "nextendo.png",
+        "discord.png", "browser.png", "battery.png", "bell.png", "pointer_hand.png",
+        "badge_usb.png"
+    };
+    if (packId.empty() || packId == "default" || !safeId(packId)) {
+        return kCanonicalOrder;
+    }
+    std::string dir = installPath(packId);
+    std::error_code ec;
+    if (!std::filesystem::is_directory(dir, ec)) {
+        return kCanonicalOrder;
+    }
+    std::vector<std::string> files;
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+        if (ec) break;
+        if (entry.is_regular_file() && entry.path().extension() == ".png") {
+            files.push_back(entry.path().filename().string());
+        }
+    }
+    std::sort(files.begin(), files.end(), [](const std::string& a, const std::string& b) {
+        auto itA = std::find(kCanonicalOrder.begin(), kCanonicalOrder.end(), a);
+        auto itB = std::find(kCanonicalOrder.begin(), kCanonicalOrder.end(), b);
+        if (itA != kCanonicalOrder.end() && itB != kCanonicalOrder.end())
+            return (itA - kCanonicalOrder.begin()) < (itB - kCanonicalOrder.begin());
+        if (itA != kCanonicalOrder.end()) return true;
+        if (itB != kCanonicalOrder.end()) return false;
+        return a < b;
+    });
+    return files.empty() ? kCanonicalOrder : files;
+}
+
 std::vector<std::string> candidates(const std::string& fileName) {
     std::vector<std::string> out;
     const std::string dir = activeDir();

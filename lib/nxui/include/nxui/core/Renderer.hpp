@@ -325,7 +325,7 @@ public:
     // them once no frame in flight can still sample them (a few frames later),
     // instead of stalling the CPU on gpu.waitIdle(). Approach from HomeNX
     // lib/nxui Renderer::retireImageMemory @ 0448cd4 (GPL-3.0, ad3333m).
-    void retireTexture(int slot, dk::UniqueMemBlock&& block, uint32_t size);
+    void retireTexture(int slot, DkBackedBlock&& block, uint32_t size);
 #endif
     void bindTexture(int slot);
     void resetTextureSlots();
@@ -495,11 +495,12 @@ private:
 #ifdef NXUI_BACKEND_DEKO3D
     struct RetiredTexture {
         int slot = -1;
-        dk::UniqueMemBlock block;
+        DkBackedBlock block;
         uint32_t size = 0;
         uint64_t freeFrame = 0;
     };
     std::vector<RetiredTexture> m_retired;
+    static constexpr std::size_t kMaxRetired = 512;
     void releaseRetiredTextures(bool all);
 #endif
     static constexpr int WHITE_TEX_SLOT = 0;

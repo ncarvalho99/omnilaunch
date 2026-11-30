@@ -1,3 +1,5 @@
+#include <mutex>
+#include <memory>
 #pragma once
 #include "core/AppLayoutMode.hpp"
 #include "home/HomeStyle.hpp"
@@ -7,6 +9,8 @@
 #include <utility>
 #include <vector>
 #include <string>
+
+bool isGamePortPlatform(const std::string& platform);
 #include <unordered_map>
 
 struct AppConfig {
@@ -15,7 +19,16 @@ struct AppConfig {
     bool  customBgmEnabled = false;
     bool  customBgmShuffle = true;
     bool  bgmRepeat = false; // repeat the current song (Cards music sheet / settings)
-    std::string audioSourcePreference = "custom_first";
+    // Legacy library-ordering value kept only so older builds can still read a
+    // config written by this one. It never selects the automatic HOME queue:
+    // since audio policy version 2 that queue is theme/preset music only, and
+    // downloaded songs play only after an explicit user selection.
+    std::string audioSourcePreference = "theme_only";
+    // A new install starts migrated (2). load() sets 0 when the file has no
+    // marker, i.e. it was written before the source split.
+    int audioPolicyVersion = 2;
+    // The user's pre-migration choice, kept only so a downgrade can restore it.
+    std::string legacyAudioSourcePreference;
     // Levels asked for after people used the menu on real hardware: the music
     // sits under the game audio rather than competing with it, and the effects
     // stay audible above it. Both were louder before and were turned down by
@@ -133,6 +146,7 @@ struct AppConfig {
     bool  steamGridDbShowInDynamicLine = true;
     bool  steamGridDbShowInFolders = true;
     std::string steamGridDbApiKey;
+    std::string steamGridDbLanguage = "auto";
     std::string ytdlBackendUrl;
     std::vector<uint64_t> steamGridDbKnownTitles;
     std::unordered_map<std::uint64_t, std::pair<int, int>> metroTileSpans;
@@ -242,6 +256,7 @@ struct AppConfig {
     // same question and puts a game patched this morning above one played
     // every day for a year.
     std::vector<std::pair<std::uint64_t, std::uint64_t>> lastOpened;
+    mutable std::shared_ptr<std::mutex> m_gamePortMutex = std::make_shared<std::mutex>();
     std::vector<std::pair<std::uint64_t, std::string>> gamePortPlatforms;
     std::vector<std::uint64_t> favoriteTitleIds;
     bool isFavorite(std::uint64_t titleId) const {
@@ -291,14 +306,54 @@ struct AppConfig {
             customTitles.emplace_back(titleId, title);
     }
     bool isGamePort(std::uint64_t titleId) const {
-        for (const auto& port : gamePortPlatforms)
-            if (port.first == titleId) return true;
+        if (m_gamePortMutex) {
+            std::lock_guard<std::mutex> lock(*m_gamePortMutex);
+            for (const auto& port : gamePortPlatforms)
+                if (port.first == titleId) return true;
+        } else {
+            for (const auto& port : gamePortPlatforms)
+                if (port.first == titleId) return true;
+        }
         return false;
     }
     std::string gamePortPlatform(std::uint64_t titleId) const {
-        for (const auto& port : gamePortPlatforms)
-            if (port.first == titleId) return port.second;
+        if (m_gamePortMutex) {
+            std::lock_guard<std::mutex> lock(*m_gamePortMutex);
+            for (const auto& port : gamePortPlatforms)
+                if (port.first == titleId) return port.second;
+        } else {
+            for (const auto& port : gamePortPlatforms)
+                if (port.first == titleId) return port.second;
+        }
         return {};
+    }
+    void setGamePortPlatform(std::uint64_t titleId, const std::string& platform) {
+        if (m_gamePortMutex) {
+            std::lock_guard<std::mutex> lock(*m_gamePortMutex);
+            for (auto& port : gamePortPlatforms) {
+                if (port.first == titleId) { port.second = platform; return; }
+            }
+            gamePortPlatforms.emplace_back(titleId, platform);
+        } else {
+            for (auto& port : gamePortPlatforms) {
+                if (port.first == titleId) { port.second = platform; return; }
+            }
+            gamePortPlatforms.emplace_back(titleId, platform);
+        }
+    }
+    void removeGamePortPlatform(std::uint64_t titleId) {
+        if (m_gamePortMutex) {
+            std::lock_guard<std::mutex> lock(*m_gamePortMutex);
+            gamePortPlatforms.erase(
+                std::remove_if(gamePortPlatforms.begin(), gamePortPlatforms.end(),
+                               [titleId](const auto& entry) { return entry.first == titleId; }),
+                gamePortPlatforms.end());
+        } else {
+            gamePortPlatforms.erase(
+                std::remove_if(gamePortPlatforms.begin(), gamePortPlatforms.end(),
+                               [titleId](const auto& entry) { return entry.first == titleId; }),
+                gamePortPlatforms.end());
+        }
     }
     // Falls back to the catalogue title itself: a title never re-searched
     // still has to reach GameMetadataClient with something.

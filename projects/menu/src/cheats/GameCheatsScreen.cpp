@@ -1,5 +1,6 @@
 #include "GameCheatsScreen.hpp"
 
+#include "details/ChildPaint.hpp"
 #include <fmt/format.h>
 #include <nxui/core/I18n.hpp>
 #include <nxui/core/Renderer.hpp>
@@ -7,7 +8,7 @@
 #include <algorithm>
 
 GameCheatsScreen::GameCheatsScreen()
-    : TabbedOverlayScreen(ScreenMode::ThemeShop) {
+    : TabbedOverlayScreen(ScreenMode::GameOptions) {
 }
 
 void GameCheatsScreen::openForGame(std::uint64_t titleId, std::string title) {
@@ -15,6 +16,7 @@ void GameCheatsScreen::openForGame(std::uint64_t titleId, std::string title) {
     m_title = std::move(title);
     m_currentBuild = 0;
     m_selected = 0;
+    m_gesture.cancel();
     reload();
     show();
     m_focusArea = FocusArea::Content;
@@ -189,142 +191,78 @@ std::string GameCheatsScreen::currentAccessibilitySummary() const {
            i18n.tr("dialog.cheats_opcodes", "lines");
 }
 
+bool GameCheatsScreen::handleCustomTouch(nxui::Input& input, const nxui::Rect&, const nxui::Rect&,
+                                         const nxui::Rect&) {
+    const float x = input.touchX(), y = input.touchY();
+    auto targetAt = [&](float tx, float ty) -> dossier::Target {
+        if (m_hitToggleAll.width > 0.f && m_hitToggleAll.contains(tx, ty)) return {1, 0};
+        for (const auto& [index, rect] : m_hitRows)
+            if (rect.contains(tx, ty)) return {2, index};
+        return {};
+    };
+    const std::uint64_t revision = static_cast<std::uint64_t>(m_currentBuild) * 4096u
+        + static_cast<std::uint64_t>(currentCheatsCount());
+    if (input.touchDown()) {
+        m_ignoreInitialTouchRelease = false;
+        m_gesture.down(targetAt(x, y), x, y, revision);
+        return true;
+    }
+    if (input.isTouching() && m_gesture.armed()) { m_gesture.move(x, y); return true; }
+    if (input.touchUp() && m_gesture.armed()) {
+        const auto t = m_gesture.up(targetAt(x, y), x, y, revision, m_ignoreInitialTouchRelease);
+        m_ignoreInitialTouchRelease = false;
+        if (t.kind == 1) toggleAll();
+        else if (t.kind == 2 && t.index >= 0 && t.index < currentCheatsCount()) {
+            const bool again = t.index == m_selected;
+            m_selected = t.index;
+            if (again) toggleCurrent();
+            else if (m_navSfxCb) m_navSfxCb();
+        }
+        return true;
+    }
+    return false;
+}
+
 void GameCheatsScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect& panel,
-                                        const nxui::Rect&, float opacity) {
+                                         const nxui::Rect&, float opacity) {
     if (!m_theme || !m_font || !m_smallFont) return;
-    auto& i18n = nxui::I18n::instance();
-    const auto primary = m_theme->textPrimary.withAlpha(opacity);
-    const auto secondary = m_theme->textSecondary.withAlpha(0.82f * opacity);
-    const auto subtle = m_theme->textSecondary.withAlpha(0.58f * opacity);
-    const nxui::Rect body = panel.shrunk(28.f);
-
-    // Title
-    ren.drawText(i18n.tr("dialog.cheats_title", "Cheats") + " — " + m_title,
-                 {body.x + 12.f, body.y + 12.f}, m_font, primary, 1.02f);
-
-    const auto* build = currentBuildCheats();
-    if (build) {
-        int activeCount = 0;
-        for (const auto& c : build->cheats) {
-            if (c.enabled) ++activeCount;
+    auto& tr = nxui::I18n::instance();
+    childpaint::CheatsInput<nxui::Texture> in;
+    in.panel = panel;
+    in.opacity = opacity;
+    in.cursor = m_theme->cursorNormal;
+    in.border = m_theme->panelBorder;
+    in.hero = m_backdrop ? m_backdrop() : nullptr;
+    in.heading = tr.tr("dialog.cheats_title", "Cheats");
+    in.gameTitle = m_title;
+    in.buildLabel = tr.tr("dialog.cheats_build_id", "Build");
+    in.activeLabel = tr.tr("dialog.cheats_active_summary", "active");
+    in.onText = tr.tr("dialog.cheats_on", "ON");
+    in.offText = tr.tr("dialog.cheats_off", "OFF");
+    in.masterLabel = tr.tr("dialog.cheats_master", "Master Code");
+    in.detailsTitle = tr.tr("dialog.cheats_selected", "Selected cheat");
+    in.previewTitle = tr.tr("dialog.cheats_preview", "Opcode Preview");
+    in.emptyText = tr.tr("dialog.cheats_empty", "No cheats found for this game.");
+    in.emptyPath = fmt::format("{} sdmc:/atmosphere/contents/{:016X}/cheats/<buildId>.txt",
+                               tr.tr("dialog.cheats_empty_path", "Place Atmosphere cheat files in:"), m_titleId);
+    in.toggleAllLabel = tr.tr("dialog.cheats_toggle_all", "Toggle all");
+    in.buildHint = "L / R  " + tr.tr("dialog.cheats_build_switch", "Build");
+    in.previewMore = "...";
+    in.buildIndex = m_currentBuild;
+    in.buildCount = static_cast<int>(m_builds.size());
+    if (const auto* build = currentBuildCheats()) {
+        in.buildId = build->buildId;
+        const std::string lines = tr.tr("dialog.cheats_opcodes", "lines");
+        for (const auto& c : build->cheats)
+            in.rows.push_back({c.name, std::to_string(c.lines.size()) + " " + lines, c.enabled, c.isMaster});
+        in.selected = std::clamp(m_selected, 0, std::max(0, static_cast<int>(build->cheats.size()) - 1));
+        if (!build->cheats.empty()) {
+            const auto& cur = build->cheats[static_cast<size_t>(in.selected)];
+            in.previewTotal = static_cast<int>(cur.lines.size());
+            in.previewLines = cur.lines;
         }
-
-        std::string buildInfo;
-        if (m_builds.size() > 1) {
-            buildInfo = fmt::format("{} {}/{} ({}): {}/{} {}",
-                                    i18n.tr("dialog.cheats_build_id", "Build"),
-                                    m_currentBuild + 1, m_builds.size(),
-                                    build->buildId,
-                                    activeCount, build->cheats.size(),
-                                    i18n.tr("dialog.cheats_active_summary", "active"));
-        } else {
-            buildInfo = fmt::format("{}: {}  •  {}/{} {}",
-                                    i18n.tr("dialog.cheats_build_id", "Build"),
-                                    build->buildId,
-                                    activeCount, build->cheats.size(),
-                                    i18n.tr("dialog.cheats_active_summary", "active"));
-        }
-        ren.drawText(buildInfo, {body.right() - 440.f, body.y + 16.f}, m_smallFont, secondary, 0.68f);
     }
-
-    // List Container
-    const nxui::Rect list = {body.x + 10.f, body.y + 54.f, body.width - 20.f, body.height - 150.f};
-    ren.drawRoundedRect(list, m_theme->panelBase.withAlpha(0.07f * opacity), 18.f);
-    ren.drawRoundedRectOutline(list, m_theme->panelBorder.withAlpha(0.16f * opacity), 18.f, 1.f);
-
-    if (!build || build->cheats.empty()) {
-        ren.drawText(i18n.tr("dialog.cheats_empty", "No cheats found for this game."),
-                     {list.x + 24.f, list.y + 36.f}, m_font, primary, 0.88f);
-        ren.drawText(i18n.tr("dialog.cheats_empty_path", "Place Atmosphere cheat files in:"),
-                     {list.x + 24.f, list.y + 74.f}, m_smallFont, secondary, 0.72f);
-        const std::string expectedPath = fmt::format("sdmc:/atmosphere/contents/{:016X}/cheats/<buildId>.txt", m_titleId);
-        ren.drawText(expectedPath, {list.x + 24.f, list.y + 102.f}, m_smallFont,
-                     m_theme->cursorNormal.withAlpha(0.9f * opacity), 0.70f);
-        return;
-    }
-
-    const auto& cheats = build->cheats;
-    constexpr int visible = 5;
-    const int start = std::clamp(m_selected - visible / 2, 0, std::max(0, static_cast<int>(cheats.size()) - visible));
-    const int end = std::min(static_cast<int>(cheats.size()), start + visible);
-    constexpr float rowH = 68.f;
-
-    for (int i = start; i < end; ++i) {
-        const auto& cheat = cheats[static_cast<size_t>(i)];
-        const nxui::Rect row = {list.x + 14.f, list.y + 12.f + (i - start) * (rowH + 8.f),
-                                list.width - 28.f, rowH};
-        const bool selected = (i == m_selected);
-
-        ren.drawRoundedRect(row, m_theme->panelBase.withAlpha((selected ? 0.20f : 0.055f) * opacity), 13.f);
-        ren.drawRoundedRectOutline(row, (selected ? m_theme->cursorNormal : m_theme->panelBorder)
-                                  .withAlpha((selected ? 0.85f : 0.14f) * opacity), 13.f,
-                                  selected ? 2.f : 1.f);
-
-        // Cheat Name
-        ren.drawText(cheat.name, {row.x + 18.f, row.y + 12.f}, m_font, primary, 0.78f);
-
-        // Subtitle / tags
-        if (cheat.isMaster) {
-            ren.drawText(i18n.tr("dialog.cheats_master", "Master Code"),
-                         {row.x + 18.f, row.y + 40.f}, m_smallFont,
-                         nxui::Color(0.95f, 0.65f, 0.15f, opacity), 0.64f);
-        } else {
-            const std::string lineCountStr = fmt::format("{} {}", cheat.lines.size(),
-                                                        i18n.tr("dialog.cheats_opcodes", "lines"));
-            ren.drawText(lineCountStr, {row.x + 18.f, row.y + 40.f}, m_smallFont, subtle, 0.62f);
-        }
-
-        // Toggle Switch Widget
-        constexpr float toggleW = 58.f;
-        constexpr float toggleH = 28.f;
-        constexpr float knobSize = 22.f;
-        const nxui::Rect toggle = {row.right() - toggleW - 18.f,
-                                   row.y + (row.height - toggleH) * 0.5f,
-                                   toggleW, toggleH};
-        const nxui::Color offColor(0.42f, 0.44f, 0.48f, 1.f);
-        const nxui::Color onColor(0.12f, 0.72f, 0.42f, 1.f);
-
-        ren.drawRoundedRect(toggle,
-                            (cheat.enabled ? onColor : offColor).withAlpha(0.85f * opacity),
-                            toggleH * 0.5f);
-
-        const float knobX = cheat.enabled
-            ? (toggle.right() - knobSize - 3.f)
-            : (toggle.x + 3.f);
-        const nxui::Rect knob = {knobX, toggle.y + (toggleH - knobSize) * 0.5f, knobSize, knobSize};
-        ren.drawRoundedRect(knob, nxui::Color(1.f, 1.f, 1.f, 0.95f * opacity), knobSize * 0.5f);
-
-        const std::string toggleLabel = cheat.enabled
-            ? i18n.tr("dialog.cheats_on", "ON")
-            : i18n.tr("dialog.cheats_off", "OFF");
-        ren.drawText(toggleLabel, {toggle.x - 34.f, toggle.y + 6.f}, m_smallFont,
-                     (cheat.enabled ? onColor : subtle).withAlpha(opacity), 0.65f);
-    }
-
-    // Bottom Preview Box
-    const nxui::Rect bottomInfo = {body.x + 10.f, list.bottom() + 10.f, body.width - 20.f, body.bottom() - list.bottom() - 10.f};
-    ren.drawRoundedRect(bottomInfo, m_theme->panelBase.withAlpha(0.05f * opacity), 12.f);
-    ren.drawRoundedRectOutline(bottomInfo, m_theme->panelBorder.withAlpha(0.12f * opacity), 12.f, 1.f);
-
-    if (m_selected >= 0 && m_selected < static_cast<int>(cheats.size())) {
-        const auto& cur = cheats[static_cast<size_t>(m_selected)];
-        ren.drawText(i18n.tr("dialog.cheats_preview", "Opcode Preview") + ":",
-                     {bottomInfo.x + 16.f, bottomInfo.y + 10.f}, m_smallFont, subtle, 0.58f);
-
-        std::string preview;
-        const size_t maxPreviewLines = 3;
-        for (size_t l = 0; l < std::min(maxPreviewLines, cur.lines.size()); ++l) {
-            preview += cur.lines[l];
-            if (l + 1 < std::min(maxPreviewLines, cur.lines.size())) {
-                preview += "  |  ";
-            }
-        }
-        if (cur.lines.size() > maxPreviewLines) {
-            preview += " ...";
-        }
-        if (preview.empty()) {
-            preview = "—";
-        }
-        ren.drawText(preview, {bottomInfo.x + 16.f, bottomInfo.y + 34.f}, m_smallFont, secondary, 0.64f);
-    }
+    const auto out = childpaint::paintCheats(ren, m_font, m_smallFont, in);
+    m_hitRows = out.rows;
+    m_hitToggleAll = in.rows.empty() ? nxui::Rect{0.f, 0.f, 0.f, 0.f} : out.primary;
 }

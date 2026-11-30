@@ -1,7 +1,7 @@
 #pragma once
 // Cards HOME pages (HomeNX E1/E2, requirements C-PG-1,3,4,5 and C-IN-5).
 // Pure helpers over AppConfig::CardsPrefs, kept free of GPU and libnx so the
-// host test (tests/cards_pages_test.cpp) covers them. Page model adapted from
+// host unit tests cover them. Page model adapted from
 // upstream/homenx @ 0448cd4, projects/cards/src/CardsActivity.cpp:1430-1455
 // (pagePos / pageHidden / firstShownPage / switchPage); see
 // integration/provenance/homenx-intake.md.

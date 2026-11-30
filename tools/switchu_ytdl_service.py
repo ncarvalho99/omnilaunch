@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+import collections
 import tempfile
 import threading
 import time
@@ -35,6 +36,13 @@ import urllib.parse
 import urllib.request
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from socketserver import ThreadingMixIn
+
+try:
+    import requests
+    from requests.adapters import HTTPAdapter
+except ImportError:
+    requests = None
+    HTTPAdapter = None
 
 logging.basicConfig(
     level=logging.INFO,
@@ -48,9 +56,28 @@ CONTROL_CHARS_REGEX = re.compile(r"[\x00-\x1f\x7f]")
 ALLOWED_STREAM_DOMAINS = (".googlevideo.com", ".youtube.com", ".savenow.to")
 MAX_QUERY_LENGTH = 100
 MAX_SEARCH_LIMIT = 30
-MAX_CONCURRENT_TRANSCODES = 3
+MAX_CONCURRENT_TRANSCODES = max(1, int(os.environ.get("YTDL_MAX_CONCURRENT_TRANSCODES", "1")))
 TRANSCODE_SEMAPHORE = threading.Semaphore(MAX_CONCURRENT_TRANSCODES)
-TRANSCODE_TIMEOUT_SECONDS = 180
+TRANSCODE_TIMEOUT_SECONDS = int(os.environ.get("YTDL_TRANSCODE_TIMEOUT", "180"))
+MAX_PENDING_PREPARES = max(1, int(os.environ.get("YTDL_MAX_PENDING_PREPARES", "4")))
+DEFAULT_ERROR_COOLDOWN = 20.0
+TERMINAL_ERROR_COOLDOWN = 120.0
+FORMAT_ERROR_COOLDOWN = 60.0
+BOT_CHECK_COOLDOWN = 60.0
+TIMEOUT_ERROR_COOLDOWN = 15.0
+BUSY_RETRY_AFTER = 5.0
+
+# Search optimization parameters
+SEARCH_CACHE_MAX_ENTRIES = 500
+SEARCH_CACHE_TTL = 3600.0              # 1 hour TTL for non-empty results
+SEARCH_CACHE_EMPTY_TTL = 120.0         # 2 minutes TTL for valid empty results
+SEARCH_CACHE_MAX_STALE_SECONDS = 86400.0  # Bounded 24h window for stale fallback
+SEARCH_CONNECT_TIMEOUT = 3.0           # 3 seconds connect deadline
+SEARCH_READ_TIMEOUT = 4.0              # 4 seconds read deadline
+SEARCH_UPSTREAM_TIMEOUT = (SEARCH_CONNECT_TIMEOUT, SEARCH_READ_TIMEOUT)
+MAX_CONCURRENT_SEARCHES = max(1, int(os.environ.get("YTDL_MAX_CONCURRENT_SEARCHES", "2")))
+SEARCH_SEMAPHORE = threading.Semaphore(MAX_CONCURRENT_SEARCHES)
+SEARCH_SEMAPHORE_TIMEOUT = 2.5
 
 # Client authentication key (can be set via SWITCHU_CLIENT_KEY env var)
 AUTH_CLIENT_KEY = os.environ.get("SWITCHU_CLIENT_KEY", "").strip()
@@ -185,7 +212,8 @@ def cookie_commit(path):
 def ytdl_cli_base(route, cookie_file=None):
     """yt-dlp command line for one egress route (module of this interpreter)."""
     cmd = [sys.executable, "-m", "yt_dlp", "--no-warnings", "--quiet", "--no-playlist",
-           "--ignore-config", "--cache-dir", YTDL_STATE_DIR]
+           "--ignore-config", "--cache-dir", YTDL_STATE_DIR,
+           "--remote-components", "ejs:github"]
     if YTDL_JS_RUNTIME:
         cmd += ["--js-runtimes", YTDL_JS_RUNTIME]
     if route["proxy"]:
@@ -249,8 +277,131 @@ def is_safe_stream_url(url):
         return False
 
 
-def search_innertube(query, limit=20):
-    """Direct search using YouTube InnerTube API with query bounded and sanitized."""
+# ---------------------------------------------------------------------------
+# Search optimization: connection pooling, bounded deadlines, LRU cache & single-flight
+# ---------------------------------------------------------------------------
+
+_SEARCH_SESSION = None
+_SEARCH_SESSION_LOCK = threading.Lock()
+
+
+def get_search_session():
+    """Shared requests.Session with connection pooling for InnerTube API calls."""
+    global _SEARCH_SESSION
+    if requests is None or HTTPAdapter is None:
+        return None
+    with _SEARCH_SESSION_LOCK:
+        if _SEARCH_SESSION is None:
+            s = requests.Session()
+            adapter = HTTPAdapter(
+                pool_connections=MAX_CONCURRENT_SEARCHES,
+                pool_maxsize=MAX_CONCURRENT_SEARCHES * 2,
+                max_retries=0
+            )
+            s.mount("https://", adapter)
+            _SEARCH_SESSION = s
+        return _SEARCH_SESSION
+
+
+class SearchCacheEntry:
+    def __init__(self, items, is_empty=False):
+        self.items = items
+        self.created_at = time.time()
+        self.ttl = SEARCH_CACHE_EMPTY_TTL if is_empty else SEARCH_CACHE_TTL
+        self.is_empty = is_empty
+
+    def is_expired(self, now=None):
+        if now is None:
+            now = time.time()
+        return (now - self.created_at) > self.ttl
+
+
+SEARCH_CACHE = collections.OrderedDict()
+SEARCH_CACHE_LOCK = threading.Lock()
+
+
+def cache_get(key, allow_stale=False, now=None):
+    if now is None:
+        now = time.time()
+    with SEARCH_CACHE_LOCK:
+        if key not in SEARCH_CACHE:
+            return None, None
+        entry = SEARCH_CACHE[key]
+        if not entry.is_expired(now):
+            SEARCH_CACHE.move_to_end(key)
+            return entry.items, "hit"
+        if allow_stale:
+            # Stale fallback bounded by max stale window (24 hours)
+            if (now - entry.created_at) <= (entry.ttl + SEARCH_CACHE_MAX_STALE_SECONDS):
+                return entry.items, "stale"
+        return None, "expired"
+
+
+def cache_put(key, items, is_empty=False, now=None):
+    with SEARCH_CACHE_LOCK:
+        if key in SEARCH_CACHE:
+            SEARCH_CACHE.move_to_end(key)
+        entry = SearchCacheEntry(items, is_empty=is_empty)
+        if now is not None:
+            entry.created_at = now
+        SEARCH_CACHE[key] = entry
+        while len(SEARCH_CACHE) > SEARCH_CACHE_MAX_ENTRIES:
+            SEARCH_CACHE.popitem(last=False)
+
+
+def cache_clear():
+    with SEARCH_CACHE_LOCK:
+        SEARCH_CACHE.clear()
+
+
+class SearchFlight:
+    def __init__(self):
+        self.event = threading.Event()
+        self.items = None
+        self.error = None
+        self.source = None
+
+
+IN_FLIGHT_SEARCHES = {}
+IN_FLIGHT_LOCK = threading.Lock()
+
+
+SEARCH_METRICS = {
+    "total_requests": 0,
+    "cache_hits": 0,
+    "cache_misses": 0,
+    "coalesced_hits": 0,
+    "stale_fallback_hits": 0,
+    "upstream_calls": 0,
+    "upstream_failures": 0,
+    "upstream_empty": 0,
+    "last_upstream_latency_ms": 0.0,
+    "total_upstream_latency_ms": 0.0,
+}
+METRICS_LOCK = threading.Lock()
+
+
+def get_search_metrics():
+    with METRICS_LOCK:
+        m = dict(SEARCH_METRICS)
+    with SEARCH_CACHE_LOCK:
+        m["cached_entries"] = len(SEARCH_CACHE)
+    avg = (m["total_upstream_latency_ms"] / m["upstream_calls"]) if m["upstream_calls"] > 0 else 0.0
+    m["avg_upstream_latency_ms"] = round(avg, 2)
+    return m
+
+
+def reset_search_metrics():
+    with METRICS_LOCK:
+        for k in SEARCH_METRICS:
+            if isinstance(SEARCH_METRICS[k], float):
+                SEARCH_METRICS[k] = 0.0
+            else:
+                SEARCH_METRICS[k] = 0
+
+
+def fetch_innertube_raw(query, limit=20, timeout=SEARCH_UPSTREAM_TIMEOUT):
+    """Direct search against YouTube InnerTube API with strict bounded deadline and connection reuse."""
     query = CONTROL_CHARS_REGEX.sub("", query).strip()[:MAX_QUERY_LENGTH]
     if not query:
         return []
@@ -273,65 +424,236 @@ def search_innertube(query, limit=20):
         "query": query
     }
     data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+
+    session = get_search_session()
+    if session is not None:
+        session.cookies.clear()
+        resp = session.post(url, data=data, headers=headers, timeout=timeout)
+        if resp.status_code != 200:
+            raise RuntimeError(f"InnerTube upstream returned HTTP {resp.status_code}")
+        res_json = resp.json()
+    else:
+        req = urllib.request.Request(url, data=data, headers=headers)
+        urllib_timeout = timeout[1] if isinstance(timeout, tuple) else timeout
+        with urllib.request.urlopen(req, timeout=urllib_timeout) as resp:
+            if hasattr(resp, "status") and resp.status != 200:
+                raise RuntimeError(f"InnerTube upstream returned HTTP {resp.status}")
             content = resp.read().decode("utf-8", errors="replace")
             res_json = json.loads(content)
-    except Exception as e:
-        logger.error("InnerTube search failed: %s", e)
-        return []
+
+    if not isinstance(res_json, dict):
+        raise RuntimeError("InnerTube returned non-dictionary JSON response")
+    if "error" in res_json:
+        raise RuntimeError(f"InnerTube upstream error: {res_json['error']}")
+    if "contents" not in res_json:
+        raise RuntimeError("Malformed InnerTube response: missing 'contents'")
 
     results = []
-    try:
-        sections = res_json.get("contents", {}).get("twoColumnSearchResultsRenderer", {}) \
-            .get("primaryContents", {}).get("sectionListRenderer", {}).get("contents", [])
-        for section in sections:
-            item_section = section.get("itemSectionRenderer", {}).get("contents", [])
-            for item in item_section:
-                vr = item.get("videoRenderer")
-                if not vr:
-                    continue
-                vid = vr.get("videoId")
-                if not vid or not VIDEO_ID_REGEX.match(vid):
-                    continue
+    sections = res_json.get("contents", {}).get("twoColumnSearchResultsRenderer", {}) \
+        .get("primaryContents", {}).get("sectionListRenderer", {}).get("contents", [])
+    for section in sections:
+        item_section = section.get("itemSectionRenderer", {}).get("contents", [])
+        for item in item_section:
+            vr = item.get("videoRenderer")
+            if not vr:
+                continue
+            vid = vr.get("videoId")
+            if not vid or not VIDEO_ID_REGEX.match(vid):
+                continue
 
-                title = ""
-                runs = vr.get("title", {}).get("runs", [])
-                if runs:
-                    title = "".join(r.get("text", "") for r in runs)
-                else:
-                    title = vr.get("title", {}).get("simpleText", "")
+            title = ""
+            runs = vr.get("title", {}).get("runs", [])
+            if runs:
+                title = "".join(r.get("text", "") for r in runs)
+            else:
+                title = vr.get("title", {}).get("simpleText", "")
 
-                author = ""
-                byline_runs = vr.get("ownerText", {}).get("runs") or vr.get("shortBylineText", {}).get("runs", [])
-                if byline_runs:
-                    author = "".join(r.get("text", "") for r in byline_runs)
+            author = ""
+            byline_runs = vr.get("ownerText", {}).get("runs") or vr.get("shortBylineText", {}).get("runs", [])
+            if byline_runs:
+                author = "".join(r.get("text", "") for r in byline_runs)
 
-                duration = vr.get("lengthText", {}).get("simpleText", "0:00")
+            duration = vr.get("lengthText", {}).get("simpleText", "0:00")
 
-                thumbs = vr.get("thumbnail", {}).get("thumbnails", [])
-                thumb_url = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
-                if thumbs:
-                    t_url = thumbs[-1].get("url", thumb_url)
-                    if t_url.startswith("https://"):
-                        thumb_url = t_url
+            thumbs = vr.get("thumbnail", {}).get("thumbnails", [])
+            thumb_url = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+            if thumbs:
+                t_url = thumbs[-1].get("url", thumb_url)
+                if t_url.startswith("https://"):
+                    thumb_url = t_url
 
-                results.append({
-                    "id": vid,
-                    "title": clean_title(title),
-                    "author": clean_title(author) or "YouTube",
-                    "duration": duration,
-                    "thumbnail": thumb_url
-                })
-                if len(results) >= limit:
-                    break
+            results.append({
+                "id": vid,
+                "title": clean_title(title),
+                "author": clean_title(author) or "YouTube",
+                "duration": duration,
+                "thumbnail": thumb_url
+            })
             if len(results) >= limit:
                 break
-    except Exception as e:
-        logger.error("Error parsing InnerTube search response: %s", e)
+        if len(results) >= limit:
+            break
 
     return results
+
+
+def search_youtube(query, limit=20):
+    """Search YouTube with LRU caching, request coalescing, and stale-on-error fallback."""
+    clean_q = CONTROL_CHARS_REGEX.sub("", query).strip()[:MAX_QUERY_LENGTH]
+    if not clean_q:
+        return 200, {"query": query, "count": 0, "items": [], "source": "empty"}
+
+    limit = max(1, min(limit, MAX_SEARCH_LIMIT))
+    norm_key = (clean_q.lower(), limit)
+
+    with METRICS_LOCK:
+        SEARCH_METRICS["total_requests"] += 1
+
+    # 1. Warm cache hit
+    cached_items, state = cache_get(norm_key, allow_stale=False)
+    if state == "hit":
+        with METRICS_LOCK:
+            SEARCH_METRICS["cache_hits"] += 1
+        return 200, {
+            "query": clean_q,
+            "count": len(cached_items),
+            "items": cached_items,
+            "source": "cache"
+        }
+
+    with METRICS_LOCK:
+        SEARCH_METRICS["cache_misses"] += 1
+
+    # 2. In-flight coalescing check
+    leader = False
+    flight = None
+    with IN_FLIGHT_LOCK:
+        if norm_key in IN_FLIGHT_SEARCHES:
+            flight = IN_FLIGHT_SEARCHES[norm_key]
+        else:
+            flight = SearchFlight()
+            IN_FLIGHT_SEARCHES[norm_key] = flight
+            leader = True
+
+    if not leader:
+        # Wait for the in-flight leader to finish
+        wait_timeout = SEARCH_CONNECT_TIMEOUT + SEARCH_READ_TIMEOUT + 4.0
+        wait_ok = flight.event.wait(timeout=wait_timeout)
+        if wait_ok and flight.items is not None:
+            with METRICS_LOCK:
+                SEARCH_METRICS["coalesced_hits"] += 1
+            return 200, {
+                "query": clean_q,
+                "count": len(flight.items),
+                "items": flight.items,
+                "source": "coalesced"
+            }
+        stale_items, _ = cache_get(norm_key, allow_stale=True)
+        if stale_items is not None:
+            with METRICS_LOCK:
+                SEARCH_METRICS["stale_fallback_hits"] += 1
+            return 200, {
+                "query": clean_q,
+                "count": len(stale_items),
+                "items": stale_items,
+                "source": "stale_fallback"
+            }
+        err_msg = str(flight.error) if flight.error else "Search timeout waiting for concurrent request"
+        return 502, {"error": err_msg, "query": clean_q, "items": []}
+
+    # 3. Leader thread: execute upstream search under concurrency semaphore
+    t_start = time.time()
+    sem_acquired = False
+    try:
+        sem_acquired = SEARCH_SEMAPHORE.acquire(blocking=True, timeout=SEARCH_SEMAPHORE_TIMEOUT)
+        if not sem_acquired:
+            # Under high distinct-query contention, check if stale entry can be served
+            stale_items, _ = cache_get(norm_key, allow_stale=True)
+            if stale_items is not None:
+                logger.info("Concurrency limit reached; serving stale cached result for '%s'", clean_q)
+                with METRICS_LOCK:
+                    SEARCH_METRICS["stale_fallback_hits"] += 1
+                flight.items = stale_items
+                flight.source = "stale_fallback"
+                return 200, {
+                    "query": clean_q,
+                    "count": len(stale_items),
+                    "items": stale_items,
+                    "source": "stale_fallback"
+                }
+            flight.error = RuntimeError("Search service busy with other queries")
+            return 503, {
+                "error": "Search concurrency limit reached, please retry shortly",
+                "query": clean_q,
+                "items": []
+            }
+
+        items = fetch_innertube_raw(clean_q, limit=limit, timeout=SEARCH_UPSTREAM_TIMEOUT)
+        dur_ms = (time.time() - t_start) * 1000.0
+        with METRICS_LOCK:
+            SEARCH_METRICS["upstream_calls"] += 1
+            SEARCH_METRICS["last_upstream_latency_ms"] = round(dur_ms, 2)
+            SEARCH_METRICS["total_upstream_latency_ms"] += dur_ms
+            if not items:
+                SEARCH_METRICS["upstream_empty"] += 1
+
+        is_empty = (len(items) == 0)
+        cache_put(norm_key, items, is_empty=is_empty)
+
+        flight.items = items
+        flight.source = "upstream"
+        status_code = 200
+        response_data = {
+            "query": clean_q,
+            "count": len(items),
+            "items": items,
+            "source": "upstream"
+        }
+    except Exception as e:
+        dur_ms = (time.time() - t_start) * 1000.0
+        logger.warning("Upstream search failed for '%s' after %.2f ms: %s", clean_q, dur_ms, e)
+        with METRICS_LOCK:
+            SEARCH_METRICS["upstream_calls"] += 1
+            SEARCH_METRICS["upstream_failures"] += 1
+            SEARCH_METRICS["last_upstream_latency_ms"] = round(dur_ms, 2)
+            SEARCH_METRICS["total_upstream_latency_ms"] += dur_ms
+
+        stale_items, _ = cache_get(norm_key, allow_stale=True)
+        if stale_items is not None:
+            logger.info("Serving stale cached result (%d items) for '%s'", len(stale_items), clean_q)
+            with METRICS_LOCK:
+                SEARCH_METRICS["stale_fallback_hits"] += 1
+            flight.items = stale_items
+            flight.source = "stale_fallback"
+            status_code = 200
+            response_data = {
+                "query": clean_q,
+                "count": len(stale_items),
+                "items": stale_items,
+                "source": "stale_fallback"
+            }
+        else:
+            flight.error = e
+            status_code = 502
+            response_data = {
+                "error": f"Upstream search provider error: {str(e)}",
+                "query": clean_q,
+                "items": []
+            }
+    finally:
+        if sem_acquired:
+            SEARCH_SEMAPHORE.release()
+        with IN_FLIGHT_LOCK:
+            IN_FLIGHT_SEARCHES.pop(norm_key, None)
+        flight.event.set()
+
+    return status_code, response_data
+
+
+def search_innertube(query, limit=20):
+    """Direct search using YouTube InnerTube API (backward-compatible wrapper)."""
+    _, data = search_youtube(query, limit)
+    return data.get("items", [])
 
 
 def resolve_stream_info(video_id):
@@ -462,12 +784,47 @@ def fetch_from_upstream(base, video_id, dest, job):
     return size
 
 
+def classify_prepare_error(err_text, exception=None):
+    """Classify failure into sanitized category, human error, and appropriate cooldown."""
+    if exception and isinstance(exception, subprocess.TimeoutExpired):
+        return {
+            "category": "timeout",
+            "error": "Preparation timed out on backend server",
+            "cooldown": TIMEOUT_ERROR_COOLDOWN
+        }
+    lower = (err_text or "").lower()
+    if any(m in lower for m in ("private video", "video unavailable", "this video has been removed", "has been terminated", "members-only")):
+        return {
+            "category": "permanent",
+            "error": "Video is unavailable, private, or has been removed",
+            "cooldown": TERMINAL_ERROR_COOLDOWN
+        }
+    if "requested format is not available" in lower:
+        return {
+            "category": "format_unavailable",
+            "error": "No compatible audio format available for this track",
+            "cooldown": FORMAT_ERROR_COOLDOWN
+        }
+    if any(m in lower for m in ("sign in to confirm", "bot", "captcha", "recaptcha")):
+        return {
+            "category": "bot_check",
+            "error": "Upstream provider verification required",
+            "cooldown": BOT_CHECK_COOLDOWN
+        }
+    return {
+        "category": "upstream",
+        "error": "Could not fetch audio for this video",
+        "cooldown": DEFAULT_ERROR_COOLDOWN
+    }
+
+
 def run_prepare_job(video_id):
     """Fetch and encode one track into the cache, trying each route in order."""
     job = JOBS[video_id]
     final = cache_path(video_id)
     part = final + ".part"
     url = f"https://www.youtube.com/watch?v={video_id}"
+    last_error_info = None
     TRANSCODE_SEMAPHORE.acquire()
     try:
         for route in YTDL_ROUTES:
@@ -481,6 +838,7 @@ def run_prepare_job(video_id):
                     return
                 except Exception as e:
                     logger.warning("Route upstream failed for %s: %s", video_id, str(e)[:300])
+                    last_error_info = classify_prepare_error("", exception=e)
                     try:
                         os.remove(part)
                     except OSError:
@@ -518,8 +876,10 @@ def run_prepare_job(video_id):
                     return
                 err_line = next((l for l in err_text.splitlines() if "ERROR" in l), "")
                 logger.warning("Route %s produced no audio for %s: %s", route_label(route), video_id, err_line[:300])
+                last_error_info = classify_prepare_error(err_text)
             except Exception as e:
                 logger.warning("Route %s failed for %s: %s", route_label(route), video_id, e)
+                last_error_info = classify_prepare_error("", exception=e)
             finally:
                 _kill(proc)
                 _kill(fetch)
@@ -530,7 +890,14 @@ def run_prepare_job(video_id):
                     os.remove(part)
                 except OSError:
                     pass
-        job.update(state="error", error="Could not fetch audio for this video")
+        if not last_error_info:
+            last_error_info = classify_prepare_error("")
+        job.update(
+            state="error",
+            error=last_error_info["error"],
+            category=last_error_info["category"],
+            cooldown=last_error_info["cooldown"]
+        )
     finally:
         TRANSCODE_SEMAPHORE.release()
         job["finished"] = time.time()
@@ -548,10 +915,37 @@ def prepare(video_id):
         if job and job["state"] == "working":
             return {"status": "working", "id": video_id, "bytes": job.get("bytes", 0),
                     "elapsed": int(time.time() - job["started"])}
-        if job and job["state"] == "error" and time.time() - job.get("finished", 0) < 20:
-            return {"status": "error", "id": video_id, "error": job.get("error", "failed")}
-        for vid in [v for v, j in JOBS.items() if j["state"] != "working"]:
-            JOBS.pop(vid, None)
+        if job and job["state"] == "error":
+            elapsed = time.time() - job.get("finished", 0)
+            cooldown = job.get("cooldown", DEFAULT_ERROR_COOLDOWN)
+            if elapsed < cooldown:
+                remaining = max(1, int(cooldown - elapsed))
+                return {
+                    "status": "error",
+                    "id": video_id,
+                    "error": job.get("error", "failed"),
+                    "category": job.get("category", "upstream"),
+                    "retry_after": remaining
+                }
+            # Cooldown expired: allow a clean retry
+            JOBS.pop(video_id, None)
+
+        # Check concurrency limit for new background prepare jobs
+        working_count = sum(1 for j in JOBS.values() if j.get("state") == "working")
+        if working_count >= MAX_PENDING_PREPARES:
+            return {
+                "status": "error",
+                "id": video_id,
+                "error": "Server is busy with other downloads, please try again shortly",
+                "category": "busy",
+                "retry_after": int(BUSY_RETRY_AFTER)
+            }
+
+        now = time.time()
+        for vid, j in list(JOBS.items()):
+            if j.get("state") != "working" and (now - j.get("finished", 0)) > 600:
+                JOBS.pop(vid, None)
+
         JOBS[video_id] = {"state": "working", "bytes": 0, "started": time.time()}
         prune_cache()
     threading.Thread(target=run_prepare_job, args=(video_id,), daemon=True).start()
@@ -579,11 +973,14 @@ class YtdlRequestHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", "default-src 'none'")
         self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
 
-    def _send_json(self, status_code, data):
+    def _send_json(self, status_code, data, extra_headers=None):
         body = json.dumps(data, ensure_ascii=False, indent=2).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        if extra_headers:
+            for k, v in extra_headers.items():
+                self.send_header(k, str(v))
         self._apply_security_headers()
         self.end_headers()
         try:
@@ -612,11 +1009,12 @@ class YtdlRequestHandler(BaseHTTPRequestHandler):
             self._send_json(200, {
                 "status": "ok",
                 "service": "switchu-ytdl",
-                "version": "1.1.0",
+                "version": "1.2.0",
                 "auth_enforced": bool(AUTH_CLIENT_KEY),
                 "ytdl_backend": YTDL_MODULE or "cli/innertube",
                 "routes": [route_label(r) for r in YTDL_ROUTES],
-                "cookies": cookies_usable()
+                "cookies": cookies_usable(),
+                "search_metrics": get_search_metrics()
             })
             return
 
@@ -641,12 +1039,8 @@ class YtdlRequestHandler(BaseHTTPRequestHandler):
             except ValueError:
                 limit = 20
 
-            items = search_innertube(query, limit)
-            self._send_json(200, {
-                "query": query,
-                "count": len(items),
-                "items": items
-            })
+            status_code, data = search_youtube(query, limit)
+            self._send_json(status_code, data)
             return
 
         # Stream resolution endpoint: /api/stream?id=<video_id>
@@ -668,7 +1062,14 @@ class YtdlRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "Invalid or missing 'id' parameter (must be 11 characters alphanumeric)"})
                 return
             info = prepare(vid)
-            self._send_json(502 if info["status"] == "error" else 200, info)
+            if info.get("status") == "error":
+                status_code = 503 if info.get("category") == "busy" else 502
+                extra_headers = {}
+                if "retry_after" in info:
+                    extra_headers["Retry-After"] = str(info["retry_after"])
+                self._send_json(status_code, info, extra_headers=extra_headers)
+            else:
+                self._send_json(200, info)
             return
 
         # Download stream endpoint: /api/download?id=<video_id>
@@ -678,25 +1079,53 @@ class YtdlRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(400, {"error": "Invalid or missing 'id' parameter (must be 11 characters alphanumeric)"})
                 return
 
-            # Prepared track: serve the cached file at full speed.
+            # Prepared track: serve the cached file at full speed (with HTTP Range support).
             cached = cache_path(vid)
             if os.path.isfile(cached):
                 try:
                     size = os.path.getsize(cached)
+                    range_header = self.headers.get("Range")
+                    start = 0
+                    end = size - 1
+                    status_code = 200
+                    if range_header and range_header.startswith("bytes="):
+                        ranges = range_header[6:].split("-")
+                        try:
+                            if ranges[0]:
+                                start = int(ranges[0])
+                            if len(ranges) > 1 and ranges[1]:
+                                end = int(ranges[1])
+                            if 0 <= start <= end and end < size:
+                                status_code = 206
+                            else:
+                                start = 0
+                                end = size - 1
+                        except ValueError:
+                            start = 0
+                            end = size - 1
+
+                    content_length = end - start + 1
                     with open(cached, "rb") as f:
-                        self.send_response(200)
+                        self.send_response(status_code)
                         self.send_header("Content-Type", "audio/mpeg")
-                        self.send_header("Content-Length", str(size))
+                        self.send_header("Accept-Ranges", "bytes")
+                        self.send_header("Content-Length", str(content_length))
+                        if status_code == 206:
+                            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                         self.send_header("Content-Disposition", f'attachment; filename="{vid}.mp3"')
                         self._apply_security_headers()
                         self.end_headers()
                         if self.command != "HEAD":
-                            while True:
-                                chunk = f.read(262144)
+                            f.seek(start)
+                            remaining = content_length
+                            while remaining > 0:
+                                chunk_size = min(262144, remaining)
+                                chunk = f.read(chunk_size)
                                 if not chunk:
                                     break
                                 self.wfile.write(chunk)
-                    logger.info("Served cached %s (%d bytes)", vid, size)
+                                remaining -= len(chunk)
+                    logger.info("Served cached %s (bytes %d-%d/%d)", vid, start, end, size)
                 except (BrokenPipeError, ConnectionResetError):
                     logger.info("Client disconnected during cached download for %s", vid)
                 return

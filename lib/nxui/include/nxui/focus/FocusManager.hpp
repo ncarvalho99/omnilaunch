@@ -50,6 +50,7 @@ public:
     // Common state
     void setFocus(int index);
     void setFocus(Widget* target);
+    void clearFocus();
     int  focusIndex()   const { return m_index; }
     Widget* current()   const;
 

@@ -23,10 +23,27 @@ SteamGridDbBackdrop::SteamGridDbBackdrop(nxui::GpuDevice& gpu,
     m_fade.setImmediate(1.f);
 }
 
+SteamGridDbBackdrop::~SteamGridDbBackdrop() {
+    cancel();
+}
+
+void SteamGridDbBackdrop::cancel() {
+    if (m_pendingDecode) {
+        if (m_pendingDecode->state)
+            m_pendingDecode->state->cancelled.store(true);
+        if (m_pendingDecode->future.valid()) {
+            try {
+                m_pendingDecode->future.wait();
+            } catch (...) {}
+        }
+        m_pendingDecode.reset();
+    }
+}
+
 void SteamGridDbBackdrop::setEnabled(bool enabled) {
     m_enabled = enabled;
-    if (!enabled && m_pendingDecode && m_pendingDecode->state)
-        m_pendingDecode->state->cancelled.store(true);
+    if (!enabled)
+        cancel();
     setVisible(enabled);
 }
 
@@ -252,7 +269,7 @@ void SteamGridDbBackdrop::startPendingDecode(std::uint64_t titleId) {
 
     auto work = [state, titleId]() {
         const auto started = std::chrono::steady_clock::now();
-        if (titleId != 0) {
+        if (titleId != 0 && !state->cancelled.load()) {
             // Fixed canvases let both double-buffer slots reuse their existing
             // MemBlocks. Variable source dimensions previously triggered a
             // free + waitIdle on the render thread during focus changes.
@@ -261,12 +278,12 @@ void SteamGridDbBackdrop::startPendingDecode(std::uint64_t titleId) {
             const std::string heroSource = !manualPath.empty()
                 ? manualPath
                 : (SteamGridDbManager::hasArtwork(titleId) ? SteamGridDbManager::heroPath(titleId) : std::string());
-            if (!heroSource.empty()) {
+            if (!heroSource.empty() && !state->cancelled.load()) {
                 state->artwork.hero = decodeImage(heroSource, 1280, 720, true);
             }
             if (!state->cancelled.load() && SteamGridDbManager::hasArtwork(titleId)) {
                 state->artwork.logo = decodeImage(
-                    SteamGridDbManager::logoPath(titleId), 640, 180, false);
+                    SteamGridDbManager::validLogoPath(titleId), 640, 180, false);
             }
         }
         state->artwork.decodeMilliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(

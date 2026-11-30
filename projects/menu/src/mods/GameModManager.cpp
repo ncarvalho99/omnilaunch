@@ -4,6 +4,7 @@
 #include <switchu/fs_remove.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <system_error>
 
 namespace mods {
@@ -11,6 +12,11 @@ namespace {
 
 std::filesystem::path titleRoot(std::uint64_t titleId) {
     return std::filesystem::path("sdmc:/atmosphere/contents") / fmt::format("{:016X}", titleId);
+}
+
+bool safeName(const std::string& name) {
+    return !name.empty() && name != "." && name != ".." &&
+        name.find('/') == std::string::npos && name.find('\\') == std::string::npos;
 }
 
 bool isWithin(const std::filesystem::path& child, const std::filesystem::path& parent) {
@@ -34,7 +40,16 @@ void scanDirectory(std::vector<Entry>& out, const std::filesystem::path& path,
         if (ec) break;
         const auto name = item.path().filename().string();
         if (name.empty() || name[0] == '.') continue;
-        out.push_back({name, kind, enabled, item.path()});
+        // This is cheat-manager state, not a cheat collection or a mod.
+        if (kind == Kind::Cheats) {
+            std::string lower = name;
+            std::transform(lower.begin(), lower.end(), lower.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            if (lower == "toggles.txt") continue;
+        }
+        std::error_code typeError;
+        const bool regularFile = item.is_regular_file(typeError) && !typeError;
+        out.push_back({name, kind, enabled, item.path(), regularFile});
     }
 }
 
@@ -54,8 +69,11 @@ const char* GameModManager::kindDirectory(Kind kind) {
 }
 
 std::vector<Entry> GameModManager::scan(std::uint64_t titleId) {
+    return scanRoot(titleRoot(titleId));
+}
+
+std::vector<Entry> GameModManager::scanRoot(const std::filesystem::path& root) {
     std::vector<Entry> entries;
-    const auto root = titleRoot(titleId);
     for (const auto kind : {Kind::Romfs, Kind::Exefs, Kind::Cheats}) {
         const auto directory = kindDirectory(kind);
         scanDirectory(entries, root / directory, kind, true);
@@ -71,7 +89,7 @@ std::vector<Entry> GameModManager::scan(std::uint64_t titleId) {
 
 Result GameModManager::toggle(const Entry& entry) {
     std::error_code ec;
-    if (entry.name.empty() || !std::filesystem::exists(entry.path, ec) || ec)
+    if (!safeName(entry.name) || !std::filesystem::exists(entry.path, ec) || ec)
         return fail(ec);
 
     // Compute the title root from the canonical layout, rather than accepting
@@ -106,7 +124,7 @@ Result GameModManager::toggle(const Entry& entry) {
 
 Result GameModManager::remove(const Entry& entry) {
     std::error_code ec;
-    if (entry.name.empty() || !std::filesystem::exists(entry.path, ec) || ec)
+    if (!safeName(entry.name) || !std::filesystem::exists(entry.path, ec) || ec)
         return fail(ec);
     auto path = entry.path.lexically_normal();
     std::filesystem::path root;
@@ -119,7 +137,11 @@ Result GameModManager::remove(const Entry& entry) {
             break;
         }
     }
-    if (!isWithin(path, root)) return {false, "unsafe mod path"};
+    const auto kind = std::filesystem::path(kindDirectory(entry.kind));
+    const auto expected = entry.enabled ? root / kind / entry.name
+                                        : root / ".switchu-disabled" / kind / entry.name;
+    if (!isWithin(path, root) || path != expected.lexically_normal())
+        return {false, "unsafe mod path"};
     // Same POSIX walk the themes use. std::filesystem::remove_all does not work
     // against fsdev paths here -- it left theme folders on the card while
     // reporting through an error code nobody read, and this was the twin of

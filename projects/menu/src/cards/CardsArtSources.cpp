@@ -1,3 +1,5 @@
+#include <nxui/core/ImageDecode.hpp>
+#include <nxui/third_party/stb/stb_image.h>
 #include "cards/CardsArtSources.hpp"
 
 #include "cards/GameTdbIndex.hpp"
@@ -20,7 +22,7 @@ constexpr const char* kCoversDir = "sdmc:/config/OmniLaunch/covers";
 constexpr const char* kSgdbDir = "sdmc:/config/OmniLaunch/steamgriddb";
 std::atomic<std::uint64_t> s_tempCounter{0};
 
-bool isRegularFile(const std::string& path) {
+[[maybe_unused]] bool isRegularFile(const std::string& path) {
     struct stat st{};
     return !path.empty() && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
 }
@@ -41,13 +43,14 @@ bool isPictureData(const std::vector<std::uint8_t>& bytes) {
     return isPictureData(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
 }
 
-bool atomicWrite(const std::string& destPath, const std::vector<std::uint8_t>& bytes) {
+bool atomicStageWithBackup(const std::string& destPath, const std::vector<std::uint8_t>& bytes,
+                           SteamGridDbManager::ArtworkPublicationBackup& pub) {
     if (destPath.empty() || bytes.empty())
         return false;
     std::error_code ec;
     const std::filesystem::path p(destPath);
     std::filesystem::create_directories(p.parent_path(), ec);
-    const std::string tmpPath = destPath + ".tmp." + std::to_string(++s_tempCounter);
+    const std::string tmpPath = destPath + ".cards.staged." + std::to_string(++s_tempCounter);
     {
         std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
         if (!out.is_open())
@@ -60,16 +63,43 @@ bool atomicWrite(const std::string& destPath, const std::vector<std::uint8_t>& b
             return false;
         }
     }
+    const bool targetExists = std::filesystem::exists(destPath, ec);
+    const std::string bak = destPath + ".bak";
+    pub.destination = destPath;
+    pub.bak = bak;
+    pub.backupActive = false;
+    pub.destinationPublished = false;
+
+    if (targetExists) {
+        std::error_code bakEc;
+        std::filesystem::remove(bak, bakEc);
+        std::filesystem::rename(destPath, bak, bakEc);
+        if (bakEc) {
+            std::filesystem::remove(tmpPath, ec);
+            return false;
+        }
+        pub.backupActive = true;
+    }
+    ec.clear();
     std::filesystem::rename(tmpPath, destPath, ec);
     if (ec) {
-        std::error_code ec2;
-        std::filesystem::remove(destPath, ec2);
-        std::filesystem::rename(tmpPath, destPath, ec);
-    }
-    if (ec) {
+        if (pub.backupActive) {
+            std::error_code rstEc;
+            std::filesystem::rename(bak, destPath, rstEc);
+            pub.backupActive = false;
+        }
         std::filesystem::remove(tmpPath, ec);
         return false;
     }
+    pub.destinationPublished = true;
+    return true;
+}
+
+bool atomicWrite(const std::string& destPath, const std::vector<std::uint8_t>& bytes) {
+    SteamGridDbManager::ArtworkPublicationBackup pub;
+    if (!atomicStageWithBackup(destPath, bytes, pub))
+        return false;
+    pub.commit();
     return true;
 }
 
@@ -118,78 +148,103 @@ std::string CardsArtSources::logoDestination(std::uint64_t titleId) {
 }
 
 bool CardsArtSources::hasCover(std::uint64_t titleId) {
-    return isRegularFile(coverDestination(titleId));
+    const auto st = SteamGridDbManager::probeArtwork(coverDestination(titleId), SteamGridDbManager::ArtworkKind::Cover);
+    return st == SteamGridDbManager::ArtworkStatus::Valid || st == SteamGridDbManager::ArtworkStatus::Deferred;
 }
 
 bool CardsArtSources::hasHero(std::uint64_t titleId) {
-    return isRegularFile(heroDestination(titleId));
+    const auto st = SteamGridDbManager::probeArtwork(heroDestination(titleId), SteamGridDbManager::ArtworkKind::Hero);
+    return st == SteamGridDbManager::ArtworkStatus::Valid || st == SteamGridDbManager::ArtworkStatus::Deferred;
 }
 
 bool CardsArtSources::hasLogo(std::uint64_t titleId) {
-    return isRegularFile(logoDestination(titleId));
+    const auto st = SteamGridDbManager::probeArtwork(logoDestination(titleId), SteamGridDbManager::ArtworkKind::Logo);
+    return st == SteamGridDbManager::ArtworkStatus::Valid || st == SteamGridDbManager::ArtworkStatus::Deferred;
 }
 
 bool CardsArtSources::saveCover(std::uint64_t titleId, const std::vector<std::uint8_t>& bytes) {
     if (!isPictureData(bytes))
         return false;
-    return atomicWrite(coverDestination(titleId), bytes);
+    SteamGridDbManager::TitleGuard guard(titleId);
+    if (!atomicWrite(coverDestination(titleId), bytes))
+        return false;
+    SteamGridDbManager::mutateMetadata(titleId, [titleId](nlohmann::json& meta) {
+        meta["titleId"] = titleId;
+        meta["cover"] = true;
+        if (meta.contains("matcherVersion") && meta.value("matcherVersion", 0) < SteamGridDbManager::kMatcherVersion) {
+            meta.erase("steamGridDbGameId");
+            meta.erase("steamGridDbName");
+            meta.erase("steamGridDbQuery");
+        }
+        meta["matcherVersion"] = SteamGridDbManager::kMatcherVersion;
+        return true;
+    });
+    SteamGridDbManager::advanceBindingGeneration(titleId);
+    return true;
 }
 
 bool CardsArtSources::saveHero(std::uint64_t titleId, const std::vector<std::uint8_t>& bytes) {
     if (!isPictureData(bytes))
         return false;
+    int w = 0, h = 0, comp = 0;
+    if (stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &comp)) {
+        if (!nxui::image::sizeAllowed(w, h, "hero"))
+            return false;
+    }
+    SteamGridDbManager::TitleGuard guard(titleId);
     const std::string path = heroDestination(titleId);
     if (!atomicWrite(path, bytes))
         return false;
     steamgriddb::artwork::remove(path, 1280, 720);
     steamgriddb::artwork::prepare(path, 1280, 720, true);
-    try {
-        const std::string metaPath = titleDir(titleId) + "/metadata.json";
-        nlohmann::json meta;
-        if (std::filesystem::exists(metaPath)) {
-            std::ifstream in(metaPath);
-            in >> meta;
-        }
+    SteamGridDbManager::mutateMetadata(titleId, [titleId](nlohmann::json& meta) {
         meta["titleId"] = titleId;
         meta["hero"] = true;
-        meta["matcherVersion"] = 2; // kMatcherVersion in SteamGridDbManager
-        std::ofstream out(metaPath, std::ios::trunc);
-        if (out.is_open())
-            out << meta.dump(2);
-    } catch (...) {
-    }
+        if (meta.contains("matcherVersion") && meta.value("matcherVersion", 0) < SteamGridDbManager::kMatcherVersion) {
+            meta.erase("steamGridDbGameId");
+            meta.erase("steamGridDbName");
+            meta.erase("steamGridDbQuery");
+        }
+        meta["matcherVersion"] = SteamGridDbManager::kMatcherVersion;
+        return true;
+    });
+    SteamGridDbManager::advanceBindingGeneration(titleId);
     return true;
 }
 
 bool CardsArtSources::saveLogo(std::uint64_t titleId, const std::vector<std::uint8_t>& bytes) {
     if (!isPictureData(bytes))
         return false;
+    int w = 0, h = 0, comp = 0;
+    if (stbi_info_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &comp)) {
+        if (!nxui::image::sizeAllowed(w, h, "logo"))
+            return false;
+    }
+    SteamGridDbManager::TitleGuard guard(titleId);
     const std::string path = logoDestination(titleId);
     if (!atomicWrite(path, bytes))
         return false;
     steamgriddb::artwork::remove(path, 640, 180);
     steamgriddb::artwork::prepare(path, 640, 180, false);
-    try {
-        const std::string metaPath = titleDir(titleId) + "/metadata.json";
-        nlohmann::json meta;
-        if (std::filesystem::exists(metaPath)) {
-            std::ifstream in(metaPath);
-            in >> meta;
-        }
+    SteamGridDbManager::mutateMetadata(titleId, [titleId](nlohmann::json& meta) {
         meta["titleId"] = titleId;
         meta["logo"] = true;
-        meta["matcherVersion"] = 2;
-        std::ofstream out(metaPath, std::ios::trunc);
-        if (out.is_open())
-            out << meta.dump(2);
-    } catch (...) {
-    }
+        if (meta.contains("matcherVersion") && meta.value("matcherVersion", 0) < SteamGridDbManager::kMatcherVersion) {
+            meta.erase("steamGridDbGameId");
+            meta.erase("steamGridDbName");
+            meta.erase("steamGridDbQuery");
+        }
+        meta["matcherVersion"] = SteamGridDbManager::kMatcherVersion;
+        return true;
+    });
+    SteamGridDbManager::advanceBindingGeneration(titleId);
     return true;
 }
 
 void CardsArtSources::forgetArt(std::uint64_t titleId) {
     if (titleId == 0)
         return;
+    SteamGridDbManager::TitleGuard guard(titleId);
     std::error_code ec;
     std::filesystem::remove(coverDestination(titleId), ec);
     ec.clear();
@@ -203,7 +258,7 @@ void CardsArtSources::forgetArt(std::uint64_t titleId) {
     ec.clear();
     std::filesystem::remove(logo + ".640x180.rgba-cache", ec);
     ec.clear();
-    std::filesystem::remove(titleDir(titleId) + "/metadata.json", ec);
+    SteamGridDbManager::clearMetadata(titleId);
 }
 
 std::vector<std::uint8_t> CardsArtSources::fetchGametdbCover(net::NetService& net,
@@ -256,9 +311,11 @@ SteamGridDbManager::BrowseResult CardsArtSources::browseAll(
     std::uint64_t titleId,
     const std::string& title,
     const std::string& query,
-    SteamGridDbManager::ArtworkKind kind) {
+    SteamGridDbManager::ArtworkKind kind,
+    const std::string& fallbackTitle) {
     (void)net; // future net use for direct custom scraping if required
-    auto res = SteamGridDbManager::browse(apiKey, titleId, title, query, kind);
+    const std::string effFallback = !query.empty() ? query : fallbackTitle;
+    auto res = SteamGridDbManager::browse(apiKey, titleId, title, effFallback, kind);
 
     // Prepend GameTDB and nlib candidates for Covers and Heroes
     if (kind == SteamGridDbManager::ArtworkKind::Cover) {
@@ -346,40 +403,83 @@ bool CardsArtSources::applyCandidate(
     if (onProgress)
         onProgress("Saving artwork...", 0.70f);
 
-    bool saved = false;
-    if (browse.kind == SteamGridDbManager::ArtworkKind::Cover) {
-        saved = saveCover(browse.titleId, bytes);
-    } else if (browse.kind == SteamGridDbManager::ArtworkKind::Hero) {
-        saved = saveHero(browse.titleId, bytes);
-    } else if (browse.kind == SteamGridDbManager::ArtworkKind::Logo) {
-        saved = saveLogo(browse.titleId, bytes);
+    SteamGridDbManager::TitleGuard titleGuard(browse.titleId);
+    if (SteamGridDbManager::currentBindingGeneration(browse.titleId) != browse.bindingGeneration) {
+        return false; // Generation mismatch: newer user action intervened, do NOT overwrite destination!
     }
 
-    if (saved) {
-        try {
-            std::filesystem::path p(titleDir(browse.titleId) + "/metadata.json");
-            nlohmann::json meta;
-            if (std::filesystem::exists(p)) {
-                std::ifstream in(p);
-                in >> meta;
-            }
-            meta["titleId"] = browse.titleId;
-            meta["title"] = browse.title;
-            const char* idKey = browse.kind == SteamGridDbManager::ArtworkKind::Hero ? "selectedHeroId"
-                              : browse.kind == SteamGridDbManager::ArtworkKind::Logo ? "selectedLogoId"
-                              : "selectedCoverId";
-            meta[idKey] = candidate.id;
-            meta["matcherVersion"] = 2;
-            std::ofstream out(p, std::ios::trunc);
-            if (out.is_open())
-                out << meta.dump(2);
-        } catch (...) {
+    SteamGridDbManager::ArtworkPublicationBackup pub;
+    std::string destPath;
+    if (browse.kind == SteamGridDbManager::ArtworkKind::Cover) {
+        destPath = coverDestination(browse.titleId);
+    } else if (browse.kind == SteamGridDbManager::ArtworkKind::Hero) {
+        destPath = heroDestination(browse.titleId);
+    } else if (browse.kind == SteamGridDbManager::ArtworkKind::Logo) {
+        destPath = logoDestination(browse.titleId);
+    }
+    if (destPath.empty() || !atomicStageWithBackup(destPath, bytes, pub)) {
+        return false;
+    }
+
+    const char* idKey = browse.kind == SteamGridDbManager::ArtworkKind::Hero ? "selectedHeroId"
+                      : browse.kind == SteamGridDbManager::ArtworkKind::Logo ? "selectedLogoId"
+                      : "selectedCoverId";
+    const char* flag = browse.kind == SteamGridDbManager::ArtworkKind::Hero ? "hero"
+                     : browse.kind == SteamGridDbManager::ArtworkKind::Logo ? "logo"
+                     : "cover";
+
+    const long long effectiveGameId = candidate.gameId > 0 ? candidate.gameId : browse.gameId;
+    const std::string effectiveGameName = !candidate.gameName.empty() ? candidate.gameName : browse.gameName;
+    const float effectiveScore = candidate.matchScore > 0.f ? candidate.matchScore : browse.matchScore;
+
+    const bool metaOk = SteamGridDbManager::mutateMetadataIfGeneration(browse.titleId, browse.bindingGeneration, [&](nlohmann::json& meta) {
+        meta["titleId"] = browse.titleId;
+        if (!browse.title.empty()) meta["title"] = browse.title;
+        meta[idKey] = candidate.id;
+        meta[flag] = true;
+        if (browse.kind == SteamGridDbManager::ArtworkKind::Logo) {
+            meta["logoGameId"] = effectiveGameId;
         }
+
+        if (meta.contains("matcherVersion") && meta.value("matcherVersion", 0) < SteamGridDbManager::kMatcherVersion) {
+            meta.erase("steamGridDbGameId");
+            meta.erase("steamGridDbName");
+            meta.erase("steamGridDbQuery");
+        }
+
+        // Only bind provider gameId if candidate is an authentic SteamGridDB candidate (not GameTDB or custom)
+        if (effectiveGameId > 0 && candidate.id < 9000000LL && effectiveScore >= 0.35f) {
+            meta["steamGridDbGameId"] = effectiveGameId;
+            if (!effectiveGameName.empty()) meta["steamGridDbName"] = effectiveGameName;
+            if (!browse.query.empty()) meta["steamGridDbQuery"] = browse.query;
+            meta["matcherVersion"] = SteamGridDbManager::kMatcherVersion;
+            meta["matchScore"] = effectiveScore;
+        } else if (!meta.contains("matcherVersion") || meta.value("matcherVersion", 0) < SteamGridDbManager::kMatcherVersion) {
+            meta["matcherVersion"] = SteamGridDbManager::kMatcherVersion;
+        }
+        return true;
+    }, /*advanceGeneration=*/true);
+
+    if (!metaOk) {
+        std::string rbErr;
+        if (!pub.rollback(&rbErr)) {
+            DebugLog::log("[cards] rollback failed after metadata refusal: %s", rbErr.c_str());
+        }
+        return false;
+    }
+    pub.commit();
+
+    if (browse.kind == SteamGridDbManager::ArtworkKind::Hero) {
+        steamgriddb::artwork::remove(destPath, 1280, 720);
+        steamgriddb::artwork::prepare(destPath, 1280, 720, true);
+    } else if (browse.kind == SteamGridDbManager::ArtworkKind::Logo) {
+        steamgriddb::artwork::remove(destPath, 640, 180);
+        steamgriddb::artwork::prepare(destPath, 640, 180, false);
     }
 
     if (onProgress)
         onProgress("Artwork applied", 1.0f);
-    return saved;
+    return true;
 }
 
 CardsArtSources::SingleTitleResult CardsArtSources::downloadTitleArt(
@@ -390,7 +490,8 @@ CardsArtSources::SingleTitleResult CardsArtSources::downloadTitleArt(
     bool boxArt,
     bool titlePics,
     bool force,
-    const std::atomic<bool>* cancel) {
+    const std::atomic<bool>* cancel,
+    const std::string& fallbackTitle) {
     SingleTitleResult result;
     if (titleId == 0)
         return result;
@@ -444,7 +545,7 @@ CardsArtSources::SingleTitleResult CardsArtSources::downloadTitleArt(
     if (titlePics && !apiKey.empty() && (force || !hasLogo(titleId))) {
         if (!cancel || !cancel->load(std::memory_order_acquire)) {
             try {
-                auto browse = SteamGridDbManager::browse(apiKey, titleId, title, title,
+                auto browse = SteamGridDbManager::browse(apiKey, titleId, title, fallbackTitle,
                                                          SteamGridDbManager::ArtworkKind::Logo);
                 if (!browse.candidates.empty()) {
                     result.logo = applyCandidate(net, browse, browse.candidates.front(), cancel);
@@ -467,7 +568,8 @@ void CardsArtSources::runSaveAll(
     std::atomic<int>& done,
     std::atomic<int>& total,
     std::atomic<int>& saved,
-    std::atomic<bool>& stop) {
+    std::atomic<bool>& stop,
+    const std::string& language) {
     std::vector<AppEntry> eligible;
     for (const auto& a : apps) {
         if (a.titleId != 0 && a.isApplication())
@@ -480,8 +582,10 @@ void CardsArtSources::runSaveAll(
     for (const auto& app : eligible) {
         if (stop.load(std::memory_order_acquire))
             break;
-        auto r = downloadTitleArt(net, apiKey, app.titleId, app.steamGridDbTitle(),
-                                  boxArt, titlePics, forceAll, &stop);
+        const auto queries = app.steamGridDbQueries(language);
+        auto r = downloadTitleArt(net, apiKey, app.titleId, queries.first,
+                                  boxArt, titlePics, forceAll, &stop,
+                                  queries.second);
         if (r.cover || r.hero || r.logo)
             saved.fetch_add(1, std::memory_order_relaxed);
         done.fetch_add(1, std::memory_order_release);

@@ -1,6 +1,6 @@
 #pragma once
 // Retry policy for NetService requests (HomeNX G1, C-NET-1). Pure; covered by
-// tests/net_test.cpp.
+// network unit tests.
 
 #include <algorithm>
 #include <cstdint>

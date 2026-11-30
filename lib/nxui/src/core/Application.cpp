@@ -90,12 +90,20 @@ bool Application::initialize() {
     // Present one clean frame immediately so that stale framebuffer
     // content from a previous process is never visible on screen.
     // Activities may replace the default black with a leave-frame splash.
-    m_gpu.beginFrame();
+    if (m_gpu.beginFrame() < 0) {
+        m_gpuFaulted = true;
+        std::fprintf(stderr, "[Application] GPU queue faulted before the first frame\n");
+        return false;
+    }
     m_renderer->beginFrame();
     if (m_activity)
         m_activity->presentInitialFrame(*m_renderer);
     m_renderer->endFrame();
-    m_gpu.endFrame();
+    if (!m_gpu.endFrame()) {
+        m_gpuFaulted = true;
+        std::fprintf(stderr, "[Application] GPU failed to present the initial frame\n");
+        return false;
+    }
     m_initializeTrace.blankFrameTick = armGetSystemTick();
 
     if (m_activity) {
@@ -318,15 +326,31 @@ void Application::run() {
         m_lastFrameSeconds = dt;
         if (dt > 0.1f) dt = 0.016f;
 
+        if (m_gpu.pollQueueFault("before-input-update")) {
+            if (m_logSink) m_logSink("[nxui] GPU queue fault before input/update");
+            m_gpuFaulted = true;
+            m_running = false;
+            break;
+        }
         m_input.update();
         if (m_firstInputTick == 0)
             m_firstInputTick = armGetSystemTick();
         dispatchInput();
         trace.inputEnd = armGetSystemTick();
+        if (m_gpu.pollQueueFault("after-input")) {
+            m_gpuFaulted = true;
+            m_running = false;
+            break;
+        }
 
         if (m_activity) {
             m_activity->onUpdate(dt);
             trace.updateEnd = armGetSystemTick();
+            if (m_gpu.pollQueueFault("after-activity-update")) {
+                m_gpuFaulted = true;
+                m_running = false;
+                break;
+            }
             // An exit requested this frame (a launch or resume hands the
             // console over) wins over a queued activity change: the change is
             // dropped rather than creating an activity that is destroyed at once.
@@ -336,8 +360,18 @@ void Application::run() {
                 m_running = false;
                 break;
             }
+            if (m_gpu.pollQueueFault("after-activity-change")) {
+                m_gpuFaulted = true;
+                m_running = false;
+                break;
+            }
             m_activity->m_rootBox->update(dt);
             trace.widgetsEnd = armGetSystemTick();
+            if (m_gpu.pollQueueFault("after-widget-update")) {
+                m_gpuFaulted = true;
+                m_running = false;
+                break;
+            }
 
             if (m_renderEnabled) {
                 // Static menus do not need a full GPU submission at 60 Hz.
@@ -351,23 +385,46 @@ void Application::run() {
                         continue;
                     }
                 }
-                m_gpu.beginFrame();
-                if (m_gpu.isQueueInError()) {
-                    // The GPU queue has faulted irrecoverably. Break out of
-                    // the run loop so the process exits cleanly: the daemon
-                    // will relaunch the menu rather than crash inside deko3d.
+                if (m_gpu.beginFrame() < 0 || m_gpu.isQueueInError()) {
+                    // The GPU queue has faulted irrecoverably. GpuDevice has
+                    // already stopped issuing queue calls (each of which would
+                    // abort the process inside deko3d); leave the loop so the
+                    // caller can shut down in order and tell the daemon.
+                    if (m_logSink) m_logSink("[nxui] GPU queue fault: leaving the render loop");
+                    m_gpuFaulted = true;
                     m_running = false;
                     break;
                 }
                 trace.beginFrameEnd = armGetSystemTick();
                 m_renderer->beginFrame();
                 m_activity->m_rootBox->render(*m_renderer);
+                if (m_gpu.pollQueueFault("after-widget-render")) {
+                    m_gpuFaulted = true;
+                    m_running = false;
+                    break;
+                }
                 m_activity->onRender(*m_renderer);
                 trace.renderEnd = armGetSystemTick();
+                if (m_gpu.pollQueueFault("after-activity-render")) {
+                    m_gpuFaulted = true;
+                    m_running = false;
+                    break;
+                }
                 m_renderer->endFrame();
-                m_gpu.endFrame();
+                if (!m_gpu.endFrame()) {
+                    if (m_logSink) m_logSink("[nxui] GPU frame submission/presentation failed");
+                    m_gpuFaulted = true;
+                    m_running = false;
+                    break;
+                }
                 trace.endFrameEnd = armGetSystemTick();
                 if (m_firstFrameTick == 0 && m_firstInputTick != 0 && m_firstFrameCallback) {
+                    if (!m_gpu.confirmLastFrame()) {
+                        if (m_logSink) m_logSink("[nxui] first-frame GPU completion not confirmed");
+                        m_gpuFaulted = true;
+                        m_running = false;
+                        break;
+                    }
                     m_firstFrameTick = armGetSystemTick();
                     auto callback = std::move(m_firstFrameCallback);
                     callback(m_firstInputTick, m_firstFrameTick);

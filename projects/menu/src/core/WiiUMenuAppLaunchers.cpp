@@ -20,10 +20,12 @@
 #include <nxui/core/ThreadPool.hpp>
 #ifdef SWITCHU_MENU
 #include <switchu/sd_commit.hpp>
+#include <switchu/title_footprint.hpp>
 #endif
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 
 namespace {
@@ -135,9 +137,76 @@ void WiiUMenuApp::showHomebrewLaunchFailed() {
 #endif
 }
 
+void WiiUMenuApp::showSuspendedCloseDialog() {
+#ifdef SWITCHU_MENU
+    const auto suspended = m_launcher.suspendedTitleId();
+    if (!suspended || !m_dialog)
+        return;
+    auto& i18n = nxui::I18n::instance();
+    const AppEntry* host = m_model.findByTitleId(suspended);
+    char id[17];
+    std::snprintf(id, sizeof(id), "%016llX", static_cast<unsigned long long>(suspended));
+    const std::string hostName = host && !host->title.empty() ? host->title : id;
+    std::string initial = m_launcher.runningHomebrew();
+    if (initial.empty()) {
+        std::ifstream f("sdmc:/config/OmniLaunch/hbl_running.txt");
+        if (f.is_open()) {
+            std::getline(f, initial);
+            while (!initial.empty() && (initial.back() == '\r' || initial.back() == '\n'))
+                initial.pop_back();
+        }
+    }
+
+    std::string hbName;
+    if (!initial.empty()) {
+        hbName = switchu::titles::readNroNacpTitle(initial);
+        if (hbName.empty()) {
+            std::string stem = std::filesystem::path(initial).stem().string();
+            if (stem.size() > 3 && (stem.ends_with("-nx") || stem.ends_with("_nx")))
+                stem.resize(stem.size() - 3);
+            if (!stem.empty()) {
+                stem[0] = static_cast<char>(std::toupper(stem[0]));
+                for (size_t i = 1; i < stem.size(); ++i) {
+                    if (stem[i - 1] == '-' || stem[i - 1] == '_')
+                        stem[i] = static_cast<char>(std::toupper(stem[i]));
+                }
+                std::replace(stem.begin(), stem.end(), '-', ' ');
+                std::replace(stem.begin(), stem.end(), '_', ' ');
+            }
+            hbName = stem;
+        }
+    }
+
+    const bool isHb = !hbName.empty() || (suspended >> 56) == 0x05;
+    std::string titleText = isHb ? i18n.tr("cards.suspended_hb_title", "Homebrew suspended")
+                                 : i18n.tr("cards.suspended_title", "Software suspended");
+    std::string body;
+    if (isHb) {
+        const std::string displayName = !hbName.empty() ? hbName : hostName;
+        body = i18n.tr("suspended.homebrew", "Suspended homebrew: ") + displayName;
+        if (!hostName.empty() && hostName != displayName && (suspended >> 56) != 0x05) {
+            body += "\n" + i18n.tr("suspended.host_note", "(Host: ") + hostName + ")";
+        }
+    } else {
+        body = i18n.tr("suspended.active", "Suspended software: ") + hostName;
+    }
+    body += "\n" + i18n.tr("suspended.unsaved", "Unsaved progress will be lost if closed. Press HOME to resume instead.");
+
+    m_audio.playSfx(Sfx::ModalShow);
+    m_dialogReturnFocus = focusManager().current();
+    m_dialog->show(titleText, body,
+                   {{i18n.tr("button.cancel", "Cancel"), []() {}, true},
+                    {i18n.tr("button.close", "Close"), [this, suspended]() {
+                         if (m_launcher.suspendedTitleId() == suspended)
+                             m_launcher.terminateApplication();
+                     }, true}}, 0, {});
+    raiseOverlay(m_dialog);
+    focusManager().setFocus(m_dialog.get());
+#endif
+}
+
 void WiiUMenuApp::launchHomebrewNro(const std::string& path, const std::string& title) {
 #ifdef SWITCHU_MENU
-    auto& i18n = nxui::I18n::instance();
     const std::string running = m_launcher.runningHomebrew();
     if (m_launcher.suspendedTitleId() != 0 && running == path) {
         if (m_launcherScreen) m_launcherScreen->hide();
@@ -145,13 +214,7 @@ void WiiUMenuApp::launchHomebrewNro(const std::string& path, const std::string& 
         return;
     }
     if (m_launcher.suspendedTitleId() != 0) {
-        m_audio.playSfx(Sfx::ModalShow);
-        m_dialogReturnFocus = focusManager().current();
-        m_dialog->show(i18n.tr("cards.suspended_title", "Software suspended"),
-                       i18n.tr("browser.close_suspended", "Close the suspended software first."),
-                       {{i18n.tr("button.ok", "OK"), []() {}, true}});
-        raiseOverlay(m_dialog);
-        focusManager().setFocus(m_dialog.get());
+        showSuspendedCloseDialog();
         return;
     }
     DebugLog::log("[launcher-tile] homebrew -> %s", path.c_str());
@@ -194,7 +257,15 @@ void WiiUMenuApp::showHomebrewEntryOptions(const std::string& path, const std::s
                                    return;
                                }
                                std::error_code ec;
-                               const bool ok = std::filesystem::remove(path, ec) && !ec;
+                               std::filesystem::path p(path);
+                               std::string parent = p.parent_path().string();
+                               std::string grandparent = p.parent_path().parent_path().string();
+                               bool ok = false;
+                               if (grandparent == "sdmc:/switch" && !switchu::titles::isProtectedSwitchDir(p.parent_path().filename().string())) {
+                                   ok = switchu::removeRecursive(parent);
+                               } else {
+                                   ok = std::filesystem::remove(path, ec) && !ec;
+                               }
                                switchu::commitSdCard("classic homebrew delete");
                                DebugLog::log("[launcher-tile] delete %s: %s", path.c_str(), ok ? "ok" : "failed");
                                auto& t = nxui::I18n::instance();
@@ -390,13 +461,7 @@ void WiiUMenuApp::openSystemApplet(int tile) {
     auto& i18n = nxui::I18n::instance();
     if (m_launcher.suspendedTitleId() != 0) {
         // An applet over suspended software needs the daemon's applet queue.
-        m_audio.playSfx(Sfx::ModalShow);
-        m_dialogReturnFocus = focusManager().current();
-        raiseOverlay(m_dialog);
-        m_dialog->show(i18n.tr("cards.suspended_title", "Software suspended"),
-                       i18n.tr("browser.close_suspended", "Close the suspended software first."),
-                       {{i18n.tr("button.ok", "OK"), []() {}, true}});
-        focusManager().setFocus(m_dialog.get());
+        showSuspendedCloseDialog();
         return;
     }
     DebugLog::log("[launcher-tile] system applet %d", tile);

@@ -1,4 +1,13 @@
 {
+  "suspended": {
+    "active": "Suspended software: ",
+    "homebrew": "Suspended homebrew: ",
+    "host_note": "(Host: ",
+    "host": "Suspended host: ",
+    "initial": "Initially opened: ",
+    "chain_unknown": "The current homebrew may be different.",
+    "unsaved": "Unsaved progress will be lost if closed. Press HOME to resume instead."
+  },
   "notifications": {
     "title": "Notifications",
     "caught_up": "You're all caught up",
@@ -515,7 +524,9 @@
       "new_game_detected": "New game detected: ",
       "new_game_ask": "Would you like to check and download covers and artwork from SteamGridDB?",
       "new_games_detected": "new games or shortcuts detected.\n\nWould you like to check and download covers and artwork from SteamGridDB?",
-      "https_clock_hint": "HTTPS failed. If the console clock is wrong, fix it in Settings > System (Synchronize Clock via Internet, or set the date and time yourself)."
+      "https_clock_hint": "HTTPS failed. If the console clock is wrong, fix it in Settings > System (Synchronize Clock via Internet, or set the date and time yourself).",
+      "language": "Search language",
+      "language_desc": "Preferred language for SteamGridDB game title searches."
     },
     "controllers": {
       "test": "Test Input Devices",
@@ -635,6 +646,7 @@
       "uninstall_failed_files": "Some files could not be removed from the SD card.",
       "location_internal": "Internal",
       "location_sd": "microSD",
+      "location_usb": "USB Storage",
       "location_system": "System",
       "size_unknown": "Unknown size",
       "capacity": "Capacity",
@@ -957,6 +969,12 @@
     "uninstall": "Uninstall"
   },
   "themeshop": {
+    "banner": {
+      "icons_title": "Make OmniLaunch truly yours!",
+      "icons_subtitle": "Explore and customize with the best icon packs.",
+      "music_title": "Millions of songs at your fingertips!",
+      "music_subtitle": "Search, listen and enjoy!"
+    },
     "update_status": "Status",
     "update_install": "Install update",
     "update_restart": "Restart now",
@@ -1000,7 +1018,7 @@
     },
     "music": {
       "title": "Music & Soundtracks",
-      "subtitle": "Search YouTube and download custom BGM to SD card.",
+      "subtitle": "Your song library and search results.",
       "search_button": "Search YouTube",
       "search_title": "Search YouTube Music",
       "search_guide": "Type a song, artist or video title...",
@@ -1036,6 +1054,7 @@
       "finished_title": "Download Finished!",
       "finished_msg": "was successfully downloaded to your music library!\n\nWould you like to play it now?",
       "play_now": "Play Now",
+      "play_error": "Could not play track: not found in library.",
       "est_size": "Est. Size: ",
       "song_one": "song",
       "song_many": "songs",
@@ -1045,7 +1064,24 @@
       "status_downloaded": "Status: Saved in sdmc:/config/OmniLaunch/music/",
       "status_ready": "Status: Ready to download (.mp3)",
       "status_ready_play": "Status: Ready to play or delete",
-      "searching_for": "Looking for \"{query}\". Results appear here in a few seconds."
+      "searching_for": "Looking for \"{query}\". Results appear here in a few seconds.",
+      "filter_library": "Library",
+      "filter_results": "Results",
+      "filter_recent": "Recent",
+      "now_playing": "Playing",
+      "paused": "Paused",
+      "pause": "Pause",
+      "resume": "Resume",
+      "prev": "Previous song",
+      "next": "Next song",
+      "downloading_pct": "Downloading",
+      "est_size_short": "~",
+      "delete_confirm": "Press again to delete this song from the SD card.",
+      "delete_again": "Press again to delete",
+      "delete_failed": "The song could not be deleted.",
+      "search_failed": "The search could not be completed.",
+      "results_empty_title": "Search YouTube",
+      "results_empty_hint": "Press Search (or X) to find songs. They show up here."
     },
     "accessibility": {
       "fullscreen_preview": "Fullscreen preview",
@@ -1089,7 +1125,8 @@
       "theme_one": "theme",
       "theme_many": "themes",
       "to_download": "to download",
-      "on_card": "on the SD card"
+      "on_card": "on the SD card",
+      "available": "available"
     },
     "community": {
       "title": "Browse Community Themes",
@@ -1159,6 +1196,7 @@
       "next": "Next"
     },
     "page": {
+      "of": "of",
       "next": "Next",
       "prev": "Previous"
     },
@@ -1173,6 +1211,7 @@
     },
     "themes": {
       "title": "Themes",
+      "subtitle": "Customize your OmniLaunch appearance",
       "animated": "Animated",
       "static": "Static"
     },
@@ -1233,6 +1272,44 @@
     "gallery_empty": "No compatible artwork was found.",
     "gallery_fullscreen": "Fullscreen preview. Press B to return.",
     "gallery_apply_title": "Use this image?",
+    "gallery_apply_cover_button": "Use as game cover",
+    "gallery_apply_background_button": "Use as game background",
+    "gallery_covers_label": "Game covers",
+    "gallery_backgrounds_label": "Game backgrounds",
+    "gallery_explain": "Covers change the game's tile. Backgrounds change the wide artwork behind it.",
+    "gallery_customize": "Customize this game",
+    "gallery_applies_cover": "Changes the game's cover",
+    "gallery_applies_background": "Changes the wide artwork behind the game",
+    "gallery_current_cover": "Current cover",
+    "gallery_current_background": "Current background",
+    "gallery_state_default": "Default",
+    "gallery_state_custom": "Custom",
+    "gallery_preview_fullscreen": "Preview fullscreen",
+    "gallery_downloading": "Downloading original...",
+    "gallery_attribution": "Artwork: SteamGridDB",
+    "gallery_by": "by",
+    "artwork_title": "Active artwork",
+    "artwork_cover": "Game cover",
+    "artwork_background": "Game background",
+    "artwork_no_preview": "Using the system default",
+    "artwork_change_cover": "Change cover",
+    "artwork_change_background": "Change background",
+    "artwork_restore_cover": "Restore default cover",
+    "artwork_restore_background": "Restore default background",
+    "mods_selected_item": "Selected item",
+    "mods_cheats_item": "Item in cheats folder",
+    "mods_items": "Items",
+    "mods_kind_cheat_file": "Cheat file",
+    "mods_exefs_file": "ExeFS file",
+    "mods_cheat_build": "Cheat file - build",
+    "mods_definitions": "definitions",
+    "mods_total": "Total",
+    "mods_selected": "Selected mod",
+    "mods_action_enable": "Enable",
+    "mods_action_disable": "Disable",
+    "mods_restart_notice": "Restart the game to apply changes.",
+    "cheats_selected": "Selected cheat",
+    "cheats_build_switch": "Build",
     "gallery_apply_cover": "This image will be saved as this software's custom cover.",
     "gallery_apply_background": "This image will be saved as this software's custom background.",
     "gallery_apply": "Use image",
@@ -1245,8 +1322,10 @@
     "details_title": "Game details",
     "details_loading": "Loading game details...",
     "details_offline": "Online details are unavailable. Press A to try again.",
+    "details_retry": "Retry",
+    "details_read_more": "Read more",
     "details_no_online": "This title has no entry in the online catalogue.",
-    "non_game_options_body": "Homebrew and ports have no game details, artwork or mods to manage. Removing it is the only action available here.",
+    "non_game_options_body": "Homebrew applications have no game details, artwork or mods to manage.",
     "mark_as_game_port": "Mark as game port",
     "unmark_port": "Unmark port",
     "port_options": "Port options",
@@ -1330,6 +1409,7 @@
     "details_completion": "Main story",
     "details_completely": "Complete",
     "details_expand": "Expand image",
+    "details_user_score": "User",
     "details_actions": "Left and right to select gameplay art. A to expand. B to return.",
     "gallery_dimension": "Dimensions",
     "gallery_dimension_filter": "Change dimensions",
@@ -1356,9 +1436,29 @@
     "subtitle": "Checking metadata availability",
     "checking": "Checking...",
     "available": "Metadata available",
-    "unavailable": "Metadata unavailable"
+    "unavailable": "Metadata unavailable",
+    "no_metadata": "No metadata found",
+    "network_error": "Network error",
+    "complete": "Metadata availability check complete",
+    "name": {
+      "pc": "PC",
+      "playstation": "PlayStation",
+      "playstation-2": "PlayStation 2",
+      "playstation-3": "PlayStation 3",
+      "psp": "PSP",
+      "playstation-vita": "PS Vita",
+      "xbox": "Xbox",
+      "xbox-360": "Xbox 360",
+      "dreamcast": "Dreamcast",
+      "nintendo-64": "Nintendo 64",
+      "gamecube": "GameCube",
+      "wii": "Wii",
+      "nintendo-ds": "Nintendo DS",
+      "game-boy-advance": "Game Boy Advance"
+    }
   },
   "text_entry": {
+    "empty": "Start typing",
     "erase": "Erase",
     "full": "Maximum length reached",
     "hint": "A: type   B: erase   Y: shift   L/R: symbols   Plus: confirm   X: cancel",
@@ -1582,6 +1682,7 @@
     "play": "Play",
     "hint_close": "X  Close software",
     "suspended_title": "Software suspended",
+    "suspended_hb_title": "Homebrew suspended",
     "suspended_body": "Close the suspended software first (X on its card).",
     "wake_hint": "Press A to continue",
     "coming_soon": "Coming in a later update",
@@ -1876,6 +1977,11 @@
     "close_suspended": "Close the suspended software first."
   },
   "iconstore": {
+    "sort_popular": "Most popular",
+    "sort_recent": "Recently updated",
+    "sort_new": "Newest",
+    "sort_all": "All",
+    "sort_unavailable": "Unavailable",
     "loading": "Loading icon packs...",
     "downloading": "Downloading icons",
     "unpacking": "Installing icons",

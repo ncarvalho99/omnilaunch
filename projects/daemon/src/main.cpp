@@ -271,6 +271,10 @@ constexpr int kViewPollIntervalTicks = 200; // 2 seconds
 constexpr int kViewPollAttempts      = 6;   // observe settling without a storm
 static int  g_menuRelaunchCooldown = 0;
 static int  g_menuFastExitCount = 0;
+// Diagnostic monotonic ticks, daemon lifetime only; zero means not observed.
+static uint64_t g_diagLastWakeTick = 0;
+static uint64_t g_diagLastSleepTick = 0;
+static uint32_t g_diagWakeCount = 0;
 
 // Start-up crash-loop guard (switchu/boot_guard.hpp). g_guard mirrors
 // config/OmniLaunch/boot_guard.state; g_guardRun tracks the menu process that
@@ -755,6 +759,9 @@ static void restoreNormalPerformance(const char* source) {
 
     u32 before = 0;
     const Result beforeRc = readPerformanceConfiguration(apmSys.value, before);
+    if (R_SUCCEEDED(beforeRc) && !isBoostPerformanceConfiguration(before)) {
+        return;
+    }
     // apm:sys SetCpuBoostMode (cmd 6)
     const u32 mode = ApmCpuBoostMode_Normal;
     const Result setRc = serviceDispatchIn(&apmSys.value, 6, mode);
@@ -1093,6 +1100,9 @@ static void requestPowerStateChange(const char* source, bool reboot) {
 // and menu commands, so the wake notification never reached the menu and every
 // power action in the menu did nothing from then on.
 static void startSleepSequence(const char* source) {
+    g_diagLastSleepTick = armGetSystemTick();
+    switchu::FileLog::log("[diag-sleep] request_tick=%llu source=%s",
+                          (unsigned long long)g_diagLastSleepTick, source ? source : "?");
     uint8_t batteryPercent = 0xFF;
     PsmChargerType chargerType = (PsmChargerType)0xFF;
     const bool batteryValid = queryBatteryStatus(batteryPercent, chargerType);
@@ -1147,6 +1157,7 @@ static void startPowerSequence(const char* source, smi::SystemMessage action) {
     // writer before it sends the request.
     //
     stopControlCacheWorker();
+    switchu::daemon::config_backup::stopDeferredBackup();
     daemon::notifier::stop("power");
 
     // And then commit, which this deliberately did not do before.
@@ -1193,6 +1204,17 @@ static void startPowerSequence(const char* source, smi::SystemMessage action) {
 
 static void openMenuFromHome(const char* source) {
     const uint64_t homeTick = armGetSystemTick();
+    const auto elapsedMs = [homeTick](uint64_t previous) -> long long {
+        if (previous == 0 || homeTick < previous)
+            return -1;
+        return static_cast<long long>(armTicksToNs(homeTick - previous) / 1000000ULL);
+    };
+    switchu::FileLog::log("[diag-home] tick=%llu freq=%llu since_wake_ms=%lld since_sleep_request_ms=%lld wake_count=%u running=%d foreground=%d suspended=0x%016lX guard_stage=%u guard_fast=%u guard_safe_fast=%u",
+                          (unsigned long long)homeTick, (unsigned long long)armGetSystemTickFreq(),
+                          elapsedMs(g_diagLastWakeTick), elapsedMs(g_diagLastSleepTick), g_diagWakeCount,
+                          daemon::app::isRunning() ? 1 : 0, daemon::app::hasForeground() ? 1 : 0,
+                          daemon::app::suspendedTitleId(), static_cast<unsigned>(g_guard.stage),
+                          g_guard.fastExits, g_guard.safeFastExits);
     logHomeState(source, "request");
     cancelViewPolling("home");
 
@@ -1201,11 +1223,9 @@ static void openMenuFromHome(const char* source) {
             switchu::FileLog::log("[%s] HOME aborted: foreground request failed", source);
             return;
         }
-        // Forwarders and homebrew run as applications stay suspended like games,
-        // so they can be resumed (PoloNX #168 reverted the close-on-HOME of #161).
-        // The freeze #161 worked around, a menu that never comes up over a
-        // suspended forwarder, is handled by the menu-ready watchdog, which then
-        // closes the forwarder instead of resuming it.
+        // Forwarders and homebrew run as applications stay suspended like games.
+        // The menu-ready watchdog resumes the suspended application if HOME
+        // cannot initialize; it does not close a title without player consent.
         const auto status = buildSystemStatus(smi::MenuTransitionReason::HomeRequest,
                                               homeTick);
         switchu::FileLog::log("[%s] HOME launching MainMenu status.running=%d suspended=0x%016lX",
@@ -1396,6 +1416,12 @@ static void handleAppletMessages() {
         }
 
         case 26:
+        g_diagLastWakeTick = armGetSystemTick();
+        ++g_diagWakeCount;
+        switchu::FileLog::log("[diag-wake] tick=%llu count=%u running=%d foreground=%d suspended=0x%016lX",
+                              (unsigned long long)g_diagLastWakeTick, g_diagWakeCount,
+                              daemon::app::isRunning() ? 1 : 0, daemon::app::hasForeground() ? 1 : 0,
+                              daemon::app::suspendedTitleId());
         switchu::FileLog::log("[ae] -> Wakeup");
         g_batteryRefreshPending.store(true);
         if (daemon::app::isRunning() && !daemon::menu_la::isActive()) {
@@ -1755,12 +1781,7 @@ static void logApplicationResumeTrace(const Action& action,
     logMenuExitTrace(holderFinishedTick);
 }
 
-static void handleMenuCommand() {
-    if (!daemon::menu_la::isActive()) return;
-
-    AppletStorage st;
-    if (R_FAILED(daemon::menu_la::popStorage(&st))) return;
-
+static void processMenuStorage(AppletStorage& st) {
     smi::StorageReader reader(st);
     if (!reader.valid()) return;
 
@@ -2106,6 +2127,7 @@ static void handleMenuCommand() {
         g_lastMenuClosingTrace = reader.pop<smi::MenuClosingArgs>();
         g_lastMenuClosingReceiveTick = commandReceiveTick;
         g_guardRun.onClosing();
+        daemon::menu_la::setClosingSeenAtExit(true);
         switchu::FileLog::log("[smi] menu closing");
         break;
 
@@ -2121,6 +2143,15 @@ static void handleMenuCommand() {
     // Commands are one-way. Their sender observes only whether its outgoing
     // storage was accepted; launch completion and state changes arrive through
     // MenuMessage notifications. Do not allocate and enqueue an unread reply.
+}
+
+static void handleMenuCommand() {
+    if (!daemon::menu_la::isActive()) return;
+
+    AppletStorage st;
+    if (R_FAILED(daemon::menu_la::popStorage(&st))) return;
+
+    processMenuStorage(st);
 }
 
 static void recoverMenuAfterApplicationHandoffFailure(
@@ -2224,6 +2255,13 @@ static bool handleAction(Action& action) {
         }
 
         case ActionType::ResumeApplication: {
+            // A delayed recovery command must never resume a different title.
+            if (action.title_id != 0 &&
+                action.title_id != daemon::app::suspendedTitleId()) {
+                switchu::FileLog::log("[action] stale resume ignored: expected=0x%016lX current=0x%016lX",
+                                      action.title_id, daemon::app::suspendedTitleId());
+                return true;
+            }
             const uint64_t holderFinishedTick = daemon::menu_la::lastFinishedTick();
             daemon::app::ResumeTiming timing{};
             Result rc = daemon::app::resume(&timing
@@ -2492,11 +2530,30 @@ static uint64_t g_guardTestStartMs = 0;
 constexpr int kGuardRetryTicks = 3000;   // 30 s at the 10 ms main-loop tick
 static void guardFallBackToStock(const char* why) {
     using namespace switchu::boot_guard;
+    // A suspended title may contain unsaved work. Do not disable the override,
+    // restore files, or reboot merely because HOME recovery was exhausted.
+    // Resume the same title and leave the guard in Safe for the next request.
+    if (daemon::app::isRunning() && daemon::app::suspendedTitleId() != 0) {
+        const uint64_t titleId = daemon::app::suspendedTitleId();
+        g_guard.stage = Stage::Safe;
+        g_guard.inFlight = false;
+        g_guard.safeFastExits = kSafeExitsBeforeStock - 1;
+        guardPersist("suspended-app-preserved");
+        Action action{};
+        action.type = ActionType::ResumeApplication;
+        action.title_id = titleId;
+        action.commandReceivedTick = armGetSystemTick();
+        g_actionQueue.push_back(action);
+        g_menuRelaunchCooldown = kGuardRetryTicks;
+        switchu::FileLog::log("[guard] %s: preserving and resuming suspended app 0x%016lX", why, titleId);
+        return;
+    }
     // If this failure follows a launcher update, the previous version is the
     // right recovery, not stock qlaunch: put its files back and reboot into it.
     // The backup is consumed, so a second failure falls through to stock.
     if (switchu::daemon::update::backupPending()) {
         switchu::FileLog::log("[guard] %s: an update backup exists; rolling the update back first", why);
+        switchu::daemon::config_backup::stopDeferredBackup();
         const bool restored = switchu::daemon::update::rollbackUpdate();
         g_guard = State{};
         guardPersist("update-rollback");
@@ -2597,13 +2654,15 @@ static void guardHealthTick() {
                                   stageName(g_guard.stage));
             guardPersist("healthy");
         }
+        if (g_guard.stage == Stage::Normal) {
+            // A healthy menu on a freshly applied update means the update works.
+            if (switchu::daemon::update::backupPending()) {
+                switchu::daemon::update::acceptUpdate();
+            }
+            switchu::daemon::config_backup::scheduleDeferredBackup();
+        }
         if (g_guard.stage == Stage::Safe)
             g_guardNoticeSent = true;
-        // A healthy menu on a freshly applied update means the update works.
-        if (g_guard.stage == Stage::Normal &&
-            switchu::daemon::update::backupPending()) {
-            switchu::daemon::update::acceptUpdate();
-        }
         g_menuFastExitCount = 0;
         g_menuRelaunchCooldown = 0;
     }
@@ -2655,19 +2714,8 @@ static void menuReadyWatchTick() {
     g_guardRun.onClosing();
     daemon::menu_la::terminate(2'000'000'000ULL);
     const uint64_t suspendedId = daemon::app::suspendedTitleId();
-    const uint8_t idClass = static_cast<uint8_t>(suspendedId >> 56);
-    const bool forwarder = suspendedId != 0 && idClass != 0x01 && idClass != 0x04;
-    if (daemon::app::isRunning() && forwarder) {
-        // A forwarder (homebrew wrapped as an application) can keep the menu
-        // from coming up while it is suspended (PoloNX #159). Resuming it would
-        // only bring the same state back: close it, gracefully for at most
-        // 2 s, and the menu starts from the app-exit path.
-        const Result closeRc = daemon::app::beginTerminateWithin(2'000'000'000ULL);
-        switchu::FileLog::log("[watchdog] closing suspended forwarder 0x%016lX rc=0x%X",
-                              suspendedId, closeRc);
-        if (R_SUCCEEDED(closeRc))
-            return;
-    }
+    // Never infer permission to close a suspended title from its ID. Forwarders
+    // can contain user work too; return it to the foreground on watchdog expiry.
     if (daemon::app::isRunning() && suspendedId != 0) {
         Action action{};
         action.type = ActionType::ResumeApplication;
@@ -2681,7 +2729,11 @@ static void menuReadyWatchTick() {
 static void mainLoop() {
     handleGeneralChannel();
     handleAppletMessages();
+    // The holder can start and send its first command in the same iteration.
+    // Initialize the run for its serial before processing any such message.
+    guardPoll();
     handleMenuCommand();
+    switchu::daemon::config_backup::setGameForegroundPaused(shouldDeferViewPolling());
 
     bool didWork = false;
 
@@ -2789,7 +2841,7 @@ static void mainLoop() {
     guardTestTick();
     menuReadyWatchTick();
 
-    if (daemon::menu_la::checkFinished()) {
+    if (daemon::menu_la::checkFinished(processMenuStorage)) {
         g_menuReadyWatchTick = 0;
         g_menuReadyWatchSerial = 0;
         switchu::FileLog::log("[main] menu exited (reason=%d)",
@@ -3232,9 +3284,21 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    // Before the menu reads its configuration: a card wiped by a pack's clean
-    // install gets it back here instead of starting over at the tutorial.
-    switchu::daemon::config_backup::restoreOrBackUp();
+    // Before the menu reads its configuration: check if config exists and is valid JSON.
+    // If missing/empty/malformed, restore synchronously from verified backup.
+    // If config exists and is valid, fast path skips synchronous tree scanning (< 1ms), deferring routine backup.
+    const auto preflight = switchu::daemon::config_backup::preflightAndRestoreIfNeeded();
+    if (preflight.status == switchu::daemon::config_backup::PreflightStatus::NormalValid) {
+        switchu::FileLog::log("[backup] preflight: config present and valid (in %llu us)",
+                              static_cast<unsigned long long>(preflight.elapsedUs));
+    } else if (preflight.status == switchu::daemon::config_backup::PreflightStatus::CleanInstall) {
+        switchu::FileLog::log("[backup] preflight: clean installation (no config or backup)");
+    } else if (preflight.status == switchu::daemon::config_backup::PreflightStatus::RestoredSuccessfully) {
+        switchu::FileLog::log("[backup] preflight: restored configuration from backup (%u copied in %llu us)",
+                              preflight.copied, static_cast<unsigned long long>(preflight.elapsedUs));
+    } else if (preflight.restorationFailed) {
+        switchu::FileLog::log("[backup] preflight: recovery failed; forcing safe mode");
+    }
 
     rebuildAppCatalog("boot");
 
@@ -3253,6 +3317,10 @@ int main(int argc, char* argv[]) {
         const bool hadMarker = g_guard.inFlight;
         const bool stockPending = g_guard.stage == Stage::Stock;
         g_guard = onDaemonBoot(g_guard, &bootVerdict);
+        if (preflight.restorationFailed) {
+            g_guard.stage = Stage::Safe;
+            guardPersist("restore-failed");
+        }
         switchu::FileLog::log("[guard] boot: stage=%s fast=%u safe_fast=%u previous-run-unfinished=%d",
                               stageName(g_guard.stage), g_guard.fastExits,
                               g_guard.safeFastExits, hadMarker ? 1 : 0);
@@ -3293,6 +3361,7 @@ int main(int argc, char* argv[]) {
 
     stopEventManager();
     stopControlCacheWorker();
+    switchu::daemon::config_backup::stopDeferredBackup();
     daemon::menu_la::terminate();
     daemon::app::cleanup();
     switchu::FileLog::log("[daemon] shutdown complete");

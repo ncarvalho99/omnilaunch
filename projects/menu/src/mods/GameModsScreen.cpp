@@ -1,18 +1,24 @@
 #include "GameModsScreen.hpp"
 
+#include "details/ChildPaint.hpp"
+#include "cheats/GameCheatManager.hpp"
 #include <nxui/core/I18n.hpp>
 #include <nxui/core/Renderer.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <system_error>
 
 GameModsScreen::GameModsScreen()
-    : TabbedOverlayScreen(ScreenMode::ThemeShop) {
+    : TabbedOverlayScreen(ScreenMode::GameOptions) {
 }
 
 void GameModsScreen::openForGame(std::uint64_t titleId, std::string title) {
     m_titleId = titleId;
     m_title = std::move(title);
     m_selected = 0;
+    m_focus = 0;
+    m_gesture.cancel();
     reload();
     show();
     m_focusArea = FocusArea::Content;
@@ -24,17 +30,23 @@ void GameModsScreen::buildTabs() {
 }
 
 void GameModsScreen::reload() {
-    const std::string keep = selectedName();
+    const auto keepName = selectedName();
+    const auto keepKind = (m_selected >= 0 && m_selected < (int)m_entries.size())
+        ? m_entries[(size_t)m_selected].kind : mods::Kind::Romfs;
     m_entries = mods::GameModManager::scan(m_titleId);
-    if (!keep.empty()) {
+    m_cheatCounts.clear();
+    for (const auto& build : cheats::GameCheatManager::load(m_titleId))
+        m_cheatCounts.emplace_back(build.filePath.string(), build.cheats.size());
+    if (!keepName.empty()) {
         for (int i = 0; i < (int)m_entries.size(); ++i) {
-            if (m_entries[(size_t)i].name == keep) {
+            if (m_entries[(size_t)i].name == keepName && m_entries[(size_t)i].kind == keepKind) {
                 m_selected = i;
                 return;
             }
         }
     }
     m_selected = std::clamp(m_selected, 0, std::max(0, (int)m_entries.size() - 1));
+    if (m_entries.empty()) m_focus = 0;
 }
 
 std::string GameModsScreen::selectedName() const {
@@ -42,14 +54,42 @@ std::string GameModsScreen::selectedName() const {
         ? m_entries[(size_t)m_selected].name : std::string{};
 }
 
+std::string GameModsScreen::selectedDisplayName() const {
+    return (m_selected >= 0 && m_selected < (int)m_entries.size())
+        ? displayName(m_entries[(size_t)m_selected]) : std::string{};
+}
+
 std::string GameModsScreen::kindLabel(mods::Kind kind) const {
     auto& i18n = nxui::I18n::instance();
     switch (kind) {
         case mods::Kind::Romfs: return i18n.tr("dialog.mods_kind_romfs", "RomFS content");
-        case mods::Kind::Exefs: return i18n.tr("dialog.mods_kind_exefs", "ExeFS patch");
-        case mods::Kind::Cheats: return i18n.tr("dialog.mods_kind_cheats", "Cheat");
+        case mods::Kind::Exefs: return i18n.tr("dialog.mods_exefs_file", "ExeFS file");
+        case mods::Kind::Cheats: return i18n.tr("dialog.mods_kind_cheat_file", "Cheat file");
     }
     return {};
+}
+
+bool GameModsScreen::isCheatBuildFile(const mods::Entry& entry) const {
+    if (entry.kind != mods::Kind::Cheats) return false;
+    if (!entry.regularFile) return false;
+    const std::string stem = entry.path.stem().string();
+    if (stem.size() != 16 || !std::all_of(stem.begin(), stem.end(),
+        [](unsigned char c) { return std::isxdigit(c) != 0; })) return false;
+    std::string ext = entry.path.extension().string();
+    std::transform(ext.begin(), ext.end(), ext.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return ext == ".txt";
+}
+
+// Only a verified fact is shown as a name: Build-ID cheat files are labelled by
+// their Build ID, ExeFS files by their exact filename, and nothing is guessed.
+std::string GameModsScreen::displayName(const mods::Entry& entry) const {
+    auto& tr = nxui::I18n::instance();
+    if (isCheatBuildFile(entry))
+        return tr.tr("dialog.mods_cheat_build", "Cheat file - build") + " " + entry.path.stem().string();
+    if (entry.kind == mods::Kind::Exefs)
+        return tr.tr("dialog.mods_exefs_file", "ExeFS file") + ": " + entry.name;
+    return entry.name;
 }
 
 void GameModsScreen::toggleSelected() {
@@ -81,11 +121,20 @@ void GameModsScreen::removeSelected() {
 }
 
 bool GameModsScreen::handleCustomPressA() {
+    if (m_focus == 2) {
+        if (!m_entries.empty() && m_removeRequestCb) m_removeRequestCb();
+        return true;
+    }
     toggleSelected();
     return true;
 }
 
 bool GameModsScreen::handleCustomPressB() {
+    if (m_focus != 0) {
+        m_focus = 0;
+        if (m_navSfxCb) m_navSfxCb();
+        return true;
+    }
     hide();
     return true;
 }
@@ -97,6 +146,8 @@ bool GameModsScreen::handleCustomPressX() {
 }
 
 bool GameModsScreen::handleCustomNavUp() {
+    if (m_focus == 2) { m_focus = 1; if (m_navSfxCb) m_navSfxCb(); return true; }
+    if (m_focus == 1) return true;
     if (!m_entries.empty()) {
         m_selected = (m_selected - 1 + (int)m_entries.size()) % (int)m_entries.size();
         if (m_navSfxCb) m_navSfxCb();
@@ -105,6 +156,8 @@ bool GameModsScreen::handleCustomNavUp() {
 }
 
 bool GameModsScreen::handleCustomNavDown() {
+    if (m_focus == 1) { m_focus = 2; if (m_navSfxCb) m_navSfxCb(); return true; }
+    if (m_focus == 2) return true;
     if (!m_entries.empty()) {
         m_selected = (m_selected + 1) % (int)m_entries.size();
         if (m_navSfxCb) m_navSfxCb();
@@ -112,11 +165,57 @@ bool GameModsScreen::handleCustomNavDown() {
     return true;
 }
 
+bool GameModsScreen::handleCustomNavRight() {
+    if (m_focus == 0 && !m_entries.empty()) { m_focus = 1; if (m_navSfxCb) m_navSfxCb(); }
+    return true;
+}
+
+bool GameModsScreen::handleCustomNavLeft() {
+    if (m_focus != 0) { m_focus = 0; if (m_navSfxCb) m_navSfxCb(); }
+    return true;
+}
+
+bool GameModsScreen::handleCustomTouch(nxui::Input& input, const nxui::Rect&, const nxui::Rect&,
+                                       const nxui::Rect&) {
+    const float x = input.touchX(), y = input.touchY();
+    auto targetAt = [&](float tx, float ty) -> dossier::Target {
+        if (m_hitToggle.width > 0.f && m_hitToggle.contains(tx, ty)) return {1, 0};
+        if (m_hitRemove.width > 0.f && m_hitRemove.contains(tx, ty)) return {1, 1};
+        for (const auto& [index, rect] : m_hitRows)
+            if (rect.contains(tx, ty)) return {2, index};
+        return {};
+    };
+    if (input.touchDown()) {
+        m_ignoreInitialTouchRelease = false;
+        m_gesture.down(targetAt(x, y), x, y, static_cast<std::uint64_t>(m_entries.size()));
+        return true;
+    }
+    if (input.isTouching() && m_gesture.armed()) { m_gesture.move(x, y); return true; }
+    if (input.touchUp() && m_gesture.armed()) {
+        const auto t = m_gesture.up(targetAt(x, y), x, y, static_cast<std::uint64_t>(m_entries.size()),
+                                    m_ignoreInitialTouchRelease);
+        m_ignoreInitialTouchRelease = false;
+        if (t.kind == 1 && t.index == 0) { m_focus = 1; toggleSelected(); }
+        else if (t.kind == 1 && t.index == 1) { m_focus = 2; if (m_removeRequestCb) m_removeRequestCb(); }
+        else if (t.kind == 2 && t.index >= 0 && t.index < (int)m_entries.size()) {
+            const bool again = t.index == m_selected && m_focus == 0;
+            m_selected = t.index;
+            m_focus = 0;
+            if (again) toggleSelected();
+            else if (m_navSfxCb) m_navSfxCb();
+        }
+        return true;
+    }
+    return false;
+}
+
 std::string GameModsScreen::currentAccessibilitySummary() const {
     auto& i18n = nxui::I18n::instance();
     if (m_entries.empty()) return i18n.tr("dialog.mods_empty", "No mods were found for this game.");
     const auto& entry = m_entries[(size_t)m_selected];
-    return entry.name + ". " + kindLabel(entry.kind) + ". " +
+    const auto label = entry.kind == mods::Kind::Cheats && !isCheatBuildFile(entry)
+        ? i18n.tr("dialog.mods_cheats_item", "Item in cheats folder") : kindLabel(entry.kind);
+    return displayName(entry) + ". " + label + ". " +
         i18n.tr(entry.enabled ? "dialog.mods_active" : "dialog.mods_disabled",
                 entry.enabled ? "Enabled" : "Disabled");
 }
@@ -124,60 +223,47 @@ std::string GameModsScreen::currentAccessibilitySummary() const {
 void GameModsScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect& panel,
                                        const nxui::Rect&, float opacity) {
     if (!m_theme || !m_font || !m_smallFont) return;
-    auto& i18n = nxui::I18n::instance();
-    const auto primary = m_theme->textPrimary.withAlpha(opacity);
-    const auto secondary = m_theme->textSecondary.withAlpha(0.82f * opacity);
-    const auto subtle = m_theme->textSecondary.withAlpha(0.58f * opacity);
-    const nxui::Rect body = panel.shrunk(28.f);
-
-    ren.drawText(i18n.tr("dialog.mods_title", "Mods") + " — " + m_title,
-                 {body.x + 12.f, body.y + 12.f}, m_font, primary, 1.02f);
-    ren.drawText(i18n.tr("dialog.mods_hint", "A enable/disable  •  X remove  •  B back"),
-                 {body.x + 14.f, body.y + 48.f}, m_smallFont, secondary, 0.70f);
-
-    const nxui::Rect list = {body.x + 10.f, body.y + 82.f, body.width - 20.f, body.height - 140.f};
-    ren.drawRoundedRect(list, m_theme->panelBase.withAlpha(0.07f * opacity), 18.f);
-    ren.drawRoundedRectOutline(list, m_theme->panelBorder.withAlpha(0.16f * opacity), 18.f, 1.f);
-    if (m_entries.empty()) {
-        ren.drawText(i18n.tr("dialog.mods_empty", "No mods were found for this game."),
-                     {list.x + 24.f, list.y + 32.f}, m_font, secondary, 0.82f);
-        return;
+    auto& tr = nxui::I18n::instance();
+    childpaint::ModsInput<nxui::Texture> in;
+    in.panel = panel;
+    in.opacity = opacity;
+    in.cursor = m_theme->cursorNormal;
+    in.border = m_theme->panelBorder;
+    in.hero = m_backdrop ? m_backdrop() : nullptr;
+    in.heading = tr.tr("dialog.mods_title", "Mods");
+    in.gameTitle = m_title;
+    in.totalLabel = tr.tr("dialog.mods_items", "Items");
+    in.enabledLabel = tr.tr("dialog.mods_active", "Enabled");
+    in.disabledLabel = tr.tr("dialog.mods_disabled", "Disabled");
+    in.restartNotice = tr.tr("dialog.mods_restart_notice", "Restart the game to apply changes.");
+    in.detailsTitle = tr.tr("dialog.mods_selected_item", "Selected item");
+    in.emptyText = tr.tr("dialog.mods_empty", "No mods were found for this game.");
+    for (const auto& e : m_entries) {
+        const std::string display = displayName(e);
+        std::string technical = e.path.string();
+        if (isCheatBuildFile(e)) {
+            const auto found = std::find_if(m_cheatCounts.begin(), m_cheatCounts.end(),
+                [&](const auto& count) { return count.first == e.path.string(); });
+            if (found != m_cheatCounts.end())
+                technical += "  |  " + tr.tr("dialog.mods_definitions", "definitions") + ": " +
+                    std::to_string(found->second);
+        }
+        const auto label = e.kind == mods::Kind::Cheats && !isCheatBuildFile(e)
+            ? tr.tr("dialog.mods_cheats_item", "Item in cheats folder") : kindLabel(e.kind);
+        in.rows.push_back({display, label, e.enabled, technical});
     }
-
-    const int visible = 6;
-    const int start = std::clamp(m_selected - visible / 2, 0, std::max(0, (int)m_entries.size() - visible));
-    const int end = std::min((int)m_entries.size(), start + visible);
-    const float rowH = 74.f;
-    for (int i = start; i < end; ++i) {
-        const auto& entry = m_entries[(size_t)i];
-        const nxui::Rect row = {list.x + 16.f, list.y + 16.f + (i - start) * (rowH + 8.f),
-                                list.width - 32.f, rowH};
-        const bool selected = i == m_selected;
-        ren.drawRoundedRect(row, m_theme->panelBase.withAlpha((selected ? 0.20f : 0.055f) * opacity), 13.f);
-        ren.drawRoundedRectOutline(row, (selected ? m_theme->cursorNormal : m_theme->panelBorder)
-                                  .withAlpha((selected ? 0.78f : 0.14f) * opacity), 13.f,
-                                  selected ? 2.f : 1.f);
-        ren.drawText(entry.name, {row.x + 18.f, row.y + 13.f}, m_font, primary, 0.78f);
-        ren.drawText(kindLabel(entry.kind), {row.x + 18.f, row.y + 43.f}, m_smallFont, subtle, 0.63f);
-
-        // Match the system-style toggles used by Wi-Fi and Airplane Mode. The
-        // visual state is deliberately self-contained: a mod row reads as a
-        // controllable setting instead of a label that looks like an action.
-        constexpr float toggleW = 64.f;
-        constexpr float toggleH = 32.f;
-        constexpr float toggleInset = 4.f;
-        constexpr float knobSize = 24.f;
-        const nxui::Rect toggle = {row.right() - toggleW - 18.f,
-                                   row.y + (row.height - toggleH) * 0.5f,
-                                   toggleW, toggleH};
-        const nxui::Color offColor(0.45f, 0.45f, 0.50f, 1.f);
-        const nxui::Color onColor(0.20f, 0.80f, 0.40f, 1.f);
-        const auto trackColor = entry.enabled ? onColor : offColor;
-        ren.drawRoundedRect(toggle, trackColor.withAlpha(0.90f * opacity), toggleH * 0.5f);
-        const float travel = toggleW - toggleInset * 2.f - knobSize;
-        const nxui::Rect knob = {toggle.x + toggleInset + (entry.enabled ? travel : 0.f),
-                                 toggle.y + toggleInset, knobSize, knobSize};
-        ren.drawRoundedRect(knob, nxui::Color::white().withAlpha(opacity), knobSize * 0.5f);
-        if (selected) m_focusCursor.moveTo(row, 12.f, 0.08f);
-    }
+    in.selected = m_selected;
+    in.listFocused = m_focus == 0;
+    const auto out = childpaint::paintMods(ren, m_font, m_smallFont, in);
+    m_hitRows = out.rows;
+    m_hitToggle = {0.f, 0.f, 0.f, 0.f};
+    m_hitRemove = {0.f, 0.f, 0.f, 0.f};
+    if (m_entries.empty()) return;
+    const bool on = m_entries[(size_t)m_selected].enabled;
+    const auto pal = childpaint::palette(opacity, in.cursor, in.border);
+    childpaint::paintModsButtons(ren, m_font, pal, out, true,
+        on ? tr.tr("dialog.mods_action_disable", "Disable") : tr.tr("dialog.mods_action_enable", "Enable"),
+        tr.tr("dialog.mods_remove", "Remove"), m_focus);
+    m_hitToggle = out.primary;
+    m_hitRemove = out.secondary;
 }

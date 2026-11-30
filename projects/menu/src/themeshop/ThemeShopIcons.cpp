@@ -73,7 +73,7 @@ const iconpack::Installed* ThemeShopScreen::installedIconPack(const std::string&
     return nullptr;
 }
 
-// Packs installed by CL 343 carry no archive hash; for those the version
+// Packs installed by earlier versions carry no archive hash; for those the version
 // decides, so the packs installed today are not all flagged at once.
 bool ThemeShopScreen::iconPackHasUpdate(const ThemeCatalogClient::Entry& entry) const {
     if (entry.builtin || entry.package.empty())
@@ -128,6 +128,7 @@ void ThemeShopScreen::rebuildIconEntries() {
         // No catalogue entry, so no preview URL: the card shows its placeholder.
         m_allIconEntries.push_back(std::move(local));
     }
+    rebuildIconInventories();
     if (isIconTab()) {
         applySearchFilter();
         // The prime key (revision, selection, page) does not change when the

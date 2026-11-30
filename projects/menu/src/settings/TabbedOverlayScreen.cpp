@@ -49,18 +49,34 @@ public:
         addChild(m_label);
     }
 
+    static bool loadShopAsset(nxui::Renderer& ren, nxui::Texture& tex,
+                              const std::string& file, int size) {
+        return tex.loadFromFile(ren.gpu(), ren, "sdmc:/switch/OmniLaunch/icons/" + file, size)
+            || tex.loadFromFile(ren.gpu(), ren, "romfs:/icons/" + file, size);
+    }
+
     void sync(const std::string& text,
               nxui::Font* font,
               const nxui::Theme* theme,
               bool selected,
               bool focused,
               float uiTime,
-              float accentWidth) {
-        (void)uiTime;
+              float accentWidth,
+              const std::string& iconPath = "",
+              bool isThemeShop = false) {
+        m_uiTime = uiTime;
         m_selected = selected;
         m_focused = focused;
         m_accentWidth = accentWidth;
+        m_isThemeShop = isThemeShop;
         m_accentColor = theme ? theme->cursorNormal : nxui::Color::white();
+        m_textSecondaryColor = theme ? theme->textSecondary : nxui::Color(0.522f, 0.561f, 0.647f);
+
+        if (m_iconPath != iconPath) {
+            m_iconPath = iconPath;
+            m_iconAttempted = false;
+            m_iconTex = nxui::Texture();
+        }
 
         if (font != m_cachedFont) {
             m_cachedFont = font;
@@ -73,7 +89,9 @@ public:
             m_label->setText(m_cachedText);
         }
 
-        float availW = std::max(0.f, rect().width - 36.f);
+        const bool hasIcon = !m_iconPath.empty();
+        const float iconOffset = hasIcon ? 34.f : 0.f;
+        float availW = std::max(0.f, rect().width - 36.f - iconOffset);
         float textScale = selected ? 0.91f : 0.87f;
         if (font && availW > 20.f) {
             float textW = font->measure(text).x * textScale;
@@ -86,9 +104,24 @@ public:
             m_label->setScale(textScale);
         }
         m_label->setOpacity(opacity());
-        m_label->setRect({rect().x + 18.f, rect().y, availW, rect().height});
+        m_label->setRect({rect().x + 18.f + iconOffset, rect().y, availW, rect().height});
 
-        if (theme) {
+        if (m_isThemeShop && theme) {
+            setCornerRadius(16.f);
+            if (selected) {
+                setBaseColor(theme->cursorNormal.withAlpha(0.32f));
+                setBorderColor(theme->cursorNormal.withAlpha(focused ? 0.95f : 0.45f));
+                setHighlightColor(theme->panelHighlight.withAlpha(0.12f));
+                setBorderWidth(focused ? 2.0f : 1.0f);
+                m_label->setTextColor(theme->textPrimary);
+            } else {
+                setBaseColor(nxui::Color(0.f, 0.f, 0.f, 0.f)); // Transparent!
+                setBorderColor(theme->cursorNormal.withAlpha(focused ? 0.50f : 0.f));
+                setHighlightColor(nxui::Color(0.f, 0.f, 0.f, 0.f));
+                setBorderWidth(focused ? 1.5f : 0.f);
+                m_label->setTextColor(theme->textSecondary);
+            }
+        } else if (theme) {
             nxui::Color textColor = selected ? theme->textPrimary : theme->textSecondary;
             nxui::Color baseColor = theme->panelBase.withAlpha(selected ? 0.12f : 0.025f);
             nxui::Color borderColor = selected
@@ -110,8 +143,47 @@ protected:
     void onRender(nxui::Renderer& ren) override {
         nxui::GlassBox::onRender(ren);
 
+        if (!m_iconPath.empty()) {
+            if (!m_iconAttempted || (!m_iconTex.valid() && m_uiTime >= m_nextIconAttempt)) {
+                m_iconAttempted = true;
+                m_nextIconAttempt = m_uiTime + 5.f;
+                loadShopAsset(ren, m_iconTex, m_iconPath, 64);
+            }
+            if (m_iconTex.valid()) {
+                nxui::Rect r = rect();
+                nxui::Rect iconRect = {r.x + 14.f, r.y + (r.height - 25.f) * 0.5f, 25.f, 25.f};
+                nxui::Color tint = (m_selected || !m_isThemeShop)
+                    ? nxui::Color::white().withAlpha(opacity())
+                    : m_textSecondaryColor.withAlpha(0.90f * opacity());
+                float tw = (float)m_iconTex.width();
+                float th = (float)m_iconTex.height();
+                if (tw > 0.f && th > 0.f) {
+                    float s = std::min(24.f / tw, 24.f / th);
+                    float w = tw * s;
+                    float h = th * s;
+                    nxui::Rect fitRect = {iconRect.x + (iconRect.width - w) * 0.5f,
+                                          iconRect.y + (iconRect.height - h) * 0.5f, w, h};
+                    ren.drawTexture(&m_iconTex, fitRect, tint);
+                } else {
+                    ren.drawTexture(&m_iconTex, iconRect, tint);
+                }
+            }
+        }
+
         if (!m_selected || opacity() <= 0.01f)
             return;
+
+        if (m_isThemeShop) {
+            nxui::Rect r = rect();
+            ren.drawRoundedRect({r.x + 2.f, r.y + (r.height - 26.f) * 0.5f, 3.5f, 26.f},
+                                m_accentColor.withAlpha(opacity()), 1.75f);
+            if (m_focused) {
+                ren.drawRoundedRectOutline(r.expanded(1.5f),
+                                           m_accentColor.withAlpha(0.40f * opacity()),
+                                           17.5f, 1.5f);
+            }
+            return;
+        }
 
         nxui::Rect r = rect();
         float accentH = std::max(16.f, r.height * 0.46f);
@@ -128,11 +200,18 @@ private:
     std::shared_ptr<nxui::Label> m_label;
     bool m_selected = false;
     bool m_focused = false;
-    float m_accentWidth = 3.f;
+    bool m_isThemeShop = false;
+    float m_accentWidth = 0.f;
     nxui::Color m_accentColor = nxui::Color::white();
+    nxui::Color m_textSecondaryColor = nxui::Color(0.522f, 0.561f, 0.647f);
     nxui::Font* m_cachedFont = nullptr;
     std::string m_cachedText;
-    float m_cachedTextScale = -1.f;
+    float m_cachedTextScale = 1.f;
+    std::string m_iconPath;
+    nxui::Texture m_iconTex;
+    bool m_iconAttempted = false;
+    float m_uiTime = 0.f;
+    float m_nextIconAttempt = 0.f;
 };
 
 class SettingsItemCard final : public nxui::GlassBox {
@@ -370,6 +449,7 @@ void TabbedOverlayScreen::show() {
 void TabbedOverlayScreen::hide() {
     if (!m_active) return;
     DebugLog::log("[settings] hide()");
+    onHide();
     if (m_closeSfxCb) m_closeSfxCb();
     closeDropdown(false);
     m_trackToastAnim.setImmediate(0.f);
@@ -423,7 +503,8 @@ float TabbedOverlayScreen::tabCardHeight(int tabCount, const nxui::Rect& rail) c
     const float natural = kTabRowHeight - kTabCardGap;
     if (tabCount <= 1)
         return natural;
-    const float available = std::max(0.f, rail.height - kTabRailInset * 2.f);
+    const float topOffset = (m_mode == ScreenMode::ThemeShop) ? 68.f : 0.f;
+    const float available = std::max(0.f, rail.height - kTabRailInset * 2.f - topOffset);
     const float fitted = (available - kTabCardGap * static_cast<float>(tabCount - 1))
                        / static_cast<float>(tabCount);
     // Too many tabs to fit readably: keep the natural height and let the rail
@@ -434,7 +515,8 @@ float TabbedOverlayScreen::tabCardHeight(int tabCount, const nxui::Rect& rail) c
 }
 
 int TabbedOverlayScreen::updateTabScroll(int tabCount, const nxui::Rect& rail, float tabH) {
-    const float available = std::max(0.f, rail.height - kTabRailInset * 2.f);
+    const float topOffset = (m_mode == ScreenMode::ThemeShop) ? 68.f : 0.f;
+    const float available = std::max(0.f, rail.height - kTabRailInset * 2.f - topOffset);
     const int fit = std::max(1, static_cast<int>((available + kTabCardGap) / (tabH + kTabCardGap)));
     if (tabCount <= fit) {
         m_tabFirst = 0;
@@ -454,8 +536,22 @@ void TabbedOverlayScreen::rebuildTabBar() {
     nxui::Rect tr = tabsRect();
     m_tabBar->setRect(tr);
 
+    if (m_mode == ScreenMode::ThemeShop) {
+        for (int i = 0; i < (int)m_tabs.size(); ++i) {
+            auto tabBox = std::make_shared<SettingsTabWidget>(m_tabs[i].name);
+            tabBox->setTag(m_tabs[i].name);
+            float currentY = (i == (int)m_tabs.size() - 1)
+                ? (tr.y + 542.f)
+                : (tr.y + 119.f + i * 47.f);
+            tabBox->setRect({tr.x + 13.f, currentY, 240.f, 46.f});
+            m_tabBar->addChild(tabBox);
+        }
+        return;
+    }
+
+    const float topOffset = 0.f;
     float tabX = tr.x + kTabRailInset;
-    float tabY = tr.y + kTabRailInset;
+    float tabY = tr.y + kTabRailInset + topOffset;
     float tabW = std::max(0.f, tr.width - kTabRailInset * 2.f);
     float tabH = tabCardHeight((int)m_tabs.size(), tr);
     const int firstTab = updateTabScroll((int)m_tabs.size(), tr, tabH);
@@ -621,9 +717,14 @@ void TabbedOverlayScreen::onRender(nxui::Renderer& ren) {
                           {0.f, 0.f, (float)ren.width(), (float)ren.height()});
     }
 
-    drawBackground(ren, p, opacity * 0.72f);
+    // A full-screen custom view (the game dossier) paints its own backdrop and
+    // must not sit inside the rounded glass window or under the dimming scrim.
+    // Every other overlay keeps the stock path below.
+    const bool fullScreen = ownsFullScreen();
+    if (!fullScreen)
+        drawBackground(ren, p, opacity * 0.72f);
 
-    if (opacity > 0.01f) {
+    if (opacity > 0.01f && !fullScreen) {
         nxui::LiquidGlassSettings savedGlass = ren.liquidGlassSettings();
         auto& glass = ren.liquidGlassSettings();
         glass.refractionIntensity = std::clamp(tuning.refractionIntensity, 0.0f, 1.5f);
@@ -640,8 +741,10 @@ void TabbedOverlayScreen::onRender(nxui::Renderer& ren) {
                 ? std::clamp(tuning.tintAlphaDark, 0.0f, 1.0f)
                 : std::clamp(tuning.tintAlphaLight, 0.0f, 1.0f))
             : m_base.withAlpha(0.14f);
-        nxui::Rect glassRect = p.shrunk(std::max(0.0f, tuning.inset));
-        float glassRadius = std::max(12.0f, kPanelRadius - std::max(0.0f, tuning.inset) * 0.5f);
+        const bool isThemeShop = (m_mode == ScreenMode::ThemeShop);
+        const float inset = isThemeShop ? 0.0f : std::max(0.0f, tuning.inset);
+        nxui::Rect glassRect = p.shrunk(inset);
+        float glassRadius = isThemeShop ? 22.0f : std::max(12.0f, kPanelRadius - inset * 0.5f);
 
         ren.drawLiquidGlass(kSettingsBackdropCacheTarget, glassRect, glassRadius, glassTint, opacity,
                             std::clamp(tuning.shade, 0.0f, 1.0f));
@@ -710,7 +813,8 @@ void TabbedOverlayScreen::syncDebugWireframeRects(const nxui::Rect& panel) {
 
     m_tabBar->setRect(tr);
     auto& tabChildren = m_tabBar->children();
-    float tabY = tr.y + kTabRailInset;
+    const float topOffset = (m_mode == ScreenMode::ThemeShop) ? 68.f : 0.f;
+    float tabY = tr.y + kTabRailInset + topOffset;
     float tabW = std::max(0.f, tr.width - kTabRailInset * 2.f);
     float tabH = tabCardHeight((int)tabChildren.size(), tr);
     tabY -= static_cast<float>(m_tabFirst) * (tabH + kTabCardGap);
@@ -766,6 +870,80 @@ void TabbedOverlayScreen::drawTabs(nxui::Renderer& ren, const nxui::Rect& panel,
     nxui::Rect tr = tabsRect(panel);
     auto* tabPanel = static_cast<nxui::GlassBox*>(m_tabBar.get());
 
+    const bool isThemeShop = (m_mode == ScreenMode::ThemeShop);
+    if (isThemeShop) {
+        tabPanel->setRect(tr);
+        tabPanel->setOpacity(opacity);
+        tabPanel->setCornerRadius(22.f);
+        tabPanel->setBorderWidth(1.f);
+        tabPanel->setBaseColor(m_theme->panelBase.withAlpha(0.10f));
+        tabPanel->setBorderColor(m_theme->panelBorder.withAlpha(0.28f));
+        tabPanel->setHighlightColor(nxui::Color(0.f, 0.f, 0.f, 0.f));
+        tabPanel->setPanelOpacity(1.f);
+
+        auto& tabChildren = m_tabBar->children();
+        float reveal = std::clamp(m_tabReveal.value(), 0.f, 1.f);
+        float rowOpacity = opacity * reveal;
+        float rowYOffset = (1.f - reveal) * 6.f;
+
+        for (int i = 0; i < (int)tabChildren.size() && i < (int)m_tabs.size(); ++i) {
+            auto* tab = static_cast<SettingsTabWidget*>(tabChildren[i].get());
+            float currentY = (i == (int)tabChildren.size() - 1)
+                ? (tr.y + 542.f)
+                : (tr.y + 119.f + i * 47.f);
+            tab->setRect({tr.x + 13.f, currentY + rowYOffset, 240.f, 46.f});
+            tab->setOpacity(rowOpacity);
+            tab->sync(m_tabs[i].name,
+                      m_font,
+                      m_theme,
+                      i == m_tabIndex,
+                      m_focusArea == FocusArea::Tabs && i == m_tabIndex,
+                      m_uiTime,
+                      m_tabAccentW.value(),
+                      m_tabs[i].iconPath,
+                      true);
+        }
+
+        if (m_focusArea == FocusArea::Tabs && m_tabIndex >= 0 && m_tabIndex < (int)tabChildren.size()) {
+            m_focusCursor.moveTo(tabChildren[m_tabIndex]->rect().expanded(1.f), 16.f, 0.08f);
+        }
+
+        ren.pushClipRect(tr);
+        m_tabBar->render(ren);
+
+        // Brand emblem + text at top
+        if (!m_themeShopLogoTexAttempted) {
+            m_themeShopLogoTexAttempted = true;
+            if (!SettingsTabWidget::loadShopAsset(ren, m_themeShopLogoTex, "themeshop_brand.png", 128))
+                SettingsTabWidget::loadShopAsset(ren, m_themeShopLogoTex, "themeshop_emblem.png", 96);
+        }
+        if (m_themeShopLogoTex.valid()) {
+            float tw = (float)m_themeShopLogoTex.width();
+            float th = (float)m_themeShopLogoTex.height();
+            float s = std::min(42.f / tw, 48.f / th);
+            float w = tw * s;
+            float h = th * s;
+            nxui::Rect emblemRect = {tr.x + 33.f + (42.f - w) * 0.5f, tr.y + 27.f + (48.f - h) * 0.5f, w, h};
+            ren.drawTexture(&m_themeShopLogoTex, emblemRect, nxui::Color::white().withAlpha(opacity));
+        }
+        if (m_font)
+            ren.drawText("OmniLaunch", {tr.x + 88.f, tr.y + 34.f}, m_font,
+                         m_theme->textPrimary.withAlpha(opacity), 1.02f);
+
+        // Horizontal divider below branding
+        ren.drawRoundedRect({tr.x + 18.f, tr.y + 101.f, 229.f, 1.f},
+                            nxui::Color(0.208f, 0.235f, 0.298f, 0.60f * opacity), 0.f);
+
+        // Horizontal divider above Uninstall
+        ren.drawRoundedRect({tr.x + 18.f, tr.y + 529.f, 229.f, 1.f},
+                            nxui::Color(0.208f, 0.235f, 0.298f, 0.50f * opacity), 0.f);
+
+        ren.popClipRect();
+        return;
+    }
+
+    const float topOffset = 0.f;
+
     tabPanel->setRect(tr);
     tabPanel->setOpacity(opacity);
     tabPanel->setCornerRadius(24.f);
@@ -777,7 +955,7 @@ void TabbedOverlayScreen::drawTabs(nxui::Renderer& ren, const nxui::Rect& panel,
 
     auto& tabChildren = m_tabBar->children();
     float reveal = std::clamp(m_tabReveal.value(), 0.f, 1.f);
-    float tabY = tr.y + kTabRailInset;
+    float tabY = tr.y + kTabRailInset + topOffset;
     float tabW = std::max(0.f, tr.width - kTabRailInset * 2.f);
     // This is the height that actually reaches the screen: drawTabs() sets the
     // child rects again every frame, so shrinking the cards in rebuildTabBar()
@@ -806,7 +984,9 @@ void TabbedOverlayScreen::drawTabs(nxui::Renderer& ren, const nxui::Rect& panel,
                   i == m_tabIndex,
                   m_focusArea == FocusArea::Tabs && i == m_tabIndex,
                   m_uiTime,
-                  m_tabAccentW.value());
+                  m_tabAccentW.value(),
+                  m_tabs[i].iconPath,
+                  isThemeShop);
         if (!(hasBottomPinnedTab && i == (int)tabChildren.size() - 1)) {
             tabY += tabH + kTabCardGap;
         }
@@ -820,13 +1000,35 @@ void TabbedOverlayScreen::drawTabs(nxui::Renderer& ren, const nxui::Rect& panel,
     // rows sit above or below.
     ren.pushClipRect(tr);
     m_tabBar->render(ren);
+    if (isThemeShop) {
+        if (!m_themeShopLogoTexAttempted) {
+            m_themeShopLogoTexAttempted = true;
+            if (!SettingsTabWidget::loadShopAsset(ren, m_themeShopLogoTex, "themeshop_brand.png", 128))
+                SettingsTabWidget::loadShopAsset(ren, m_themeShopLogoTex, "themeshop_emblem.png", 96);
+        }
+        const float x = tr.x + 22.f;
+        const float y = tr.y + 17.f;
+        if (m_themeShopLogoTex.valid()) {
+            const float tw = static_cast<float>(m_themeShopLogoTex.width());
+            const float th = static_cast<float>(m_themeShopLogoTex.height());
+            const float scale = std::min(35.f / tw, 35.f / th);
+            const float w = tw * scale, h = th * scale;
+            ren.drawTexture(&m_themeShopLogoTex, {x + (35.f - w) * 0.5f, y + (35.f - h) * 0.5f, w, h},
+                            nxui::Color::white().withAlpha(opacity));
+        }
+        if (m_font)
+            ren.drawText("OmniLaunch", {x + (m_themeShopLogoTex.valid() ? 46.f : 0.f), y + 3.f},
+                         m_font, m_theme->textPrimary.withAlpha(opacity), 0.9f);
+        ren.drawRoundedRect({x, y + 43.f, tr.width - 44.f, 1.f},
+                            m_theme->panelBorder.withAlpha(0.35f * opacity), 0.f);
+    }
     ren.popClipRect();
     if (overflow) {
         const nxui::Color arrow = m_theme->textSecondary.withAlpha(0.8f * opacity);
         const float cx = tr.x + tr.width * 0.5f;
         if (firstTab > 0)
-            ren.drawTriangle({cx - 8.f, tr.y + 10.f}, {cx + 8.f, tr.y + 10.f}, {cx, tr.y + 3.f}, arrow);
-        const float available = std::max(0.f, tr.height - kTabRailInset * 2.f);
+            ren.drawTriangle({cx - 8.f, tr.y + 10.f + topOffset}, {cx + 8.f, tr.y + 10.f + topOffset}, {cx, tr.y + 3.f + topOffset}, arrow);
+        const float available = std::max(0.f, tr.height - kTabRailInset * 2.f - topOffset);
         const int fit = std::max(1, static_cast<int>((available + kTabCardGap) / (tabH + kTabCardGap)));
         if (firstTab + fit < shownTabs)
             ren.drawTriangle({cx - 8.f, tr.bottom() - 10.f}, {cx + 8.f, tr.bottom() - 10.f},
@@ -835,7 +1037,8 @@ void TabbedOverlayScreen::drawTabs(nxui::Renderer& ren, const nxui::Rect& panel,
 }
 
 bool TabbedOverlayScreen::tabsOverflow(int tabCount, const nxui::Rect& rail, float tabH) const {
-    const float available = std::max(0.f, rail.height - kTabRailInset * 2.f);
+    const float topOffset = (m_mode == ScreenMode::ThemeShop) ? 68.f : 0.f;
+    const float available = std::max(0.f, rail.height - kTabRailInset * 2.f - topOffset);
     return static_cast<float>(tabCount) * tabH + kTabCardGap * static_cast<float>(std::max(0, tabCount - 1))
            > available + 0.5f;
 }

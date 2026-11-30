@@ -35,6 +35,8 @@ DkScissor Renderer::physicalScissor(const Rect& r) const {
 
 Renderer::Renderer(GpuDevice& gpu) : m_gpu(gpu) {
     m_clipStack.reserve(8);
+    m_freeDescSlots.reserve(GpuDevice::MAX_TEXTURES + 1);
+    m_retired.reserve(kMaxRetired);
     // Reserved once, here, so that recording a frame never allocates: an
     // allocation inside the render loop would perturb the very timing the
     // journal exists to observe.
@@ -43,7 +45,13 @@ Renderer::Renderer(GpuDevice& gpu) : m_gpu(gpu) {
     resetLiquidGlassSettings();
 }
 Renderer::~Renderer() {
-    // Teardown has drained the GPU (Application::shutdown) before this runs.
+    // Teardown has drained the GPU (Application::shutdown) before this runs --
+    // unless that drain could not prove completion, in which case the blocks
+    // are abandoned rather than destroyed.
+    if (GpuDevice::resourcesPinned()) {
+        for (auto& r : m_retired) r.block.leak();
+        leakHandle(m_whiteMemBlock);
+    }
     m_retired.clear();
 }
 
@@ -231,7 +239,15 @@ void Renderer::reclaimReleasedTextureSlotsAfterIdle() {
     releaseRetiredTextures(true);
 }
 
-void Renderer::retireTexture(int slot, dk::UniqueMemBlock&& block, uint32_t size) {
+void Renderer::retireTexture(int slot, DkBackedBlock&& block, uint32_t size) {
+    if (m_retired.size() >= m_retired.capacity()) {
+        m_gpu.waitIdle();
+        releaseRetiredTextures(true);
+        if (GpuDevice::resourcesPinned()) {
+            block.leak();
+            return;
+        }
+    }
     RetiredTexture r;
     r.slot = slot;
     r.block = std::move(block);
@@ -248,10 +264,16 @@ void Renderer::releaseRetiredTextures(bool all) {
     for (std::size_t i = 0; i < m_retired.size() && budget > 0;) {
         if (all || m_retired[i].freeFrame <= m_frameSerial) {
             --budget;
-            if (m_retired[i].slot > 0)
-                releaseTextureSlot(m_retired[i].slot);
-            if (m_retired[i].size > 0)
-                m_gpu.freeImageMemory(m_retired[i].size);
+            if (GpuDevice::resourcesPinned()) {
+                // Completion unproven: neither the descriptor slot nor the image
+                // budget is recycled, and the block is abandoned, not destroyed.
+                m_retired[i].block.leak();
+            } else {
+                if (m_retired[i].slot > 0)
+                    releaseTextureSlot(m_retired[i].slot);
+                if (m_retired[i].size > 0)
+                    m_gpu.freeImageMemory(m_retired[i].size);
+            }
             if (i + 1 != m_retired.size())
                 m_retired[i] = std::move(m_retired.back());
             m_retired.pop_back(); // the MemBlock is destroyed here
@@ -632,8 +654,10 @@ void Renderer::flush() {
 // Render target switching
 
 void Renderer::bindRenderTarget(int offscreenIdx, float logicalW, float logicalH) {
-    if (GpuDevice::offscreenIsOverlay(offscreenIdx))
+    if (GpuDevice::offscreenIsOverlay(offscreenIdx)) {
         ensureOverlayTargets();
+        if (!m_gpu.overlayOffscreenReady()) return;
+    }
     flush();
     auto cmd = m_gpu.cmdBuf();
     dk::ImageView colorTarget{m_gpu.offscreenImage(offscreenIdx)};
@@ -698,6 +722,8 @@ void Renderer::ensureOverlayTargets() {
     if (m_gpu.overlayOffscreenReady())
         return;
     m_gpu.ensureOverlayOffscreenTargets();
+    if (!m_gpu.overlayOffscreenReady())
+        return;
     auto* base = static_cast<dk::ImageDescriptor*>(m_gpu.imgDescCpuAddr());
     for (int i = 0; i < GpuDevice::NUM_OFFSCREEN; ++i) {
         if (!GpuDevice::offscreenIsOverlay(i))
@@ -760,6 +786,7 @@ void Renderer::captureToOffscreen(bool reuseIfValid) {
 // open; the scene capture pays every frame and stays half res.
 void Renderer::captureToOffscreenSharp() {
     ensureOverlayTargets();
+    if (!m_gpu.overlayOffscreenReady()) return;
     flush();
     ++m_frameCaptures;
     auto cmd = m_gpu.cmdBuf();
@@ -787,8 +814,10 @@ bool Renderer::downloadFramebufferRgba(std::vector<uint8_t>& outRgba,
 }
 
 void Renderer::copyOffscreen(int srcTarget, int dstTarget) {
-    if (GpuDevice::offscreenIsOverlay(srcTarget) || GpuDevice::offscreenIsOverlay(dstTarget))
+    if (GpuDevice::offscreenIsOverlay(srcTarget) || GpuDevice::offscreenIsOverlay(dstTarget)) {
         ensureOverlayTargets();
+        if (!m_gpu.overlayOffscreenReady()) return;
+    }
     if (!m_gpu.offscreenReady()) return;
     if (srcTarget < 0 || srcTarget >= GpuDevice::NUM_OFFSCREEN) return;
     if (dstTarget < 0 || dstTarget >= GpuDevice::NUM_OFFSCREEN) return;
@@ -979,8 +1008,10 @@ void Renderer::applyBlur(float radius, int passes) {
 // the full-resolution one would cost four times the pixels for something drawn
 // every frame rather than once per panel.
 void Renderer::applyBlurBetween(int a, int b, float radius, int passes) {
-    if (GpuDevice::offscreenIsOverlay(a) || GpuDevice::offscreenIsOverlay(b))
+    if (GpuDevice::offscreenIsOverlay(a) || GpuDevice::offscreenIsOverlay(b)) {
         ensureOverlayTargets();
+        if (!m_gpu.overlayOffscreenReady()) return;
+    }
     if (!m_gpu.offscreenReady()) return;
     if (a < 0 || b < 0 || a >= GpuDevice::NUM_OFFSCREEN || b >= GpuDevice::NUM_OFFSCREEN) return;
 

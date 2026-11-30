@@ -3,6 +3,7 @@
 #include "core/DebugLog.hpp"
 #include "third_party/qrcodegen.hpp"
 #include "themeshop/ThemeHttp.hpp"
+#include <switchu/service_endpoints.hpp>
 
 #include <nlohmann/json.hpp>
 
@@ -11,7 +12,7 @@
 namespace steamgriddb {
 namespace {
 
-constexpr const char* kService = "https://gallery.nclabs.dev";
+constexpr const char* kService = switchu::endpoints::kGalleryBaseUrl;
 constexpr int kPollSeconds = 3;
 constexpr int kMaxSeconds = 10 * 60;
 

@@ -9,6 +9,7 @@ source URL needed for attribution.
 
 from __future__ import annotations
 
+import contextlib
 import hmac
 import html as html_module
 import ipaddress
@@ -38,7 +39,7 @@ IGDB_API = "https://api.igdb.com/v4/games"
 IGDB_TIME_TO_BEAT_API = "https://api.igdb.com/v4/game_time_to_beats"
 IGDB_PLATFORM_IDS = {
     "nintendo-switch": 130, "pc": 6, "playstation-5": 167, "playstation-4": 48,
-    "xbox-series-x": 169, "xbox-one": 49, "xbox-360": 12, "playstation-3": 9,
+    "xbox-series-x": 169, "xbox-one": 49, "xbox-360": 12, "xbox": 11, "playstation-3": 9,
     "playstation-2": 8, "playstation": 7, "gamecube": 21, "wii": 5, "wii-u": 41,
     "nintendo-64": 4, "super-nintendo": 19, "nes": 18, "game-boy-advance": 24,
     "nintendo-ds": 20, "nintendo-3ds": 37, "psp": 38, "playstation-vita": 46,
@@ -68,6 +69,7 @@ SUPPORTED_PLATFORMS = {
     "xbox-series-x": "Xbox Series X",
     "xbox-one": "Xbox One",
     "xbox-360": "Xbox 360",
+    "xbox": "Xbox",
     "playstation-3": "PlayStation 3",
     "playstation-2": "PlayStation 2",
     "playstation": "PlayStation",
@@ -221,8 +223,18 @@ def _connect() -> sqlite3.Connection:
     return database
 
 
+@contextlib.contextmanager
+def _database_connection():
+    conn = _connect()
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
 def _initialize_database() -> None:
-    with _database_lock, _connect() as database:
+    with _database_lock, _database_connection() as database:
         database.execute(
             """
             CREATE TABLE IF NOT EXISTS score_cache (
@@ -239,7 +251,7 @@ def _initialize_database() -> None:
 
 def _load_cached(cache_key: str) -> tuple[dict[str, Any], bool] | None:
     now = int(time.time())
-    with _database_lock, _connect() as database:
+    with _database_lock, _database_connection() as database:
         row = database.execute(
             "SELECT response_json, fresh_until, stale_until FROM score_cache WHERE cache_key = ?", (cache_key,)
         ).fetchone()
@@ -257,7 +269,7 @@ def _save_cached(cache_key: str, response: dict[str, Any], found: bool,
     now = int(time.time())
     ttl = ttl_override if ttl_override is not None else (
         CACHE_TTL_SECONDS if found else NEGATIVE_CACHE_SECONDS)
-    with _database_lock, _connect() as database:
+    with _database_lock, _database_connection() as database:
         database.execute(
             """
             INSERT INTO score_cache(cache_key, response_json, fetched_at, fresh_until, stale_until, found)
@@ -1335,7 +1347,7 @@ def _admin_list_entries() -> list[dict[str, Any]]:
     """Flatten the cache into rows the panel can render."""
     now = int(time.time())
     rows: list[dict[str, Any]] = []
-    with _database_lock, _connect() as database:
+    with _database_lock, _database_connection() as database:
         cursor = database.execute(
             "SELECT cache_key, response_json, fetched_at, fresh_until FROM score_cache")
         records = cursor.fetchall()
@@ -1419,7 +1431,7 @@ def _admin_refresh_scores(title: str) -> dict[str, Any]:
 
 
 def _admin_delete_entry(cache_key: str) -> int:
-    with _database_lock, _connect() as database:
+    with _database_lock, _database_connection() as database:
         cursor = database.execute("DELETE FROM score_cache WHERE cache_key=?", (cache_key,))
         return cursor.rowcount
 

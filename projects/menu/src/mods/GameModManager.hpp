@@ -14,6 +14,7 @@ struct Entry {
     Kind kind = Kind::Romfs;
     bool enabled = true;
     std::filesystem::path path;
+    bool regularFile = false;
 };
 
 struct Result {
@@ -28,6 +29,8 @@ struct Result {
 class GameModManager {
 public:
     static std::vector<Entry> scan(std::uint64_t titleId);
+    // Scan an isolated title root; operations still validate the canonical layout.
+    static std::vector<Entry> scanRoot(const std::filesystem::path& root);
     static Result toggle(const Entry& entry);
     static Result remove(const Entry& entry);
     static const char* kindDirectory(Kind kind);

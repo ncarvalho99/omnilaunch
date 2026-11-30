@@ -333,9 +333,8 @@ void WiiUMenuApp::applySteamGridDbApiKey(const std::string& typed) {
     }
 }
 
-void WiiUMenuApp::startSteamGridDbScrape() {
-    // No key is required: an empty key routes the manager through this fork's
-    // gallery service. A key only adds the logo source the proxy does not have.
+void WiiUMenuApp::startSteamGridDbScrape(std::vector<AppEntry> targetApps,
+                                        SteamGridDbManager::ScrapeScope scope) {
     if (m_steamGridDbBrowseFuture.valid() || m_steamGridDbApplyFuture.valid()) {
         const auto msg = nxui::I18n::instance().tr(
             "settings.steamgriddb.already_running", "A SteamGridDB operation is already running.");
@@ -345,7 +344,33 @@ void WiiUMenuApp::startSteamGridDbScrape() {
             m_settings->requestToast(msg);
         return;
     }
-    if (!m_steamGridDb.start(m_config.steamGridDbApiKey, m_allApps)) {
+    std::vector<AppEntry> appsToScrape;
+    if (scope == SteamGridDbManager::ScrapeScope::SingleTitle ||
+        scope == SteamGridDbManager::ScrapeScope::NewTitlesBatch) {
+        appsToScrape = std::move(targetApps);
+    } else {
+        appsToScrape = m_allApps;
+    }
+    m_steamGridDbTargetTitleId = (scope == SteamGridDbManager::ScrapeScope::SingleTitle && appsToScrape.size() == 1)
+        ? appsToScrape[0].titleId
+        : 0;
+    for (auto& a : appsToScrape) {
+        if (m_config.isGamePort(a.titleId)) {
+            a.customSearchTitle = m_config.gamePortSearchTitle(a.titleId, "");
+        }
+    }
+    auto isPortPred = [this](std::uint64_t tid) {
+        return m_config.isGamePort(tid);
+    };
+    if (!m_steamGridDb.start(m_config.steamGridDbApiKey, appsToScrape,
+                             m_config.steamGridDbLanguage, scope, isPortPred)) {
+        if (m_progressDialog) m_progressDialog->hide();
+        if (m_steamGridDbTargetTitleId != 0) {
+            if (!focusTitle(m_steamGridDbTargetTitleId)) focusGridSelection();
+            m_steamGridDbTargetTitleId = 0;
+        } else {
+            focusGridSelection();
+        }
         const auto msg = nxui::I18n::instance().tr(
             "settings.steamgriddb.start_failed", "The artwork scan could not be started.");
         if (m_themeShop && m_themeShop->isActive())
@@ -393,10 +418,12 @@ void WiiUMenuApp::openSteamGridDbPicker(GameOptionsScreen::ArtworkKind kind,
 
     std::string title;
     std::string defaultQuery;
+    std::string fallbackQuery;
     for (const auto& appEntry : m_allApps) {
         if (appEntry.titleId == m_gameOptionsTitleId) {
             title = appEntry.title;
-            defaultQuery = appEntry.steamGridDbTitle();
+            defaultQuery = appEntry.steamGridDbTitle(m_config.steamGridDbLanguage);
+            fallbackQuery = appEntry.steamGridDbFallbackTitle(m_config.steamGridDbLanguage);
             break;
         }
     }
@@ -411,8 +438,8 @@ void WiiUMenuApp::openSteamGridDbPicker(GameOptionsScreen::ArtworkKind kind,
     focusManager().setFocus(m_steamGridDbPicker.get());
     m_steamGridDbBrowseFuture = std::async(std::launch::async,
         [apiKey = m_config.steamGridDbApiKey, titleId = m_gameOptionsTitleId,
-         title, query, managerKind]() {
-            return SteamGridDbManager::browse(apiKey, titleId, title, query, managerKind);
+         title, query, fallbackQuery, managerKind]() {
+            return SteamGridDbManager::browse(apiKey, titleId, title, query, managerKind, fallbackQuery);
         });
 }
 
@@ -674,10 +701,19 @@ void WiiUMenuApp::syncSteamGridDb() {
                 // forceReload releases the pool texture used by the panel header;
                 // detach it first so the overlay never renders a stale pointer.
                 if (m_gameOptions) m_gameOptions->setGameIcon(nullptr);
-                const StreamPump pump = gridStreamPump();
-                m_iconStreamer.forceReload(pump.page, pump.perPage,
-                                           app().gpu(), app().renderer(),
-                                           m_grid->allIcons());
+                reloadGridIcons();
+            }
+        }
+        const std::uint64_t completedTargetId = m_steamGridDbTargetTitleId;
+        m_steamGridDbTargetTitleId = 0;
+        if (focusRoot() == &rootBox() || focusManager().current() == m_progressDialog.get()) {
+            if (completedTargetId != 0) {
+                DebugLog::log("[focus] Scrape finished, restoring focus to target title %016llX", (unsigned long long)completedTargetId);
+                if (!focusTitle(completedTargetId)) {
+                    focusGridSelection();
+                }
+            } else if (!m_grid || !m_grid->focusManager().current() || focusManager().current() == m_progressDialog.get() || focusManager().current() == &rootBox()) {
+                focusGridSelection();
             }
         }
         if (state.selectedKind != SteamGridDbManager::ArtworkKind::None
@@ -696,7 +732,7 @@ void WiiUMenuApp::syncSteamGridDb() {
 }
 
 bool WiiUMenuApp::steamGridDbArtworkAllowedHere() const {
-    if (!m_config.steamGridDbEnabled)
+    if (m_config.safeMode() || m_safeModeRequested || !m_config.steamGridDbEnabled)
         return false;
     if (m_openFolderId != 0)
         return m_config.steamGridDbShowInFolders;
@@ -891,7 +927,8 @@ void WiiUMenuApp::retryPendingBackgroundImage() {
 
 
 void WiiUMenuApp::startSoftwareDeletion(uint64_t titleId, const std::string& title,
-                                        bool closeGameOptionsOnSuccess) {
+                                        bool closeGameOptionsOnSuccess,
+                                        bool removeSdFiles) {
     if (m_softwareDeleteFuture.valid()
         && m_softwareDeleteFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         return;
@@ -901,6 +938,7 @@ void WiiUMenuApp::startSoftwareDeletion(uint64_t titleId, const std::string& tit
     m_softwareDeleteTitle = title;
     m_softwareDeleteTitleId = titleId;
     m_softwareDeleteClosesGameOptions = closeGameOptionsOnSuccess;
+    m_softwareDeleteRemoveSd = removeSdFiles;
     m_dialogReturnFocus = closeGameOptionsOnSuccess
         ? static_cast<nxui::Widget*>(m_gameOptions.get())
         : static_cast<nxui::Widget*>(m_settings.get());
@@ -913,39 +951,47 @@ void WiiUMenuApp::startSoftwareDeletion(uint64_t titleId, const std::string& tit
         m_dialog->hide();
     if (m_progressDialog) {
         raiseOverlay(m_progressDialog);
+        const bool isPt = i18n.activeLanguageTag().rfind("pt", 0) == 0;
+        const std::string progressTitle = removeSdFiles
+            ? i18n.tr("game.uninstall_progress_title", "Deleting software")
+            : (isPt ? "Removendo atalho" : "Removing shortcut");
         m_progressDialog->show(
-            i18n.tr("game.uninstall_progress_title", "Deleting software"),
+            progressTitle,
             i18n.tr("game.uninstall_progress", "Please wait. Do not turn off the console.")
                 + std::string("\n") + title,
             -1.f);
         focusManager().setFocus(m_progressDialog.get());
     }
 
-    DebugLog::log("[software-delete] queued title=%016llX",
-                  static_cast<unsigned long long>(titleId));
+    DebugLog::log("[software-delete] queued title=%016llX removeSdFiles=%d",
+                  static_cast<unsigned long long>(titleId), removeSdFiles ? 1 : 0);
     m_softwareDeleteResult = MAKERESULT(Module_Libnx, LibnxError_BadInput);
     m_softwareDeleteSdRemoved = 0;
     m_softwareDeleteSdFailure.clear();
     m_softwareDeleteDone.store(0);
-    m_softwareDeleteTotal.store(0);
-    m_softwareDeleteFuture = m_threadPool.submit([this, titleId]() {
+    m_softwareDeleteTotal.store(removeSdFiles ? switchu::titles::countSdFootprint(titleId, m_softwareDeleteTitle) : 1);
+    m_softwareDeleteFuture = m_threadPool.submit([this, titleId, removeSdFiles]() {
         // Counted before anything is removed so the bar has a denominator. The
         // walk only reads directory entries, and it is what turns a long silent
         // wait into a bar that moves.
-        m_softwareDeleteTotal.store(switchu::titles::countSdFootprint(titleId));
         const Result nsRc = switchu::menu::ensureNsService("software-delete");
         if (R_SUCCEEDED(nsRc)) {
             m_softwareDeleteResult = nsDeleteApplicationCompletely(titleId);
         } else {
             m_softwareDeleteResult = nsRc;
         }
-        // ns owns only what it installed. Anything copied onto the card by hand
-        // has to be removed here or it stays, which is how a deleted port kept
-        // its whole romfs.
-        const auto report =
-            switchu::titles::removeSdFootprint(titleId, &m_softwareDeleteDone);
-        m_softwareDeleteSdRemoved = report.removed;
-        m_softwareDeleteSdFailure = report.firstFailure;
+        if (removeSdFiles) {
+            // ns owns only what it installed. Anything copied onto the card by hand
+            // has to be removed here or it stays, which is how a deleted port kept
+            // its whole romfs.
+            const auto report =
+                switchu::titles::removeSdFootprint(titleId, &m_softwareDeleteDone, m_softwareDeleteTitle);
+            m_softwareDeleteSdRemoved = report.removed;
+            m_softwareDeleteSdFailure = report.firstFailure;
+        } else {
+            switchu::titles::removeCacheOnly(titleId);
+            m_softwareDeleteDone.store(1);
+        }
     });
 }
 
@@ -1040,9 +1086,16 @@ void WiiUMenuApp::syncSoftwareDeletion() {
             // to, and saying nothing is what made a finished delete look like a
             // hang. The queued refresh below takes the tile away.
             raiseOverlay(m_dialog);
+            const bool isPt = i18n.activeLanguageTag().rfind("pt", 0) == 0;
+            const std::string doneTitle = !m_softwareDeleteRemoveSd
+                ? (isPt ? "Atalho removido" : "Shortcut removed")
+                : i18n.tr("dialog.delete_software", "Delete software?");
+            const std::string doneBody = !m_softwareDeleteRemoveSd
+                ? (isPt ? "O atalho foi removido da tela inicial." : "The shortcut was removed from the HOME menu.")
+                : i18n.tr("dialog.delete_software_done", "The software was deleted.");
             m_dialog->show(
-                i18n.tr("dialog.delete_software", "Delete software?"),
-                i18n.tr("dialog.delete_software_done", "The software was deleted."),
+                doneTitle,
+                doneBody,
                 {{i18n.tr("button.ok", "OK"), [this]() {}, true}},
                 0, {});
             focusManager().setFocus(m_dialog.get());

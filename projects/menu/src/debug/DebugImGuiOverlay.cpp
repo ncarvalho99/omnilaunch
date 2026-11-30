@@ -113,6 +113,13 @@ void DebugImGuiOverlay::shutdown(nxui::GpuDevice& gpu) {
     if (!m_initialized) return;
 
     gpu.waitIdle();
+    if (nxui::GpuDevice::resourcesPinned()) {
+        // Completion unproven: abandon, do not destroy, memory the GPU may use.
+        for (auto& b : m_vertexMemBlock) nxui::leakHandle(b);
+        for (auto& b : m_indexMemBlock) nxui::leakHandle(b);
+        nxui::leakHandle(m_uboMemBlock);
+        nxui::leakHandle(m_fontMemBlock);
+    }
     m_vertexMemBlock = {};
     m_indexMemBlock = {};
     m_vertexCapacity = {};

@@ -1,9 +1,11 @@
 #include "ThemeShopScreen.hpp"
+#include "BannerClient.hpp"
 
 #include "widgets/ActionButtonStyle.hpp"
 #include "settings/SettingsGlassTuning.hpp"
 
 #include "core/DebugLog.hpp"
+#include "core/IconPack.hpp"
 
 #include <nxui/core/I18n.hpp>
 #include <nxui/core/Renderer.hpp>
@@ -79,61 +81,235 @@ struct GridLayout {
     nxui::Rect header;
     nxui::Rect searchButton;
     nxui::Rect refreshButton;
+    nxui::Rect filtersRow;
+    nxui::Rect banner;
     nxui::Rect pagePrevButton;
     nxui::Rect pageCounter;
     nxui::Rect pageNextButton;
     nxui::Rect grid;
     float cardW = 0.f;
     float cardH = 0.f;
+    bool hasBanner = false;
+    bool isMusic = false;
 };
 
-GridLayout makeGridLayout(const nxui::Rect& content) {
+struct ThemeShopDesignTokens {
+    static constexpr float screenWidth = 1280.0f;
+    static constexpr float screenHeight = 720.0f;
+
+    static constexpr float modalRadius = 22.0f;
+    static constexpr float sidebarRadius = 24.0f;
+    static constexpr float cardRadius = 16.0f;
+    static constexpr float previewRadius = 10.0f;
+    static constexpr float buttonRadius = 18.0f;
+
+    static constexpr float borderWidth = 1.0f;
+    static constexpr float focusedBorderWidth = 2.5f;
+
+    static constexpr float sidebarWidth = 266.0f;
+
+    static constexpr float gridGapX = 14.0f;
+    static constexpr float gridGapY = 10.0f;
+
+    static constexpr float cardImageInset = 5.0f;
+    static constexpr float cardMetadataInset = 12.0f;
+    static constexpr float cardMetadataHeight = 48.0f;
+
+    static constexpr int gridColumns = 2;
+    static constexpr int gridRows = 2;
+};
+
+nxui::Rect calculateCoverSource(const nxui::Rect& source, const nxui::Rect& destination) {
+    if (source.width <= 0.f || source.height <= 0.f || destination.width <= 0.f || destination.height <= 0.f)
+        return source;
+
+    const float srcAspect = source.width / source.height;
+    const float dstAspect = destination.width / destination.height;
+    nxui::Rect crop = source;
+
+    if (srcAspect > dstAspect) {
+        const float cropWidth = source.height * dstAspect;
+        crop.x += (source.width - cropWidth) * 0.5f;
+        crop.width = cropWidth;
+    } else {
+        const float cropHeight = source.width / dstAspect;
+        crop.y += (source.height - cropHeight) * 0.5f;
+        crop.height = cropHeight;
+    }
+
+    return crop;
+}
+
+// hasBanner: the tab uses the banner layout (header, filters and buttons stay
+// where they are). bannerVisible: a banner is actually published; false only
+// collapses the banner strip, so an empty category never reflows the header.
+GridLayout makeGridLayout(const nxui::Rect& content, bool hasBanner = false, bool isMusic = false,
+                          bool bannerVisible = true) {
     GridLayout layout;
+    layout.hasBanner = hasBanner;
+    layout.isMusic = isMusic;
+
+    if (!hasBanner) {
+        // Themes tab / Installed tab per redesign.md
+        layout.header = {
+            content.x + 8.f,
+            content.y,
+            content.width - 16.f,
+            64.f
+        };
+        layout.searchButton = {
+            content.x + 731.f,
+            content.y + 20.f,
+            151.f,
+            44.f
+        };
+        layout.refreshButton = {
+            content.x + 549.f,
+            content.y + 20.f,
+            164.f,
+            44.f
+        };
+        layout.filtersRow = {
+            content.x + 5.f,
+            content.y + 73.f,
+            364.f,
+            40.f
+        };
+        layout.banner = {0.f, 0.f, 0.f, 0.f};
+        layout.grid = {
+            content.x,
+            content.y + 151.f,
+            content.width,
+            405.f
+        };
+        layout.pagePrevButton = {
+            content.x + 257.f,
+            content.y + 567.f,
+            128.f,
+            35.f
+        };
+        layout.pageCounter = {
+            content.x + 399.f,
+            content.y + 567.f,
+            108.f,
+            35.f
+        };
+        layout.pageNextButton = {
+            content.x + 521.f,
+            content.y + 567.f,
+            128.f,
+            35.f
+        };
+        layout.cardW = (layout.grid.width - 14.f) / 2.f; // 434.0f
+        layout.cardH = (layout.grid.height - 10.f) / 2.f; // 197.5f
+        return layout;
+    }
+
     layout.header = {
         content.x + kContentInsetX,
-        content.y + kContentInsetY,
+        content.y + 12.f,
         content.width - kContentInsetX * 2.f,
-        kHeaderHeight
+        58.f
     };
+
+    float searchW = isMusic ? 236.f : 136.f;
     layout.searchButton = {
-        layout.header.right() - kSearchButtonWidth,
-        layout.header.y + 10.f,
-        kSearchButtonWidth,
-        46.f
+        layout.header.right() - searchW,
+        layout.header.y + (isMusic ? 4.f : 2.f),
+        searchW,
+        isMusic ? 42.f : 40.f
     };
+
+    float refreshW = isMusic ? 0.f : 140.f;
     layout.refreshButton = {
-        layout.searchButton.x - kHeaderButtonGap - kRefreshButtonWidth,
-        layout.header.y + 10.f,
-        kRefreshButtonWidth,
-        46.f
+        layout.searchButton.x - (isMusic ? 0.f : (kHeaderButtonGap + refreshW)),
+        layout.header.y + 2.f,
+        refreshW,
+        40.f
     };
-    layout.grid = {
-        content.x + kContentInsetX,
-        layout.header.bottom() + 12.f,
-        content.width - kContentInsetX * 2.f,
-        content.height - (layout.header.bottom() - content.y) - 12.f - kFooterHintHeight
-    };
+
+    if (hasBanner) {
+        if (!isMusic) {
+            // Icons tab: filters row sits above the dynamic banner
+            layout.filtersRow = {
+                layout.header.x,
+                layout.header.bottom() + 4.f,
+                layout.header.width,
+                32.f
+            };
+            layout.banner = {
+                layout.header.x,
+                layout.filtersRow.bottom() + 8.f,
+                layout.header.width,
+                bannerVisible ? 102.f : 0.f
+            };
+            const float iconsGridTop = bannerVisible ? layout.banner.bottom() + 10.f
+                                                     : layout.filtersRow.bottom() + 10.f;
+            layout.grid = {
+                content.x + kContentInsetX,
+                iconsGridTop,
+                content.width - kContentInsetX * 2.f,
+                content.bottom() - iconsGridTop - 44.f
+            };
+        } else {
+            // Music tab: banner right below the header, then the filters row
+            // (collections on the left, player strip on the right), then the
+            // grid, which starts at the filters' bottom edge.
+            layout.header = {
+                content.x + kContentInsetX,
+                content.y + 8.f,
+                content.width - kContentInsetX * 2.f,
+                58.f
+            };
+            layout.searchButton = {
+                layout.header.right() - searchW,
+                layout.header.y + 6.f,
+                searchW,
+                42.f
+            };
+            layout.banner = {
+                layout.header.x,
+                layout.header.bottom() + 4.f,
+                layout.header.width,
+                bannerVisible ? 96.f : 0.f
+            };
+            layout.filtersRow = {
+                layout.header.x,
+                (bannerVisible ? layout.banner.bottom() : layout.header.bottom() - 4.f) + 8.f,
+                layout.header.width,
+                34.f
+            };
+            layout.grid = {
+                content.x + kContentInsetX,
+                layout.filtersRow.bottom() + 8.f,
+                content.width - kContentInsetX * 2.f,
+                content.bottom() - (layout.filtersRow.bottom() + 8.f) - 44.f
+            };
+        }
+    }
+
     const float pageControlsW = kPageButtonWidth * 2.f + kPageCounterWidth + kHeaderButtonGap * 2.f;
     const float pageControlsX = layout.grid.x + std::max(0.f, (layout.grid.width - pageControlsW) * 0.5f);
-    const float pageControlsY = layout.grid.bottom() + 8.f;
+    const float pageControlsY = layout.grid.bottom() + 4.f;
     layout.pagePrevButton = {
         pageControlsX,
         pageControlsY,
         kPageButtonWidth,
-        46.f
+        38.f
     };
     layout.pageCounter = {
         layout.pagePrevButton.right() + kHeaderButtonGap,
         pageControlsY,
         kPageCounterWidth,
-        46.f
+        38.f
     };
     layout.pageNextButton = {
         layout.pageCounter.right() + kHeaderButtonGap,
         pageControlsY,
         kPageButtonWidth,
-        46.f
+        38.f
     };
+
     layout.cardW = (layout.grid.width - kGridGapX * (kGridCols - 1)) / (float)kGridCols;
     layout.cardH = (layout.grid.height - kGridGapY * (kVisibleRows - 1)) / (float)kVisibleRows;
     return layout;
@@ -142,9 +318,11 @@ GridLayout makeGridLayout(const nxui::Rect& content) {
 nxui::Rect gridCardRect(const GridLayout& layout, int localIndex) {
     int col = localIndex % kGridCols;
     int row = localIndex / kGridCols;
+    float gapX = layout.hasBanner ? kGridGapX : 14.f;
+    float gapY = layout.hasBanner ? kGridGapY : 10.f;
     return {
-        layout.grid.x + col * (layout.cardW + kGridGapX),
-        layout.grid.y + row * (layout.cardH + kGridGapY),
+        layout.grid.x + col * (layout.cardW + gapX),
+        layout.grid.y + row * (layout.cardH + gapY),
         layout.cardW,
         layout.cardH
     };
@@ -176,15 +354,50 @@ std::vector<nxui::Rect> detailButtonRects(const nxui::Rect& dialog, int count) {
     return rects;
 }
 
+// Where the card's primary action sits; the draw and the touch code share it.
+nxui::Rect musicCardActionRect(const nxui::Rect& card) {
+    return {card.right() - 12.f - 132.f, card.bottom() - 12.f - 34.f, 132.f, 34.f};
+}
+
+// The player strip sits at the right end of the filters row.
+nxui::Rect musicPlayerRect(const GridLayout& layout) {
+    const float w = 372.f;
+    return {layout.filtersRow.right() - w, layout.filtersRow.y, w, layout.filtersRow.height};
+}
+
+nxui::Rect musicTransportRect(const GridLayout& layout, int index) {
+    const nxui::Rect strip = musicPlayerRect(layout);
+    return {strip.x + 4.f + (float)index * 38.f, strip.y + 1.f, 34.f, strip.height - 2.f};
+}
 // Header buttons by action code (ThemeShopScreen::HeaderAction order):
 // 0 animated, 1 static (the Themes tab's two catalogues, beside the title),
 // 2 refresh, 3 search.
-constexpr float kSegmentX = 130.f, kSegmentW = 112.f, kSegmentGap = 6.f, kSegmentH = 34.f;
 nxui::Rect headerActionRect(const GridLayout& layout, int action) {
+    if (!layout.hasBanner) {
+        switch (action) {
+        case 0: return {layout.filtersRow.x, layout.filtersRow.y, 172.f, 40.f};
+        case 1: return {layout.filtersRow.x + 179.f, layout.filtersRow.y, 185.f, 40.f};
+        case 2: return layout.refreshButton;
+        default: return layout.searchButton;
+        }
+    }
     switch (action) {
-    case 0: return {layout.header.x + kSegmentX, layout.header.y + 2.f, kSegmentW, kSegmentH};
-    case 1: return {layout.header.x + kSegmentX + kSegmentW + kSegmentGap, layout.header.y + 2.f, kSegmentW, kSegmentH};
+    case 0: return {layout.filtersRow.x, layout.filtersRow.y, 140.f, layout.filtersRow.height};
+    case 1: return {layout.filtersRow.x + 148.f, layout.filtersRow.y, 130.f, layout.filtersRow.height};
     case 2: return layout.refreshButton;
+    case 4: case 5: case 6: case 7: {
+        const float w = std::min(158.f, (layout.filtersRow.width - 24.f) / 4.f);
+        return {layout.filtersRow.x + (action - 4) * (w + 8.f), layout.filtersRow.y, w, layout.filtersRow.height};
+    }
+    case 8: case 9: case 10: {
+        // Library / Results / Recent: widths follow the labels' room.
+        static constexpr float kWidth[3] = {138.f, 138.f, 132.f};
+        float x = layout.filtersRow.x;
+        for (int i = 0; i < action - 8; ++i)
+            x += kWidth[i] + 8.f;
+        return {x, layout.filtersRow.y, kWidth[action - 8], layout.filtersRow.height};
+    }
+    case 11: case 12: case 13: return musicTransportRect(layout, action - 11);
     default: return layout.searchButton;
     }
 }
@@ -223,6 +436,107 @@ std::string ellipsize(nxui::Font* font, const std::string& text, float maxWidth,
     g_ellipsizeCache.emplace(std::move(cacheKey), result);
     return result;
 }
+
+// ---- Music tab helpers ------------------------------------------------------
+
+enum class TransportGlyph { Play, Pause, Next, Previous, Download };
+
+// Drawn with primitives so no font has to carry the symbols.
+void drawTransportGlyph(nxui::Renderer& ren, TransportGlyph kind, float cx, float cy, float s,
+                        const nxui::Color& c) {
+    switch (kind) {
+    case TransportGlyph::Play:
+        ren.drawTriangle({cx - s * 0.32f, cy - s * 0.5f}, {cx - s * 0.32f, cy + s * 0.5f},
+                         {cx + s * 0.55f, cy}, c);
+        break;
+    case TransportGlyph::Pause:
+        ren.drawRoundedRect({cx - s * 0.36f, cy - s * 0.5f, s * 0.26f, s}, c, s * 0.06f);
+        ren.drawRoundedRect({cx + s * 0.10f, cy - s * 0.5f, s * 0.26f, s}, c, s * 0.06f);
+        break;
+    case TransportGlyph::Next:
+        ren.drawTriangle({cx - s * 0.50f, cy - s * 0.5f}, {cx - s * 0.50f, cy + s * 0.5f},
+                         {cx + s * 0.30f, cy}, c);
+        ren.drawRoundedRect({cx + s * 0.34f, cy - s * 0.5f, s * 0.20f, s}, c, s * 0.05f);
+        break;
+    case TransportGlyph::Previous:
+        ren.drawTriangle({cx + s * 0.50f, cy - s * 0.5f}, {cx + s * 0.50f, cy + s * 0.5f},
+                         {cx - s * 0.30f, cy}, c);
+        ren.drawRoundedRect({cx - s * 0.54f, cy - s * 0.5f, s * 0.20f, s}, c, s * 0.05f);
+        break;
+    case TransportGlyph::Download:
+        ren.drawRoundedRect({cx - s * 0.10f, cy - s * 0.55f, s * 0.20f, s * 0.60f}, c, s * 0.04f);
+        ren.drawTriangle({cx - s * 0.42f, cy - s * 0.05f}, {cx + s * 0.42f, cy - s * 0.05f},
+                         {cx, cy + s * 0.40f}, c);
+        ren.drawRoundedRect({cx - s * 0.46f, cy + s * 0.50f, s * 0.92f, s * 0.12f}, c, s * 0.04f);
+        break;
+    }
+}
+
+// Two quarter notes joined by a beam: the Music tab's header icon.
+void drawMusicNoteIcon(nxui::Renderer& ren, const nxui::Rect& r, const nxui::Color& c) {
+    const float u = std::min(r.width, r.height);
+    const float lx = r.x + u * 0.30f, rx = r.x + u * 0.78f;
+    const float headR = u * 0.15f;
+    const float top = r.y + u * 0.10f;
+    const float lHeadY = r.y + u * 0.78f, rHeadY = r.y + u * 0.66f;
+    ren.drawCircle({lx, lHeadY}, headR, c);
+    ren.drawCircle({rx, rHeadY}, headR, c);
+    ren.drawLine({lx + headR * 0.8f, lHeadY}, {lx + headR * 0.8f, top + u * 0.10f}, c, u * 0.07f);
+    ren.drawLine({rx + headR * 0.8f, rHeadY}, {rx + headR * 0.8f, top}, c, u * 0.07f);
+    ren.drawLine({lx + headR * 0.8f, top + u * 0.10f}, {rx + headR * 0.8f, top}, c, u * 0.12f);
+}
+
+// A title on up to two lines: the first breaks at a space when it can, the
+// second is cut with an ellipsis. Cut on whole UTF-8 characters.
+std::vector<std::string> wrapTitle(nxui::Font* font, const std::string& text, float maxWidth, float scale) {
+    if (!font || text.empty() || maxWidth <= 0.f)
+        return {text};
+    if (measureTextCached(font, text).x * scale <= maxWidth)
+        return {text};
+
+    const std::string key = "wrap2\n" + ellipsizeCacheKey(font, text, maxWidth, scale);
+    // Reuse the ellipsis cache: the two lines are stored joined by '\n'.
+    auto cached = g_ellipsizeCache.find(key);
+    if (cached != g_ellipsizeCache.end()) {
+        const std::string& v = cached->second;
+        const std::size_t nl = v.find('\n');
+        return {v.substr(0, nl), v.substr(nl + 1)};
+    }
+
+    // Longest prefix (in whole characters) that fits.
+    std::vector<std::size_t> cuts; // byte offsets where a character starts
+    for (std::size_t i = 0; i < text.size(); ++i)
+        if ((static_cast<unsigned char>(text[i]) & 0xC0) != 0x80)
+            cuts.push_back(i);
+    cuts.push_back(text.size());
+    std::size_t lo = 1, hi = cuts.size() - 1, best = 1;
+    while (lo <= hi) {
+        const std::size_t mid = (lo + hi) / 2;
+        if (measureTextCached(font, text.substr(0, cuts[mid])).x * scale <= maxWidth) {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    std::size_t cut = cuts[best];
+    const std::size_t space = text.rfind(' ', cut);
+    if (space != std::string::npos && space > cut / 3)
+        cut = space;
+    std::string first = text.substr(0, cut);
+    std::string rest = text.substr(cut);
+    while (!rest.empty() && rest.front() == ' ')
+        rest.erase(rest.begin());
+    while (!first.empty() && first.back() == ' ')
+        first.pop_back();
+    rest = ellipsize(font, rest, maxWidth, scale);
+
+    if (g_ellipsizeCache.size() >= kEllipsizeCacheLimit)
+        g_ellipsizeCache.clear();
+    g_ellipsizeCache.emplace(key, first + "\n" + rest);
+    return {first, rest};
+}
+
 
 nxui::Rect fitAspectRect(const nxui::Rect& bounds, float aspect) {
     if (bounds.width <= 0.f || bounds.height <= 0.f || aspect <= 0.f)
@@ -607,6 +921,162 @@ void drawThemePreview(nxui::Renderer& ren,
     drawPreviewPlaceholder(ren, smallFont, theme, rect, placeholderLabel, loading, time, opacity);
 }
 
+void drawDynamicBanner(nxui::Renderer& ren,
+                       nxui::Font* font,
+                       nxui::Font* smallFont,
+                       const nxui::Theme* theme,
+                       const nxui::Rect& rect,
+                       const BannerClient::BannerItem& banner,
+                       const nxui::Texture* bannerTex,
+                       float time,
+                       float opacity,
+                       int currentDot,
+                       int totalDots) {
+    (void)theme;
+    (void)time;
+    auto parseHex = [](const std::string& hex, const nxui::Color& def) -> nxui::Color {
+        if (hex.size() >= 7 && hex[0] == '#') {
+            try {
+                float r = std::stoi(hex.substr(1, 2), nullptr, 16) / 255.f;
+                float g = std::stoi(hex.substr(3, 2), nullptr, 16) / 255.f;
+                float b = std::stoi(hex.substr(5, 2), nullptr, 16) / 255.f;
+                return nxui::Color(r, g, b, 1.f);
+            } catch (...) {}
+        }
+        return def;
+    };
+
+    nxui::Color bgStart = parseHex(banner.bgStart, nxui::Color(0.0f, 0.11f, 0.29f, 1.f));
+    nxui::Color bgEnd = parseHex(banner.bgEnd, nxui::Color(0.0f, 0.22f, 0.51f, 1.f));
+
+    // A finished composition: show the picture alone, cover-cropped from its
+    // centre so the baked-in carousel dots at the bottom edge fall outside.
+    // While it loads (or if it fails) the metadata drawing below is used, so a
+    // title is always readable.
+    if (banner.textInImage && bannerTex && bannerTex->valid() && bannerTex->width() > 0 && bannerTex->height() > 0) {
+        ren.drawRoundedRect(rect, bgStart.withAlpha(opacity), 20.f);
+        const nxui::Rect full{0.f, 0.f, (float)bannerTex->width(), (float)bannerTex->height()};
+        ren.drawTextureRoundedSub(bannerTex, calculateCoverSource(full, rect), rect, 20.f,
+                                  nxui::Color::white().withAlpha(opacity));
+        const bool youtube = (banner.badge == "youtube");
+        const nxui::Color edge = youtube ? nxui::Color(0.40f, 0.15f, 0.85f, 0.85f * opacity)
+                                         : nxui::Color(0.0f, 0.65f, 1.0f, 0.85f * opacity);
+        ren.drawRoundedRectOutline(rect, edge, 20.f, 2.0f);
+        if (totalDots > 1) {
+            const float dotW = 6.f, gap = 6.f, active = 22.f;
+            const float total = active + (float)(totalDots - 1) * (dotW + gap);
+            float x = rect.x + (rect.width - total) * 0.5f;
+            for (int i = 0; i < totalDots; ++i) {
+                const float w = (i == currentDot) ? active : dotW;
+                ren.drawRoundedRect({x, rect.bottom() - 12.f, w, 5.f},
+                                    (i == currentDot ? nxui::Color(0.0f, 0.70f, 1.0f, 0.95f * opacity)
+                                                     : nxui::Color::white().withAlpha(0.35f * opacity)), 2.5f);
+                x += w + gap;
+            }
+        }
+        return;
+    }
+
+    // Base background
+    ren.drawRoundedRect(rect, bgStart.withAlpha(0.92f * opacity), 20.f);
+
+    // Neon glow outline
+    const bool isYt = (banner.badge == "youtube");
+    nxui::Color glow = isYt ? nxui::Color(0.40f, 0.15f, 0.85f, 0.85f * opacity)
+                            : nxui::Color(0.0f, 0.65f, 1.0f, 0.85f * opacity);
+    ren.drawRoundedRectOutline(rect, glow, 20.f, 2.0f);
+    ren.drawRoundedRectOutline(rect.expanded(1.5f), glow.withAlpha(0.35f * opacity), 21.5f, 1.5f);
+
+    // Artwork on right
+    float artW = banner.title.empty() ? rect.width : rect.width * 0.40f;
+    nxui::Rect artRect = {rect.right() - artW, rect.y, artW, rect.height};
+    if (bannerTex && bannerTex->valid()) {
+        float tw = (float)bannerTex->width();
+        float th = (float)bannerTex->height();
+        if (tw > 0.f && th > 0.f) {
+            float destAspect = artRect.width / artRect.height;
+            float srcAspect = tw / th;
+            nxui::Rect srcRect;
+            if (srcAspect > destAspect) {
+                float cropW = th * destAspect;
+                srcRect = {tw - cropW, 0.f, cropW, th};
+            } else {
+                float cropH = tw / destAspect;
+                srcRect = {0.f, (th - cropH) * 0.5f, tw, cropH};
+            }
+            ren.pushClipRect(rect);
+            ren.drawTextureRoundedSub(bannerTex, srcRect, artRect, 20.f, nxui::Color::white().withAlpha(opacity));
+            ren.popClipRect();
+        }
+    }
+
+    if (banner.title.empty())
+        return;
+
+    // Badge on left
+    nxui::Rect badgeRect = {rect.x + 24.f, rect.y + (rect.height - 52.f) * 0.5f, 52.f, 52.f};
+    if (isYt) {
+        nxui::Rect ytRect = {badgeRect.x, rect.y + (rect.height - 40.f) * 0.5f, 58.f, 40.f};
+        ren.drawRoundedRect(ytRect, nxui::Color(0.95f, 0.10f, 0.10f, opacity), 12.f);
+        ren.drawTriangle({ytRect.x + 23.f, ytRect.y + 11.f},
+                         {ytRect.x + 23.f, ytRect.bottom() - 11.f},
+                         {ytRect.right() - 18.f, ytRect.y + ytRect.height * 0.5f},
+                         nxui::Color::white().withAlpha(opacity));
+    } else {
+        ren.drawCircle({badgeRect.x + 26.f, badgeRect.y + 26.f}, 26.f, nxui::Color(0.0f, 0.40f, 0.85f, 0.35f * opacity));
+        ren.drawCircle({badgeRect.x + 26.f, badgeRect.y + 26.f}, 26.f, nxui::Color(0.0f, 0.65f, 1.0f, 0.85f * opacity));
+        if (font) {
+            ren.drawText("★", {badgeRect.x + 14.f, badgeRect.y + 12.f}, font, nxui::Color(0.0f, 0.75f, 1.0f, opacity), 1.15f);
+        }
+    }
+
+    // Text
+    float textX = badgeRect.right() + 18.f;
+    float maxTextW = std::max(160.f, artRect.x - textX - 16.f);
+    if (font && !banner.title.empty()) {
+        float titleScale = 0.98f;
+        nxui::Vec2 titleSize = measureTextCached(font, banner.title);
+        if (titleSize.x * titleScale > maxTextW && maxTextW > 100.f) {
+            titleScale = std::max(0.70f, maxTextW / titleSize.x);
+        }
+        std::string titleFitted = ellipsize(font, banner.title, maxTextW, titleScale);
+        ren.drawText(titleFitted, {textX + 1.f, rect.y + 26.f + 1.f}, font, nxui::Color::black().withAlpha(0.60f * opacity), titleScale);
+        ren.drawText(titleFitted, {textX, rect.y + 26.f}, font, nxui::Color::white().withAlpha(opacity), titleScale);
+    }
+    if (smallFont && !banner.subtitle.empty()) {
+        float subScale = 0.76f;
+        nxui::Vec2 subSize = measureTextCached(smallFont, banner.subtitle);
+        if (subSize.x * subScale > maxTextW && maxTextW > 100.f) {
+            subScale = std::max(0.58f, maxTextW / subSize.x);
+        }
+        std::string subFitted = ellipsize(smallFont, banner.subtitle, maxTextW, subScale);
+        ren.drawText(subFitted, {textX, rect.y + 58.f}, smallFont, nxui::Color(0.82f, 0.88f, 1.0f, 0.90f * opacity), subScale);
+    }
+
+    // Dots indicator at bottom center: only when there is something to page through.
+    if (totalDots <= 1)
+        return;
+    int nDots = std::max(1, totalDots);
+    float dotGap = 6.f;
+    float activeDotW = 22.f, inactDotW = 6.f, dotH = 6.f;
+    float totalW = activeDotW + (nDots - 1) * inactDotW + (nDots - 1) * dotGap;
+    float curX = rect.x + (rect.width - totalW) * 0.5f;
+    float dotY = rect.bottom() - 14.f;
+    for (int i = 0; i < nDots; ++i) {
+        bool active = (i == currentDot);
+        float w = active ? activeDotW : inactDotW;
+        nxui::Rect dotRect = {curX, dotY, w, dotH};
+        if (active) {
+            ren.drawRoundedRect(dotRect, nxui::Color(0.0f, 0.70f, 1.0f, 0.95f * opacity), 3.f);
+        } else {
+            ren.drawRoundedRect(dotRect, nxui::Color::white().withAlpha(0.30f * opacity), 3.f);
+        }
+        curX += w + dotGap;
+    }
+}
+
+
+
 std::string transferLabel(const ThemeTransferState& state) {
     if (state.label().empty())
         return {};
@@ -637,31 +1107,6 @@ std::string formatBytes(std::uint64_t bytes) {
     return buffer;
 }
 
-std::string estimateDownloadSize(const std::string& durationStr) {
-    if (durationStr.empty() || durationStr == "0:00")
-        return "~4.5 MB";
-    int seconds = 0;
-    size_t firstColon = durationStr.find(':');
-    if (firstColon != std::string::npos) {
-        size_t secondColon = durationStr.find(':', firstColon + 1);
-        if (secondColon != std::string::npos) {
-            int h = std::atoi(durationStr.substr(0, firstColon).c_str());
-            int m = std::atoi(durationStr.substr(firstColon + 1, secondColon - firstColon - 1).c_str());
-            int s = std::atoi(durationStr.substr(secondColon + 1).c_str());
-            seconds = h * 3600 + m * 60 + s;
-        } else {
-            int m = std::atoi(durationStr.substr(0, firstColon).c_str());
-            int s = std::atoi(durationStr.substr(firstColon + 1).c_str());
-            seconds = m * 60 + s;
-        }
-    }
-    if (seconds <= 0)
-        return "~4.5 MB";
-
-    std::uint64_t bytes = static_cast<std::uint64_t>(seconds) * 24000ULL;
-    return "~" + formatBytes(bytes);
-}
-
 } // namespace
 
 // Both catalogue tabs render the same way and read the same list; what tells
@@ -685,9 +1130,39 @@ bool ThemeShopScreen::isIconTab() const {
 std::vector<ThemeShopScreen::HeaderAction> ThemeShopScreen::headerActions() const {
     if (isThemesTab())
         return {HeaderAction::ShowAnimated, HeaderAction::ShowStatic, HeaderAction::Refresh, HeaderAction::Search};
+    if (m_tabIndex == 0)
+        return {HeaderAction::ShowAnimated, HeaderAction::ShowStatic, HeaderAction::Search};
     if (isIconTab())
-        return {HeaderAction::Refresh, HeaderAction::Search};
+        return {HeaderAction::IconPopular, HeaderAction::IconRecent, HeaderAction::IconNew,
+                HeaderAction::IconAll, HeaderAction::Refresh, HeaderAction::Search};
+    if (isMusicTab())
+        return m_musicHeaders;
     return {HeaderAction::Search};
+}
+
+ThemeShopScreen::HeaderAction ThemeShopScreen::headerActionForCollection(YouTubeClient::Collection c) {
+    switch (c) {
+    case YouTubeClient::Collection::Results: return HeaderAction::MusicResults;
+    case YouTubeClient::Collection::Recent: return HeaderAction::MusicRecent;
+    case YouTubeClient::Collection::Library:
+    default: return HeaderAction::MusicLibrary;
+    }
+}
+
+int ThemeShopScreen::musicHeaderIndexOf(HeaderAction action) const {
+    for (int i = 0; i < (int)m_musicHeaders.size(); ++i)
+        if (m_musicHeaders[(size_t)i] == action)
+            return i;
+    return -1;
+}
+
+// The header button focus lands on when entering the header from the grid.
+int ThemeShopScreen::defaultHeaderIndex() const {
+    if (isMusicTab()) {
+        const int i = musicHeaderIndexOf(headerActionForCollection(m_youTubeClient.collection()));
+        return i >= 0 ? i : 0;
+    }
+    return 0;
 }
 
 ThemeShopScreen::HeaderAction ThemeShopScreen::headerActionAt(int index) const {
@@ -697,15 +1172,94 @@ ThemeShopScreen::HeaderAction ThemeShopScreen::headerActionAt(int index) const {
     return actions[(size_t)std::clamp(index, 0, (int)actions.size() - 1)];
 }
 
+bool ThemeShopScreen::isHeaderActionAvailable(HeaderAction action) const {
+    if (!isIconTab())
+        return true;
+    switch (action) {
+    case HeaderAction::IconPopular:
+        return std::any_of(m_allIconEntries.begin(), m_allIconEntries.end(),
+            [](const auto& e) { return !e.builtin && e.downloads7d.has_value(); });
+    case HeaderAction::IconRecent:
+        return std::any_of(m_allIconEntries.begin(), m_allIconEntries.end(),
+            [](const auto& e) { return !e.builtin && e.updatedAt.has_value(); });
+    case HeaderAction::IconNew:
+        return std::any_of(m_allIconEntries.begin(), m_allIconEntries.end(),
+            [](const auto& e) { return !e.builtin && e.publishedAt.has_value(); });
+    case HeaderAction::IconAll:
+    case HeaderAction::Refresh:
+    case HeaderAction::Search:
+    default:
+        return true;
+    }
+}
+
+void ThemeShopScreen::setMusicCollection(YouTubeClient::Collection c) {
+    if (m_youTubeClient.collection() == c)
+        return;
+    // Selection (a track id) and page are stored per collection, so each one
+    // comes back exactly as it was left.
+    m_youTubeClient.setCollection(c);
+    closeDetail();
+    m_musicDeleteArmedId.clear();
+    ensureSelectionVisible();
+}
+
 void ThemeShopScreen::runHeaderAction(HeaderAction action) {
     switch (action) {
-    case HeaderAction::ShowAnimated: setThemeCatalogAnimated(true); break;
-    case HeaderAction::ShowStatic:   setThemeCatalogAnimated(false); break;
+    case HeaderAction::ShowAnimated:
+    case HeaderAction::ShowStatic:
+        if (m_tabIndex == 0) {
+            const bool animated = action == HeaderAction::ShowAnimated;
+            if (m_installedThemeAnimated != animated) {
+                const int oldCategory = m_installedThemeAnimated ? 1 : 0;
+                m_installedCategorySelectedId[oldCategory] = m_themeShopSelectedId;
+                m_installedCategoryScrollRow[oldCategory] = m_installedScrollRow;
+                m_installedThemeAnimated = animated;
+                const int newCategory = animated ? 1 : 0;
+                m_themeShopSelectedId = m_installedCategorySelectedId[newCategory];
+                m_installedScrollRow = m_installedCategoryScrollRow[newCategory];
+                closeDetail();
+                applySearchFilter();
+                ensureSelectionVisible();
+            }
+        } else {
+            setThemeCatalogAnimated(action == HeaderAction::ShowAnimated);
+        }
+        break;
     case HeaderAction::Refresh:
-        if (isIconTab()) refreshIconCatalog();
-        else refreshCommunityCatalog();
+        if (isIconTab()) {
+            refreshIconCatalog();
+            BannerClient::instance().refresh(true); // the Icons refresh also updates its banners
+        } else {
+            refreshCommunityCatalog();
+        }
         break;
     case HeaderAction::Search: promptSearchQuery(); break;
+    case HeaderAction::MusicLibrary: setMusicCollection(YouTubeClient::Collection::Library); break;
+    case HeaderAction::MusicResults: setMusicCollection(YouTubeClient::Collection::Results); break;
+    case HeaderAction::MusicRecent: setMusicCollection(YouTubeClient::Collection::Recent); break;
+    case HeaderAction::MusicPrev:
+        if (m_musicTransportCb) m_musicTransportCb(MusicTransport::Previous);
+        break;
+    case HeaderAction::MusicPlayPause:
+        if (m_musicTransportCb) m_musicTransportCb(MusicTransport::TogglePause);
+        break;
+    case HeaderAction::MusicNext:
+        if (m_musicTransportCb) m_musicTransportCb(MusicTransport::Next);
+        break;
+    case HeaderAction::IconPopular: case HeaderAction::IconRecent:
+    case HeaderAction::IconNew: case HeaderAction::IconAll: {
+        const int order = (int)action - (int)HeaderAction::IconPopular;
+        if (!isHeaderActionAvailable(action)) break;
+        if (order == m_iconsFilterIndex) break;
+        m_iconsFilterIndex = order;
+        m_communityScrollRow = 0;
+        m_communitySelectedId.clear();
+        closeDetail();
+        applySearchFilter();
+        m_lastPreviewPrimeKey.clear();
+        break;
+    }
     }
 }
 
@@ -731,6 +1285,19 @@ const ThemeTransferState& ThemeShopScreen::activeTransferState() const {
 
 bool ThemeShopScreen::isMusicTab() const {
     return m_tabIndex == 3;
+}
+
+// The Icons and Music tabs always use the banner layout, so header buttons,
+// filters and hit-testing never move when a category is empty or its catalog
+// changes during a session.
+bool ThemeShopScreen::hasBannerArea() const {
+    return isMusicTab() || isIconTab();
+}
+
+// Whether a published banner exists for the open tab (strip height only).
+bool ThemeShopScreen::bannerVisible() const {
+    if (!hasBannerArea()) return false;
+    return BannerClient::instance().bannerCount(isMusicTab() ? "music" : "icons") > 0;
 }
 
 bool ThemeShopScreen::stepCataloguePage(int delta) {
@@ -845,10 +1412,11 @@ std::string ThemeShopScreen::communityCatalogueTotals() const {
     std::string line = std::to_string(themes) + " "
         + (themes == 1 ? i18n.tr("themeshop.catalog.theme_one", "theme")
                        : i18n.tr("themeshop.catalog.theme_many", "themes"));
-    if (download > 0)
-        line += " - " + formatBytes(download) + " " + i18n.tr("themeshop.catalog.to_download", "to download");
-    if (onCard > 0)
-        line += " - " + formatBytes(onCard) + " " + i18n.tr("themeshop.catalog.on_card", "on the SD card");
+    // Use the larger of download and on-card as a single "available" figure,
+    // matching the target design's compact "N temas • X GB disponíveis".
+    std::uint64_t available = std::max(download, onCard);
+    if (available > 0)
+        line += " \u2022 " + formatBytes(available) + " " + i18n.tr("themeshop.catalog.available", "available");
     return line;
 }
 
@@ -893,9 +1461,10 @@ int ThemeShopScreen::currentEntryCount() const {
 
 int ThemeShopScreen::currentSelectedIndex() const {
     if (isMusicTab()) {
-        int count = (int)m_youTubeClient.trackCount();
-        if (count <= 0) return -1;
-        return std::clamp(m_musicSelectedIndex, 0, count - 1);
+        const int slot = (int)m_youTubeClient.collection();
+        return m_youTubeClient.collectionCount(m_youTubeClient.collection()) == 0
+            ? -1
+            : std::max(0, m_youTubeClient.indexOfId(m_musicSelectedId[slot]));
     }
 
     if (isCommunityTab()) {
@@ -919,9 +1488,11 @@ void ThemeShopScreen::setCurrentSelectedIndex(int idx) {
         return;
 
     idx = std::clamp(idx, 0, count - 1);
-    if (isMusicTab())
-        m_musicSelectedIndex = idx;
-    else if (isCommunityTab())
+    if (isMusicTab()) {
+        YouTubeClient::TrackItem track;
+        if (m_youTubeClient.getTrack((size_t)idx, track))
+            m_musicSelectedId[(int)m_youTubeClient.collection()] = track.id;
+    } else if (isCommunityTab())
         m_communitySelectedId = m_communityEntries[(size_t)idx].id;
     else
         m_themeShopSelectedId = m_themeShopEntries[(size_t)idx].id;
@@ -936,8 +1507,7 @@ int ThemeShopScreen::currentPage() const {
     int count = currentEntryCount();
     if (count <= 0)
         return 0;
-    int scrollRow = isMusicTab() ? m_musicScrollRow : (isCommunityTab() ? m_communityScrollRow : m_installedScrollRow);
-    return std::clamp(scrollRow / kVisibleRows, 0, pageCount() - 1);
+    return std::clamp(currentScrollRow() / kVisibleRows, 0, pageCount() - 1);
 }
 
 void ThemeShopScreen::setCurrentPage(int page) {
@@ -958,9 +1528,15 @@ void ThemeShopScreen::stepPage(int delta) {
     setCurrentPage(before + delta);
 }
 
+int ThemeShopScreen::currentScrollRow() const {
+    if (isMusicTab())
+        return m_musicScrollRow[(int)m_youTubeClient.collection()];
+    return isCommunityTab() ? m_communityScrollRow : m_installedScrollRow;
+}
+
 int& ThemeShopScreen::currentScrollRowRef() {
     if (isMusicTab())
-        return m_musicScrollRow;
+        return m_musicScrollRow[(int)m_youTubeClient.collection()];
     return isCommunityTab() ? m_communityScrollRow : m_installedScrollRow;
 }
 
@@ -972,6 +1548,13 @@ void ThemeShopScreen::ensureSelectionVisible() {
     }
 
     int& scrollRow = currentScrollRowRef();
+    if (isMusicTab()) {
+        // A rescan can move the selected song to another page: the page follows
+        // the song (by id), the song does not jump to the page.
+        const int at = m_youTubeClient.indexOfId(m_musicSelectedId[(int)m_youTubeClient.collection()]);
+        if (at >= 0)
+            scrollRow = (at / kEntriesPerPage) * kVisibleRows;
+    }
     int maxPageScroll = std::max(0, (pageCount() - 1) * kVisibleRows);
     scrollRow = std::clamp(scrollRow, 0, maxPageScroll);
 
@@ -1005,6 +1588,7 @@ void ThemeShopScreen::openDetail() {
 }
 
 void ThemeShopScreen::closeDetail() {
+    m_musicDeleteArmedId.clear();
     m_detailOpen = false;
     m_detailSheetAnim.set(0.f, 0.16f, nxui::Easing::outCubic);
     m_detailFullscreen = false;
@@ -1039,10 +1623,11 @@ ThemeShopScreen::installedEntryForCatalogue(const std::string& catalogueId) cons
 
 int ThemeShopScreen::detailButtonCount() const {
     if (isMusicTab()) {
-        const auto* track = selectedMusicTrack();
-        if (!track)
+        YouTubeClient::TrackItem track;
+        if (!selectedMusicTrack(track))
             return 0;
-        return track->isDownloaded ? 2 : 1;
+        const auto caps = music::capabilitiesFor(track);
+        return (caps.canPlay || caps.canDownload || track.isDownloading ? 1 : 0) + (caps.canRemove ? 1 : 0);
     }
 
     if (isIconTab()) {
@@ -1051,6 +1636,8 @@ int ThemeShopScreen::detailButtonCount() const {
             return 0;
         if (entry->builtin)
             return 1;
+        if (installedIconPack(entry->id) && iconPackHasUpdate(*entry))
+            return 3; // Update, Apply current version, Remove
         return 2; // installed: Apply + Remove; not installed: Install + Download + Apply
     }
 
@@ -1067,82 +1654,21 @@ void ThemeShopScreen::activateDetailButton(int buttonIndex) {
     auto& i18n = nxui::I18n::instance();
 
     if (isMusicTab()) {
-        const auto* track = selectedMusicTrack();
-        if (!track)
+        YouTubeClient::TrackItem track;
+        if (!selectedMusicTrack(track))
             return;
-        int trackIdx = currentSelectedIndex();
-        if (trackIdx < 0)
-            return;
-
-        if (track->isDownloaded) {
-            if (buttonIndex == 0) {
-                // Play Track!
-                closeDetail();
-                if (m_playMusicCb) {
-                    m_playMusicCb(track->localFilePath, track->title);
-                }
-                requestToast(i18n.tr("themeshop.music.playing", "Playing: ") + track->title, 2.5f);
-                return;
-            } else if (buttonIndex == 1) {
-                // Delete Track!
-                closeDetail();
-                m_youTubeClient.deleteTrack(static_cast<size_t>(trackIdx));
-                requestToast(i18n.tr("themeshop.music.deleted", "Track deleted from SD card."), 2.5f);
-                if (m_musicDownloadedCb) {
-                    m_musicDownloadedCb();
-                }
-                return;
-            }
-        }
-
-        if (track->isDownloading) {
-            requestToast(i18n.tr("themeshop.music.download_busy", "Download already in progress."), 2.5f);
+        const auto caps = music::capabilitiesFor(track);
+        const bool hasPrimary = caps.canPlay || caps.canDownload || track.isDownloading;
+        if (buttonIndex == 0 && hasPrimary) {
+            activateMusicPrimary(track);
+            if (!track.isDownloading && !caps.canPlay)
+                closeDetail(); // a download hands over to the progress dialog
             return;
         }
-
-        closeDetail();
-        std::string dlgTitle = i18n.tr("themeshop.music.download_title", "Downloading Music");
-        std::string initialMsg = i18n.tr("themeshop.music.download_prep", "Preparing MP3 stream...");
-        if (m_progressShowCb) {
-            m_progressShowCb(dlgTitle, initialMsg, 0.05f);
-        }
-
-        auto onProgress = [this](const std::string& msg, float p) {
-            if (m_progressUpdateCb) {
-                m_progressUpdateCb(msg, p);
-            }
-        };
-
-        std::string songTitle = track->title;
-        auto onComplete = [this, songTitle](bool ok, const std::string& path, const std::string& err) {
-            auto& i18nInner = nxui::I18n::instance();
-            if (m_progressHideCb) {
-                m_progressHideCb();
-            }
-            if (ok) {
-                if (m_musicDownloadedCb) {
-                    m_musicDownloadedCb();
-                }
-                std::string compTitle = i18nInner.tr("themeshop.music.finished_title", "Download Finished!");
-                std::string compMsg = "'" + songTitle + "'\n\n"
-                    + i18nInner.tr("themeshop.music.finished_msg", "was successfully downloaded to your music library!\n\nWould you like to play it now?");
-                std::vector<DialogButtonDef> btns;
-                btns.push_back({i18nInner.tr("themeshop.music.play_now", "Play Now"), [this, path, songTitle]() {
-                    if (m_playMusicCb) {
-                        m_playMusicCb(path, songTitle);
-                    }
-                }});
-                btns.push_back({i18nInner.tr("button.ok", "OK"), [this]() {}});
-                requestDialog(compTitle, compMsg, std::move(btns));
-            } else {
-                requestToast(i18nInner.tr("themeshop.music.download_error", "Download failed: ") + err, 4.0f);
-            }
-        };
-
-        m_youTubeClient.downloadTrack(static_cast<size_t>(trackIdx), onProgress, onComplete);
+        if (caps.canRemove && buttonIndex == (hasPrimary ? 1 : 0))
+            removeMusicTrack(track);
         return;
     }
-
     if (isIconTab()) {
         const auto* entry = selectedCommunityThemeEntry();
         if (!entry)
@@ -1160,10 +1686,15 @@ void ThemeShopScreen::activateDetailButton(int buttonIndex) {
             return;
         }
         if (installedIconPack(id) && iconPackHasUpdate(*entry)) {
-            // Update / Remove. Updating the pack in use switches the icons live.
+            // Updating the pack in use switches the icons live. The already
+            // installed revision can also be applied without downloading.
             if (buttonIndex == 0) {
                 startIconInstall(id, false);
-            } else {
+            } else if (buttonIndex == 1) {
+                closeDetail();
+                if (m_iconPackApplyCb) m_iconPackApplyCb(id);
+                requestToast(i18n.tr("iconstore.applied", "Icons applied."), 2.f);
+            } else if (buttonIndex == 2) {
                 closeDetail();
                 startIconRemove(id);
             }
@@ -1254,6 +1785,9 @@ void ThemeShopScreen::updateCustomContent(float dt) {
         m_omniTabRebuildPending = false;
         rebuildCurrentTab();
     }
+    // A music download finishing while another tab is open still hides the
+    // progress dialog and reports its result.
+    finishMusicDownloads();
     // An icon download finishing while another tab is open still applies.
     if (!isIconTab())
         pollIconStore();
@@ -1277,6 +1811,9 @@ void ThemeShopScreen::updateCustomContent(float dt) {
         m_lastPreviewPrimeKey.clear();
     }
 
+    if (isIconTab())
+        syncFinishedIconPreviewLoads();
+
     // The installed grid asks for its covers from inside the frame; the worker
     // that reads and decodes one answers here, on the thread allowed to upload.
     syncFinishedInstalledPreviewLoads();
@@ -1284,6 +1821,35 @@ void ThemeShopScreen::updateCustomContent(float dt) {
     if (isMusicTab()) {
         m_youTubeClient.updateThumbnailTextures();
         m_youTubeClient.trimThumbnailCache();
+        updateMusicState();
+    }
+
+    BannerClient::instance().updateTextures();
+    {
+        const std::string bannerTab = isMusicTab() ? "music" : "icons";
+        const bool bannerTabVisible = isMusicTab() || isIconTab();
+        // First access loads the persisted catalog; a stale one refreshes
+        // (10 minutes) while a banner tab is shown. Never while it is closed.
+        BannerClient::instance().tick(bannerTabVisible && m_showing);
+        if (bannerTabVisible) {
+            const auto items = BannerClient::instance().getBanners(bannerTab);
+            if (items.empty()) {
+                m_activeBannerIndex = 0;
+                m_bannerTimer = 0.f;
+            } else {
+                // A catalog change may shrink the list under the active index.
+                m_activeBannerIndex %= (int)items.size();
+                m_bannerTimer += dt;
+                if (m_bannerTimer >= 6.0f) {
+                    // Hold the current banner until the next one is on the GPU.
+                    const auto& next = items[(size_t)((m_activeBannerIndex + 1) % (int)items.size())];
+                    if (items.size() == 1 || BannerClient::instance().imageSettled(next)) {
+                        m_bannerTimer = 0.f;
+                        ++m_activeBannerIndex;
+                    }
+                }
+            }
+        }
     }
 
     m_headerButtonIndex = std::clamp(m_headerButtonIndex, 0, std::max(0, headerButtonCount() - 1));
@@ -1324,9 +1890,9 @@ void ThemeShopScreen::updateCustomContent(float dt) {
         // Allowed, not forced. Forcing it stole focus back from the tab bar on
         // every frame while a catalogue was still loading, which read as the
         // selector being stuck between tabs until the download finished.
-        if (m_focusArea == FocusArea::Content) {
+        if (m_focusArea == FocusArea::Content && m_contentFocusArea != ContentFocusArea::Header) {
             m_contentFocusArea = ContentFocusArea::Header;
-            m_headerButtonIndex = 0;
+            m_headerButtonIndex = defaultHeaderIndex();
         }
         currentScrollRowRef() = 0;
         closeDetail();
@@ -1376,6 +1942,9 @@ void ThemeShopScreen::updateCustomContent(float dt) {
             if (m_previewTrimTimer >= 1.f) {
                 m_previewTrimTimer = 0.f;
                 trimCommunityPreviewCache();
+                // A page can require more previews than the concurrent download
+                // limit. Revisit idle slots after earlier requests complete.
+                if (isCommunityTab()) primeVisibleCommunityPreviews();
             }
         }
     } else if (isCommunityTab()) {
@@ -1384,6 +1953,12 @@ void ThemeShopScreen::updateCustomContent(float dt) {
         // to clear the cache on every frame of the transfer.
         syncFinishedCommunityPreviewLoads();
     }
+}
+
+// The card pressed is still that song: a background scan may have reordered the list.
+bool ThemeShopScreen::musicTouchStillValid(int index) const {
+    YouTubeClient::TrackItem now;
+    return !m_musicTouchId.empty() && m_youTubeClient.getTrack((size_t)index, now) && now.id == m_musicTouchId;
 }
 
 bool ThemeShopScreen::handleCustomPressA() {
@@ -1398,7 +1973,7 @@ bool ThemeShopScreen::handleCustomPressA() {
         if (headerButtonCount() > 0) {
             m_focusArea = FocusArea::Content;
             m_contentFocusArea = ContentFocusArea::Header;
-            m_headerButtonIndex = 0;
+            m_headerButtonIndex = defaultHeaderIndex();
             if (m_navSfxCb) m_navSfxCb();
             return true;
         }
@@ -1489,9 +2064,10 @@ void ThemeShopScreen::currentAccessibilityParts(std::string& context,
         std::string themeName;
         std::string author;
         if (isMusicTab()) {
-            if (const auto* track = selectedMusicTrack()) {
-                themeName = track->title;
-                author = track->author;
+            YouTubeClient::TrackItem track;
+            if (selectedMusicTrack(track)) {
+                themeName = track.title;
+                author = track.author;
             }
         } else if (isCommunityTab()) {
             if (const auto* entry = selectedCommunityThemeEntry()) {
@@ -1525,6 +2101,24 @@ void ThemeShopScreen::currentAccessibilityParts(std::string& context,
         return;
     }
 
+    if (m_contentFocusArea == ContentFocusArea::Header && isMusicTab()) {
+        switch (headerActionAt(m_headerButtonIndex)) {
+        case HeaderAction::MusicLibrary: summary = i18n.tr("themeshop.music.filter_library", "Library"); break;
+        case HeaderAction::MusicResults: summary = i18n.tr("themeshop.music.filter_results", "Results"); break;
+        case HeaderAction::MusicRecent: summary = i18n.tr("themeshop.music.filter_recent", "Recent"); break;
+        case HeaderAction::MusicPrev: summary = i18n.tr("themeshop.music.prev", "Previous song"); break;
+        case HeaderAction::MusicPlayPause:
+            summary = m_musicState.paused ? i18n.tr("themeshop.music.resume", "Resume")
+                                          : i18n.tr("themeshop.music.pause", "Pause");
+            break;
+        case HeaderAction::MusicNext: summary = i18n.tr("themeshop.music.next", "Next song"); break;
+        default: summary = i18n.tr("themeshop.accessibility.search_bar", "Search bar"); break;
+        }
+        if (m_accessibilitySpeakHints)
+            summary += ". " + i18n.tr("themeshop.accessibility.header_actions", "Left and right to choose. A to confirm. Down to the grid.");
+        return;
+    }
+
     if (m_contentFocusArea == ContentFocusArea::Header) {
         summary = isCommunityTab()
             ? i18n.tr("themeshop.accessibility.search_refresh", "Search and refresh")
@@ -1547,9 +2141,16 @@ void ThemeShopScreen::currentAccessibilityParts(std::string& context,
     std::string themeName;
     std::string detail;
     if (isMusicTab()) {
-        if (const auto* track = selectedMusicTrack()) {
-            themeName = track->title;
-            detail = track->author + (track->isDownloaded ? ", Downloaded" : "");
+        YouTubeClient::TrackItem track;
+        if (selectedMusicTrack(track)) {
+            themeName = track.title;
+            detail = track.author;
+            if (track.isDownloading)
+                detail += (detail.empty() ? "" : ", ") + i18n.tr("themeshop.music.downloading", "Downloading...");
+            else if (track.isDownloaded)
+                detail += (detail.empty() ? "" : ", ") + i18n.tr("themeshop.music.downloaded", "Downloaded");
+            if (m_musicState.active && m_musicState.path == track.localFilePath && !track.localFilePath.empty())
+                detail += ", " + i18n.tr("themeshop.music.now_playing", "Playing");
         }
     } else if (isCommunityTab()) {
         if (const auto* entry = selectedCommunityThemeEntry()) {
@@ -1626,7 +2227,49 @@ bool ThemeShopScreen::handleCustomPressX() {
     return handled;
 }
 
+std::string ThemeShopScreen::describeFocusState() const {
+    if (m_focusArea == FocusArea::Tabs)
+        return "Tabs";
+    if (m_contentFocusArea == ContentFocusArea::Grid)
+        return "Grid:" + std::to_string(currentSelectedIndex());
+    if (m_contentFocusArea == ContentFocusArea::Pager)
+        return "Pager:" + std::to_string(m_pageButtonIndex);
+    if (m_contentFocusArea == ContentFocusArea::Header) {
+        const auto actions = headerActions();
+        if (m_headerButtonIndex >= 0 && m_headerButtonIndex < (int)actions.size()) {
+            switch (actions[(size_t)m_headerButtonIndex]) {
+            case HeaderAction::ShowAnimated: return "Header:ShowAnimated";
+            case HeaderAction::ShowStatic: return "Header:ShowStatic";
+            case HeaderAction::Refresh: return "Header:Refresh";
+            case HeaderAction::Search: return "Header:Search";
+            case HeaderAction::IconPopular: return "Header:IconPopular";
+            case HeaderAction::IconRecent: return "Header:IconRecent";
+            case HeaderAction::IconNew: return "Header:IconNew";
+            case HeaderAction::IconAll: return "Header:IconAll";
+            case HeaderAction::MusicLibrary: return "Header:MusicLibrary";
+            case HeaderAction::MusicResults: return "Header:MusicResults";
+            case HeaderAction::MusicRecent: return "Header:MusicRecent";
+            case HeaderAction::MusicPrev: return "Header:MusicPrev";
+            case HeaderAction::MusicPlayPause: return "Header:MusicPlayPause";
+            case HeaderAction::MusicNext: return "Header:MusicNext";
+            }
+        }
+        return "Header:" + std::to_string(m_headerButtonIndex);
+    }
+    return "Unknown";
+}
+
 bool ThemeShopScreen::handleCustomNavUp() {
+    std::string before = describeFocusState();
+    auto logTransition = [&](const char* input) {
+        std::string after = describeFocusState();
+        if (before != after) {
+            DebugLog::log("[shop-nav] tab=%s input=%s before=%s after=%s",
+                          isIconTab() ? "icons" : isThemesTab() ? "themes" : "other",
+                          input, before.c_str(), after.c_str());
+        }
+    };
+
     if (m_detailFullscreen)
         return true;
     if (m_detailOpen) {
@@ -1640,8 +2283,26 @@ bool ThemeShopScreen::handleCustomNavUp() {
         return false;
 
     if (m_contentFocusArea == ContentFocusArea::Header) {
-        m_focusArea = FocusArea::Tabs;
+        if (isIconTab()) {
+            if (m_headerButtonIndex < 4) {
+                m_headerButtonIndex = (m_headerButtonIndex >= 2) ? 5 : 4;
+                if (m_navSfxCb) m_navSfxCb();
+            }
+            logTransition("UP");
+            return true;
+        } else if (isMusicTab()) {
+            // Up from a filter or a transport button reaches Search; from Search
+            // there is nothing above it.
+            const int search = musicHeaderIndexOf(HeaderAction::Search);
+            if (search >= 0 && m_headerButtonIndex != search)
+                m_headerButtonIndex = search;
+        } else if ((isThemesTab() || m_tabIndex == 0) && m_headerButtonIndex < 2) {
+            m_headerButtonIndex = isThemesTab() ? m_headerButtonIndex + 2 : 2;
+        } else {
+            m_focusArea = FocusArea::Tabs;
+        }
         if (m_navSfxCb) m_navSfxCb();
+        logTransition("UP");
         return true;
     }
 
@@ -1655,12 +2316,15 @@ bool ThemeShopScreen::handleCustomNavUp() {
             ensureSelectionVisible();
         }
         if (m_navSfxCb) m_navSfxCb();
+        logTransition("UP");
         return true;
     }
 
     int count = currentEntryCount();
-    if (count <= 0)
+    if (count <= 0) {
+        logTransition("UP");
         return true;
+    }
 
     int selected = std::max(0, currentSelectedIndex());
     int pageStart = currentPage() * kEntriesPerPage;
@@ -1669,15 +2333,47 @@ bool ThemeShopScreen::handleCustomNavUp() {
         ensureSelectionVisible();
     } else {
         m_contentFocusArea = ContentFocusArea::Header;
-        // Above the left card: Refresh; above the right one: Search.
-        const int n = headerButtonCount();
-        m_headerButtonIndex = std::clamp(n - 2 + selected % kGridCols, 0, std::max(0, n - 1));
+        if (isIconTab()) {
+            const int col = selected % kGridCols;
+            if (col == 0) {
+                int target = 0;
+                while (target < 4 && !isHeaderActionAvailable(headerActionAt(target))) {
+                    ++target;
+                }
+                m_headerButtonIndex = std::min(3, target);
+            } else {
+                int target = 3;
+                while (target > 0 && !isHeaderActionAvailable(headerActionAt(target))) {
+                    --target;
+                }
+                m_headerButtonIndex = target;
+            }
+        } else if (isMusicTab()) {
+            // The grid's top row lands on the active collection's filter.
+            m_headerButtonIndex = defaultHeaderIndex();
+        } else {
+            const int n = headerButtonCount();
+            m_headerButtonIndex = (isThemesTab() || m_tabIndex == 0)
+                ? selected % kGridCols
+                : std::clamp(n - 2 + selected % kGridCols, 0, std::max(0, n - 1));
+        }
     }
     if (m_navSfxCb) m_navSfxCb();
+    logTransition("UP");
     return true;
 }
 
 bool ThemeShopScreen::handleCustomNavDown() {
+    std::string before = describeFocusState();
+    auto logTransition = [&](const char* input) {
+        std::string after = describeFocusState();
+        if (before != after) {
+            DebugLog::log("[shop-nav] tab=%s input=%s before=%s after=%s",
+                          isIconTab() ? "icons" : isThemesTab() ? "themes" : "other",
+                          input, before.c_str(), after.c_str());
+        }
+    };
+
     if (m_detailFullscreen)
         return true;
     if (m_detailOpen) {
@@ -1691,18 +2387,54 @@ bool ThemeShopScreen::handleCustomNavDown() {
         return false;
 
     if (m_contentFocusArea == ContentFocusArea::Header) {
-        if (currentEntryCount() > 0)
+        if (isIconTab()) {
+            if (m_headerButtonIndex >= 4) {
+                int target = (m_headerButtonIndex == 4) ? 2 : 3;
+                while (target >= 0 && !isHeaderActionAvailable(headerActionAt(target))) {
+                    --target;
+                }
+                if (target >= 0) {
+                    m_headerButtonIndex = target;
+                } else if (currentEntryCount() > 0) {
+                    m_contentFocusArea = ContentFocusArea::Grid;
+                    int targetCard = std::min(currentEntryCount() - 1, currentPage() * kEntriesPerPage + 1);
+                    setCurrentSelectedIndex(targetCard);
+                    ensureSelectionVisible();
+                }
+            } else if (currentEntryCount() > 0) {
+                m_contentFocusArea = ContentFocusArea::Grid;
+                const int column = (m_headerButtonIndex >= 2) ? 1 : 0;
+                const int target = std::min(currentEntryCount() - 1, currentPage() * kEntriesPerPage + column);
+                setCurrentSelectedIndex(target);
+                ensureSelectionVisible();
+            }
+        } else if (isMusicTab() && headerActionAt(m_headerButtonIndex) == HeaderAction::Search) {
+            // Search sits above the filters: Down returns to the active one.
+            m_headerButtonIndex = defaultHeaderIndex();
+        } else if ((isThemesTab() || m_tabIndex == 0) && m_headerButtonIndex >= 2) {
+            m_headerButtonIndex = isThemesTab() ? m_headerButtonIndex - 2 : 1;
+        } else if (currentEntryCount() > 0) {
             m_contentFocusArea = ContentFocusArea::Grid;
+            const int column = (isThemesTab() || m_tabIndex == 0) ? m_headerButtonIndex : 0;
+            const int target = std::min(currentEntryCount() - 1, currentPage() * kEntriesPerPage + column);
+            setCurrentSelectedIndex(target);
+            ensureSelectionVisible();
+        }
         if (m_navSfxCb) m_navSfxCb();
+        logTransition("DOWN");
         return true;
     }
 
-    if (m_contentFocusArea == ContentFocusArea::Pager)
+    if (m_contentFocusArea == ContentFocusArea::Pager) {
+        logTransition("DOWN");
         return true;
+    }
 
     int count = currentEntryCount();
-    if (count <= 0)
+    if (count <= 0) {
+        logTransition("DOWN");
         return true;
+    }
 
     int selected = std::max(0, currentSelectedIndex());
     int pageEnd = std::min(count, (currentPage() + 1) * kEntriesPerPage);
@@ -1715,22 +2447,33 @@ bool ThemeShopScreen::handleCustomNavDown() {
         m_pageButtonIndex = std::clamp(selected % kGridCols, 0, 1);
         if (m_navSfxCb) m_navSfxCb();
     }
+    logTransition("DOWN");
     return true;
 }
 
 bool ThemeShopScreen::handleCustomNavLeft() {
+    std::string before = describeFocusState();
+    auto logTransition = [&](const char* input) {
+        std::string after = describeFocusState();
+        if (before != after) {
+            DebugLog::log("[shop-nav] tab=%s input=%s before=%s after=%s",
+                          isIconTab() ? "icons" : isThemesTab() ? "themes" : "other",
+                          input, before.c_str(), after.c_str());
+        }
+    };
+
     if (m_detailFullscreen) {
-        int before = m_detailScreenshotIndex;
+        int beforeShot = m_detailScreenshotIndex;
         stepDetailScreenshot(-1);
-        if (before != m_detailScreenshotIndex && m_navSfxCb) m_navSfxCb();
+        if (beforeShot != m_detailScreenshotIndex && m_navSfxCb) m_navSfxCb();
         return true;
     }
 
     if (m_detailOpen) {
         if (isCommunityTab() && m_detailFocusArea == DetailFocusArea::Preview) {
-            int before = m_detailScreenshotIndex;
+            int beforeShot = m_detailScreenshotIndex;
             stepDetailScreenshot(-1);
-            if (before != m_detailScreenshotIndex && m_navSfxCb) m_navSfxCb();
+            if (beforeShot != m_detailScreenshotIndex && m_navSfxCb) m_navSfxCb();
             return true;
         }
 
@@ -1745,12 +2488,28 @@ bool ThemeShopScreen::handleCustomNavLeft() {
         return false;
 
     if (m_contentFocusArea == ContentFocusArea::Header) {
-        if (m_headerButtonIndex > 0) {
-            --m_headerButtonIndex;
-        } else {
+        if (isIconTab()) {
+            int prev = m_headerButtonIndex - 1;
+            while (prev >= 0 && !isHeaderActionAvailable(headerActionAt(prev))) {
+                --prev;
+            }
+            if (prev >= 0) {
+                m_headerButtonIndex = prev;
+            } else {
+                m_focusArea = FocusArea::Tabs;
+            }
+        } else if (isMusicTab() && headerActionAt(m_headerButtonIndex) == HeaderAction::Search) {
+            // Search is its own spot above the filters; Left goes to the tabs.
             m_focusArea = FocusArea::Tabs;
+        } else {
+            if (m_headerButtonIndex > 0) {
+                --m_headerButtonIndex;
+            } else {
+                m_focusArea = FocusArea::Tabs;
+            }
         }
         if (m_navSfxCb) m_navSfxCb();
+        logTransition("LEFT");
         return true;
     }
 
@@ -1760,12 +2519,15 @@ bool ThemeShopScreen::handleCustomNavLeft() {
         else
             m_focusArea = FocusArea::Tabs;
         if (m_navSfxCb) m_navSfxCb();
+        logTransition("LEFT");
         return true;
     }
 
     int count = currentEntryCount();
-    if (count <= 0)
+    if (count <= 0) {
+        logTransition("LEFT");
         return true;
+    }
 
     int selected = std::max(0, currentSelectedIndex());
     if (selected % kGridCols > 0) {
@@ -1774,22 +2536,33 @@ bool ThemeShopScreen::handleCustomNavLeft() {
         m_focusArea = FocusArea::Tabs;
     }
     if (m_navSfxCb) m_navSfxCb();
+    logTransition("LEFT");
     return true;
 }
 
 bool ThemeShopScreen::handleCustomNavRight() {
+    std::string before = describeFocusState();
+    auto logTransition = [&](const char* input) {
+        std::string after = describeFocusState();
+        if (before != after) {
+            DebugLog::log("[shop-nav] tab=%s input=%s before=%s after=%s",
+                          isIconTab() ? "icons" : isThemesTab() ? "themes" : "other",
+                          input, before.c_str(), after.c_str());
+        }
+    };
+
     if (m_detailFullscreen) {
-        int before = m_detailScreenshotIndex;
+        int beforeShot = m_detailScreenshotIndex;
         stepDetailScreenshot(1);
-        if (before != m_detailScreenshotIndex && m_navSfxCb) m_navSfxCb();
+        if (beforeShot != m_detailScreenshotIndex && m_navSfxCb) m_navSfxCb();
         return true;
     }
 
     if (m_detailOpen) {
         if (isCommunityTab() && m_detailFocusArea == DetailFocusArea::Preview) {
-            int before = m_detailScreenshotIndex;
+            int beforeShot = m_detailScreenshotIndex;
             stepDetailScreenshot(1);
-            if (before != m_detailScreenshotIndex && m_navSfxCb) m_navSfxCb();
+            if (beforeShot != m_detailScreenshotIndex && m_navSfxCb) m_navSfxCb();
             return true;
         }
 
@@ -1804,26 +2577,61 @@ bool ThemeShopScreen::handleCustomNavRight() {
         if (currentEntryCount() > 0) {
             m_focusArea = FocusArea::Content;
             m_contentFocusArea = ContentFocusArea::Grid;
+            ensureSelectionVisible();
             if (m_navSfxCb) m_navSfxCb();
+            logTransition("RIGHT");
             return true;
         }
         if (headerButtonCount() > 0) {
             m_focusArea = FocusArea::Content;
             m_contentFocusArea = ContentFocusArea::Header;
-            m_headerButtonIndex = 0;
+            if (isIconTab()) {
+                int firstAvail = 0;
+                while (firstAvail < headerButtonCount() && !isHeaderActionAvailable(headerActionAt(firstAvail))) {
+                    ++firstAvail;
+                }
+                m_headerButtonIndex = std::min(headerButtonCount() - 1, firstAvail);
+            } else {
+                m_headerButtonIndex = defaultHeaderIndex();
+            }
             if (m_navSfxCb) m_navSfxCb();
+            logTransition("RIGHT");
             return true;
         }
         return false;
     }
 
     if (m_contentFocusArea == ContentFocusArea::Header) {
-        if (m_headerButtonIndex + 1 < headerButtonCount()) {
-            ++m_headerButtonIndex;
-        } else if (currentEntryCount() > 0) {
-            m_contentFocusArea = ContentFocusArea::Grid;
+        if (isIconTab()) {
+            int next = m_headerButtonIndex + 1;
+            while (next < headerButtonCount() && !isHeaderActionAvailable(headerActionAt(next))) {
+                ++next;
+            }
+            if (next < headerButtonCount()) {
+                m_headerButtonIndex = next;
+                if (m_navSfxCb) m_navSfxCb();
+            }
+        } else if (isMusicTab()) {
+            // Along the filters and transport buttons; past the last one, up to Search.
+            const int search = musicHeaderIndexOf(HeaderAction::Search);
+            if (headerActionAt(m_headerButtonIndex) == HeaderAction::Search) {
+                // already at the far end
+            } else if (m_headerButtonIndex + 1 < search) {
+                ++m_headerButtonIndex;
+                if (m_navSfxCb) m_navSfxCb();
+            } else if (search >= 0) {
+                m_headerButtonIndex = search;
+                if (m_navSfxCb) m_navSfxCb();
+            }
+        } else {
+            if (m_headerButtonIndex + 1 < headerButtonCount()) {
+                ++m_headerButtonIndex;
+            } else if (currentEntryCount() > 0) {
+                m_contentFocusArea = ContentFocusArea::Grid;
+            }
+            if (m_navSfxCb) m_navSfxCb();
         }
-        if (m_navSfxCb) m_navSfxCb();
+        logTransition("RIGHT");
         return true;
     }
 
@@ -1831,29 +2639,32 @@ bool ThemeShopScreen::handleCustomNavRight() {
         if (m_pageButtonIndex < 1)
             ++m_pageButtonIndex;
         if (m_navSfxCb) m_navSfxCb();
+        logTransition("RIGHT");
         return true;
     }
 
     int count = currentEntryCount();
-    if (count <= 0)
+    if (count <= 0) {
+        logTransition("RIGHT");
         return true;
+    }
 
     int selected = std::max(0, currentSelectedIndex());
     if (selected + 1 < count && selected % kGridCols < kGridCols - 1) {
         setCurrentSelectedIndex(selected + 1);
         if (m_navSfxCb) m_navSfxCb();
     }
+    logTransition("RIGHT");
     return true;
 }
 
 int ThemeShopScreen::hitTestGridCard(const nxui::Rect& content, float x, float y) const {
-    GridLayout layout = makeGridLayout(content);
+    GridLayout layout = makeGridLayout(content, hasBannerArea(), isMusicTab(), bannerVisible());
     int count = currentEntryCount();
     if (count <= 0 || !layout.grid.contains(x, y))
         return -1;
 
-    int scrollRow = isCommunityTab() ? m_communityScrollRow : m_installedScrollRow;
-    int start = scrollRow * kGridCols;
+    int start = currentScrollRow() * kGridCols;
     int end = std::min(count, start + kGridCols * kVisibleRows);
     for (int i = start; i < end; ++i) {
         int local = i - start;
@@ -1868,17 +2679,17 @@ bool ThemeShopScreen::handleCustomTouch(nxui::Input& input, const nxui::Rect&, c
     // The header button under the finger, as an index into headerActions().
     auto headerHit = [&](float x, float y) {
         const auto actions = headerActions();
-        GridLayout layout = makeGridLayout(content);
+        GridLayout layout = makeGridLayout(content, hasBannerArea(), isMusicTab(), bannerVisible());
         for (int i = 0; i < (int)actions.size(); ++i)
             if (headerActionRect(layout, (int)actions[(size_t)i]).contains(x, y))
                 return i;
         return -1;
     };
     auto pagePrevHit = [&](float x, float y) {
-        return pageCount() > 1 && makeGridLayout(content).pagePrevButton.contains(x, y);
+        return pageCount() > 1 && makeGridLayout(content, hasBannerArea(), isMusicTab(), bannerVisible()).pagePrevButton.contains(x, y);
     };
     auto pageNextHit = [&](float x, float y) {
-        return pageCount() > 1 && makeGridLayout(content).pageNextButton.contains(x, y);
+        return pageCount() > 1 && makeGridLayout(content, hasBannerArea(), isMusicTab(), bannerVisible()).pageNextButton.contains(x, y);
     };
     auto detailPreviewHitIndex = [&](float x, float y) {
         if (!isCommunityTab() || !m_detailOpen)
@@ -1952,6 +2763,7 @@ bool ThemeShopScreen::handleCustomTouch(nxui::Input& input, const nxui::Rect&, c
         if (const int h = headerHit(x, y); h >= 0) {
             m_themeTouchTarget = ThemeTouchTarget::Search;
             m_themeTouchIndex = h;
+            m_musicTouchHeader = isMusicTab() ? (int)headerActionAt(h) : -1;
             return true;
         }
 
@@ -1968,6 +2780,14 @@ bool ThemeShopScreen::handleCustomTouch(nxui::Input& input, const nxui::Rect&, c
         int hit = hitTestGridCard(content, x, y);
         if (hit >= 0) {
             m_themeTouchTarget = ThemeTouchTarget::GridCard;
+            if (isMusicTab()) {
+                YouTubeClient::TrackItem touched;
+                m_musicTouchId = m_youTubeClient.getTrack((size_t)hit, touched) ? touched.id : std::string();
+                GridLayout musicLayout = makeGridLayout(content, hasBannerArea(), true, bannerVisible());
+                const int local = hit - currentScrollRow() * kGridCols;
+                if (musicCardActionRect(gridCardRect(musicLayout, local)).expanded(6.f).contains(x, y))
+                    m_themeTouchTarget = ThemeTouchTarget::MusicCardAction;
+            }
             m_themeTouchIndex = hit;
             return true;
         }
@@ -1998,7 +2818,10 @@ bool ThemeShopScreen::handleCustomTouch(nxui::Input& input, const nxui::Rect&, c
 
         switch (target) {
             case ThemeTouchTarget::Search: // any header button
-                if (hitIndex >= 0 && headerHit(x, y) == hitIndex) {
+                // The Music header changes while it is open (the player strip
+                // comes and goes): the same button, not the same position.
+                if (hitIndex >= 0 && headerHit(x, y) == hitIndex
+                    && (!isMusicTab() || m_musicTouchHeader == (int)headerActionAt(hitIndex))) {
                     m_headerButtonIndex = hitIndex;
                     runHeaderAction(headerActionAt(hitIndex));
                     if (m_activateSfxCb) m_activateSfxCb();
@@ -2025,7 +2848,7 @@ bool ThemeShopScreen::handleCustomTouch(nxui::Input& input, const nxui::Rect&, c
                 }
                 return true;
             case ThemeTouchTarget::GridCard:
-                if (hitTestGridCard(content, x, y) == hitIndex) {
+                if (hitTestGridCard(content, x, y) == hitIndex && (!isMusicTab() || musicTouchStillValid(hitIndex))) {
                     bool alreadyFocused = (m_focusArea == FocusArea::Content
                         && m_contentFocusArea == ContentFocusArea::Grid
                         && currentSelectedIndex() == hitIndex);
@@ -2039,6 +2862,18 @@ bool ThemeShopScreen::handleCustomTouch(nxui::Input& input, const nxui::Rect&, c
                     } else if (m_navSfxCb) {
                         m_navSfxCb();
                     }
+                }
+                return true;
+            case ThemeTouchTarget::MusicCardAction:
+                if (hitTestGridCard(content, x, y) == hitIndex && musicTouchStillValid(hitIndex)) {
+                    setCurrentSelectedIndex(hitIndex);
+                    m_focusArea = FocusArea::Content;
+                    m_contentFocusArea = ContentFocusArea::Grid;
+                    ensureSelectionVisible();
+                    YouTubeClient::TrackItem track;
+                    if (selectedMusicTrack(track))
+                        activateMusicPrimary(track);
+                    if (m_activateSfxCb) m_activateSfxCb();
                 }
                 return true;
             case ThemeTouchTarget::DetailPreviewControl:
@@ -2105,7 +2940,7 @@ bool ThemeShopScreen::handleCustomTouch(nxui::Input& input, const nxui::Rect&, c
 
 void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, const nxui::Rect& content, float opacity) {
     auto& i18n = nxui::I18n::instance();
-    GridLayout layout = makeGridLayout(content);
+    GridLayout layout = makeGridLayout(content, hasBannerArea(), isMusicTab(), bannerVisible());
     float slideT = std::clamp(m_contentSlideAnim.value(), 0.f, 1.f);
     float slideOffset = (1.f - slideT) * 24.f * (float)m_tabSwitchDir;
     float contentOpacity = opacity * slideT;
@@ -2134,67 +2969,49 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
     layout.header.y += slideOffset;
     layout.refreshButton.y += slideOffset;
     layout.searchButton.y += slideOffset;
+    layout.filtersRow.y += slideOffset;
+    layout.banner.y += slideOffset;
     layout.pagePrevButton.y += slideOffset;
     layout.pageCounter.y += slideOffset;
     layout.pageNextButton.y += slideOffset;
     layout.grid.y += slideOffset;
 
-    // As duas abas de catalogo compartilham a renderizacao, mas nao o assunto:
-    // uma traz os temas animados deste projeto e a outra os estaticos do
-    // PoloNX. O cabecalho dizia "comunidade" nas duas.
     std::string title, subtitle;
     if (isMusicTab()) {
-        if (!m_youtubeSearchQuery.empty()) {
-            title = i18n.tr("themeshop.music.results_title", "YouTube Search Results");
-            subtitle = i18n.tr("themeshop.music.results_subtitle", "Online songs found for: ") + "'" + m_youtubeSearchQuery + "'";
-        } else {
-            title = i18n.tr("themeshop.music.installed_title", "Installed Music Library");
-            subtitle = i18n.tr("themeshop.music.installed_subtitle", "Your local songs saved in sdmc:/config/OmniLaunch/music/");
-        }
+        title = i18n.tr("themeshop.tabs.music", "Músicas (YouTube)");
+        subtitle = i18n.tr("themeshop.music.subtitle", "Your song library and search results.");
     } else if (isThemesTab()) {
-        title = i18n.tr("themeshop.themes.title", "Themes");
-        subtitle = m_themeCatalogAnimated
-            ? i18n.tr("themeshop.animated.subtitle", "Moving wallpapers, with sound when the theme brings it.")
-            : i18n.tr("themeshop.static.subtitle", "Still wallpapers made by the community.");
+        title = i18n.tr("themeshop.themes.title", "Temas");
+        subtitle = i18n.tr("themeshop.themes.subtitle", "Personalize a aparência do seu OmniLaunch");
     } else if (isIconTab()) {
-        title = i18n.tr("themeshop.icons.title", "Icons");
-        subtitle = i18n.tr("themeshop.icons.subtitle", "Icon packs for the menu, applied instantly.");
+        title = i18n.tr("themeshop.icons.title", "Ícones");
+        subtitle = i18n.tr("themeshop.icons.subtitle", "Pacotes de ícones para o menu, aplicados na hora.");
     } else {
         title = i18n.tr("themeshop.installed.title", "Installed Theme Library");
         subtitle = i18n.tr("themeshop.installed.subtitle", "Your local themes in a gallery layout.");
     }
 
-    ren.drawText(title, {layout.header.x, layout.header.y + 2.f}, m_font,
-                 m_theme->textPrimary.withAlpha(contentOpacity), 1.00f);
-    ren.drawText(subtitle, {layout.header.x, layout.header.y + 38.f}, m_smallFont,
-                 m_theme->textSecondary.withAlpha(0.92f * contentOpacity), 0.78f);
-
-    // What the whole catalogue costs, before anything is chosen.
-    //
-    // Counted from the entries as they arrive, so a theme published tomorrow is
-    // in this line the next time the console reads the index -- there is no
-    // number to keep in step by hand. The search filter is deliberately not
-    // applied: this answers "what is there", not "what am I looking at".
-    {
-        std::string totals;
-        if (isMusicTab()) {
-            if (m_youtubeSearchQuery.empty()) {
-                totals = installedMusicTotals();
-            }
-        } else if (isCommunityTab()) {
-            totals = communityCatalogueTotals();
-        } else {
-            totals = installedThemeTotals();
-        }
-        if (!totals.empty()) {
-            ren.drawText(totals, {layout.header.x, layout.header.y + 60.f}, m_smallFont,
-                         m_theme->textSecondary.withAlpha(0.70f * contentOpacity), 0.68f);
-        }
+    float titleScale = !layout.hasBanner ? 1.15f : (isMusicTab() ? 1.12f : 1.00f);
+    float subScale = !layout.hasBanner ? 0.76f : 0.72f;
+    float subOffsetY = !layout.hasBanner ? 40.f : (isMusicTab() ? 36.f : 32.f);
+    // The Music title sits after its note icon.
+    float titleX = layout.header.x;
+    if (isMusicTab()) {
+        const nxui::Rect icon = {layout.header.x, layout.header.y + 4.f, 44.f, 44.f};
+        drawMusicNoteIcon(ren, icon, m_theme->cursorNormal.withAlpha(contentOpacity));
+        titleX = icon.right() + 12.f;
     }
 
+    ren.drawText(title, {titleX, layout.header.y + (!layout.hasBanner ? 0.f : 2.f)}, m_font,
+                 m_theme->textPrimary.withAlpha(contentOpacity), titleScale);
+    const float titleWidth = std::max(0.f, (isCommunityTab() ? layout.refreshButton.x : layout.searchButton.x) - titleX - 20.f);
+    ren.drawText(ellipsize(m_smallFont, subtitle, titleWidth, subScale),
+                 {titleX, layout.header.y + subOffsetY}, m_smallFont,
+                 m_theme->textSecondary.withAlpha(0.90f * contentOpacity), subScale);
+
     std::string searchLabel = isMusicTab()
-        ? (!m_youtubeSearchQuery.empty() ? m_youtubeSearchQuery : i18n.tr("themeshop.music.search_button", "Search YouTube"))
-        : (!m_searchQuery.empty() ? m_searchQuery : i18n.tr("themeshop.search.button", "Search"));
+        ? (!m_youtubeSearchQuery.empty() ? m_youtubeSearchQuery : i18n.tr("themeshop.music.search_button", "Search songs..."))
+        : (!m_searchQuery.empty() ? m_searchQuery : i18n.tr("themeshop.search.button", "Buscar"));
     const bool headerFocused = !m_detailOpen && m_focusArea == FocusArea::Content
         && m_contentFocusArea == ContentFocusArea::Header;
     const auto actions = headerActions();
@@ -2205,38 +3022,175 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
     std::vector<int> actionCodes;
     for (auto a : actions) actionCodes.push_back((int)a);
 
-    // Themes tab: the animated / static switch, beside the title.
-    if (isThemesTab()) {
+    // Themes tab: animated / static segmented control and totals
+    if (isThemesTab() || m_tabIndex == 0) {
         const std::string labels[2] = {
-            i18n.tr("themeshop.themes.animated", "Animated"),
-            i18n.tr("themeshop.themes.static", "Static"),
+            "▶ " + i18n.tr("themeshop.themes.animated", "Animados"),
+            "▧ " + i18n.tr("themeshop.themes.static", "Estáticos"),
         };
         for (int s = 0; s < 2; ++s) {
             const nxui::Rect r = headerActionRect(layout, s);
-            const bool on = (s == 0) == m_themeCatalogAnimated;
+            const bool on = (s == 0) == (isThemesTab() ? m_themeCatalogAnimated : m_installedThemeAnimated);
             const bool focus = actionFocused(s == 0 ? HeaderAction::ShowAnimated : HeaderAction::ShowStatic);
-            ren.drawRoundedRect(r, on ? m_theme->cursorNormal.withAlpha(0.30f * contentOpacity)
-                                      : m_theme->panelBase.withAlpha(0.14f * contentOpacity), 17.f);
-            ren.drawRoundedRectOutline(r, on ? m_theme->cursorNormal.withAlpha(0.85f * contentOpacity)
-                                             : m_theme->panelBorder.withAlpha(0.30f * contentOpacity),
-                                       17.f, focus ? 2.5f : 1.2f);
-            const std::string label = ellipsize(m_smallFont, labels[s], r.width - 16.f, 0.72f);
+            nxui::Color segBg = on ? m_theme->cursorNormal.withAlpha(0.32f * contentOpacity)
+                                   : m_theme->panelBase.withAlpha(0.18f * contentOpacity);
+            nxui::Color segBorder = (on || focus ? m_theme->cursorNormal : m_theme->panelBorder)
+                .withAlpha((focus ? 1.0f : on ? 0.65f : 0.30f) * contentOpacity);
+            ren.drawRoundedRect(r, segBg, 18.f);
+            ren.drawRoundedRectOutline(r, segBorder, 18.f, (focus || on) ? 2.0f : 1.0f);
+            const std::string label = ellipsize(m_smallFont, labels[s], r.width - 16.f, 0.74f);
             const nxui::Vec2 ls = measureTextCached(m_smallFont, label);
-            ren.drawText(label, {r.x + (r.width - ls.x * 0.72f) * 0.5f, r.y + (r.height - ls.y * 0.72f) * 0.5f},
+            ren.drawText(label, {r.x + (r.width - ls.x * 0.74f) * 0.5f, r.y + (r.height - ls.y * 0.74f) * 0.5f},
                          m_smallFont,
-                         (on ? m_theme->textPrimary : m_theme->textSecondary).withAlpha(contentOpacity), 0.72f);
+                         (on ? m_theme->textPrimary : m_theme->textSecondary).withAlpha(contentOpacity), 0.74f);
+        }
+
+        // Horizontal divider extending to the right edge of ContentArea
+        float lineX = layout.filtersRow.x + 374.f; // 714.f
+        float lineW = std::max(0.f, content.right() - lineX);
+        ren.drawRoundedRect({lineX, layout.filtersRow.y + layout.filtersRow.height * 0.5f, lineW, 1.f},
+                            nxui::Color(0.208f, 0.235f, 0.298f, 0.50f * contentOpacity), 0.f);
+
+        // Catalogue Information row below segmented control
+        std::string totals = isThemesTab() ? communityCatalogueTotals() : (m_tabIndex == 0 ? installedThemeTotals() : std::string{});
+        if (!totals.empty()) {
+            ren.drawText(totals, {layout.header.x, layout.filtersRow.bottom() + 9.f}, m_smallFont,
+                         (m_theme ? m_theme->textSecondary : nxui::Color(0.522f, 0.561f, 0.647f)).withAlpha(0.85f * contentOpacity), 0.72f);
+        }
+    } else if (isIconTab()) {
+        const std::string labels[] = {
+            i18n.tr("iconstore.sort_popular", "Most popular"),
+            i18n.tr("iconstore.sort_recent", "Recently updated"),
+            i18n.tr("iconstore.sort_new", "Newest"),
+            i18n.tr("iconstore.sort_all", "All"),
+        };
+        for (int i = 0; i < 4; ++i) {
+            const auto action = static_cast<HeaderAction>((int)HeaderAction::IconPopular + i);
+            const bool focused = actionFocused(action);
+            const bool available = isHeaderActionAvailable(action);
+            const bool activeSort = (i == m_iconsFilterIndex);
+            nxui::Color textColor = available
+                ? (activeSort ? (m_theme ? m_theme->cursorNormal : nxui::Color(0.086f, 0.851f, 1.0f)) : (m_theme ? m_theme->textPrimary : nxui::Color::white()))
+                : (m_theme ? m_theme->textSecondary.withAlpha(0.38f) : nxui::Color(0.522f, 0.561f, 0.647f, 0.38f));
+            const nxui::Rect btnRect = headerActionRect(layout, (int)action);
+            drawActionButtonChip(ren, m_smallFont, btnRect, labels[i],
+                                 m_theme, textColor, contentOpacity,
+                                 focused ? 1.f : 0.f, activeSort ? 0.85f : 0.f, 0.72f);
+            if (focused && available) {
+                auto style = switchu::ui::resolveActionButtonStyle(m_theme, contentOpacity, 1.f, activeSort ? 0.85f : 0.f);
+                nxui::Rect scaledRect = switchu::ui::scaledActionButtonRect(btnRect, style.scale);
+                float radius = std::min(kActionButtonRadius, scaledRect.height * 0.5f);
+                nxui::Color focusColor = (m_theme ? m_theme->cursorNormal : nxui::Color(0.086f, 0.851f, 1.0f)).withAlpha(0.95f * contentOpacity);
+                ren.drawRoundedRectOutline(scaledRect, focusColor, radius, 2.5f);
+                ren.drawRoundedRectOutline(scaledRect.expanded(1.5f), focusColor.withAlpha(0.40f * contentOpacity), radius + 1.5f, 1.5f);
+            }
+        }
+    } else if (isMusicTab()) {
+        // Collections. The active one is not the focused one: focus is the
+        // controller's cursor, active is what the grid shows.
+        const YouTubeClient::Collection shown = m_youTubeClient.collection();
+        struct Filter { HeaderAction action; YouTubeClient::Collection collection; std::string label; size_t count; };
+        std::vector<Filter> filters;
+        filters.push_back({HeaderAction::MusicLibrary, YouTubeClient::Collection::Library,
+                           i18n.tr("themeshop.music.filter_library", "Library"),
+                           m_youTubeClient.collectionCount(YouTubeClient::Collection::Library)});
+        filters.push_back({HeaderAction::MusicResults, YouTubeClient::Collection::Results,
+                           i18n.tr("themeshop.music.filter_results", "Results"),
+                           m_youTubeClient.collectionCount(YouTubeClient::Collection::Results)});
+        if (m_youTubeClient.recentAvailable())
+            filters.push_back({HeaderAction::MusicRecent, YouTubeClient::Collection::Recent,
+                               i18n.tr("themeshop.music.filter_recent", "Recent"),
+                               m_youTubeClient.collectionCount(YouTubeClient::Collection::Recent)});
+        for (const auto& f : filters) {
+            const nxui::Rect r = headerActionRect(layout, (int)f.action);
+            const bool active = f.collection == shown;
+            const bool focused = actionFocused(f.action);
+            const std::string text = f.label + (f.count > 0 ? " " + std::to_string(f.count) : std::string());
+            drawActionButtonChip(ren, m_smallFont, r, text, m_theme,
+                                 active ? m_theme->cursorNormal : m_theme->textPrimary, contentOpacity,
+                                 focused ? 1.f : 0.f, active ? 0.85f : 0.f, 0.72f);
+            if (focused) {
+                auto style = switchu::ui::resolveActionButtonStyle(m_theme, contentOpacity, 1.f, active ? 0.85f : 0.f);
+                nxui::Rect scaledRect = switchu::ui::scaledActionButtonRect(r, style.scale);
+                const float radius = std::min(kActionButtonRadius, scaledRect.height * 0.5f);
+                const nxui::Color focusColor = m_theme->cursorNormal.withAlpha(0.95f * contentOpacity);
+                ren.drawRoundedRectOutline(scaledRect, focusColor, radius, 2.5f);
+                ren.drawRoundedRectOutline(scaledRect.expanded(1.5f), focusColor.withAlpha(0.40f * contentOpacity), radius + 1.5f, 1.5f);
+            }
+        }
+
+        // Compact player strip: the shared player's state, nothing of its own.
+        if (m_musicPlayerVisible) {
+            const nxui::Rect strip = musicPlayerRect(layout);
+            const nxui::Rect prev = musicTransportRect(layout, 0);
+            const nxui::Rect play = musicTransportRect(layout, 1);
+            const nxui::Rect next = musicTransportRect(layout, 2);
+            ren.drawRoundedRect(strip, m_theme->panelBase.withAlpha(0.30f * contentOpacity), strip.height * 0.5f);
+            ren.drawRoundedRectOutline(strip, m_theme->panelBorder.withAlpha(0.45f * contentOpacity), strip.height * 0.5f, 1.f);
+            struct Btn { nxui::Rect rect; HeaderAction action; TransportGlyph glyph; };
+            const Btn buttons[3] = {
+                {prev, HeaderAction::MusicPrev, TransportGlyph::Previous},
+                {play, HeaderAction::MusicPlayPause, m_musicState.paused ? TransportGlyph::Play : TransportGlyph::Pause},
+                {next, HeaderAction::MusicNext, TransportGlyph::Next},
+            };
+            for (const auto& b : buttons) {
+                const bool focused = actionFocused(b.action);
+                const nxui::Color tone = (focused ? m_theme->cursorNormal : m_theme->textPrimary).withAlpha(contentOpacity);
+                if (focused) {
+                    ren.drawRoundedRect(b.rect, m_theme->cursorNormal.withAlpha(0.22f * contentOpacity), b.rect.height * 0.5f);
+                    ren.drawRoundedRectOutline(b.rect, m_theme->cursorNormal.withAlpha(0.95f * contentOpacity), b.rect.height * 0.5f, 2.f);
+                }
+                drawTransportGlyph(ren, b.glyph, b.rect.x + b.rect.width * 0.5f, b.rect.y + b.rect.height * 0.5f, 13.f, tone);
+            }
+            // Title, then position / duration on a thin bar.
+            const float textX = next.right() + 10.f;
+            const float textW = std::max(0.f, strip.right() - 12.f - textX);
+            ren.drawText(ellipsize(m_smallFont, m_musicState.title, textW, 0.66f), {textX, strip.y + 2.f}, m_smallFont,
+                         m_theme->textPrimary.withAlpha(contentOpacity), 0.66f);
+            const double dur = m_musicState.duration;
+            const double pos = dur > 0.0 ? std::min(m_musicState.position, dur) : m_musicState.position;
+            const std::string clock = music::formatClock(pos) + (dur > 0.0 ? " / " + music::formatClock(dur) : std::string());
+            ren.drawText(clock, {textX, strip.y + 17.f}, m_smallFont,
+                         m_theme->textSecondary.withAlpha(0.90f * contentOpacity), 0.58f);
+            const nxui::Rect bar = {textX, strip.bottom() - 5.f, textW, 3.f};
+            ren.drawRoundedRect(bar, m_theme->panelBorder.withAlpha(0.50f * contentOpacity), 1.5f);
+            if (dur > 0.0)
+                ren.drawRoundedRect({bar.x, bar.y, bar.width * (float)(pos / dur), bar.height},
+                                    m_theme->cursorNormal.withAlpha(contentOpacity), 1.5f);
         }
     }
+
+    // Dynamic Carousel Banner (Icons and Music)
+    if (layout.hasBanner && layout.banner.height > 10.f) {
+        std::string tabKey = isMusicTab() ? "music" : "icons";
+        auto banners = BannerClient::instance().getBanners(tabKey);
+        if (!banners.empty()) {
+            int bannerIdx = m_activeBannerIndex % (int)banners.size();
+            const auto& banner = banners[(size_t)bannerIdx];
+            BannerClient::instance().primeImage(banner);
+            // Touch the visible entry after prefetching, so cache eviction cannot
+            // destroy the texture whose raw pointer is used during this draw.
+            if (banners.size() > 1)
+                BannerClient::instance().primeImage(banners[(size_t)((bannerIdx + 1) % (int)banners.size())]);
+            const nxui::Texture* bannerTex = BannerClient::instance().bannerTexture(banner);
+            drawDynamicBanner(ren, m_font, m_smallFont, m_theme, layout.banner, banner, bannerTex,
+                              m_uiTime, contentOpacity, bannerIdx, (int)banners.size());
+        }
+    }
+
+
+
+    std::string searchDisplay = "🔍 " + searchLabel;
     drawActionButtonChip(ren,
                          m_smallFont,
                          layout.searchButton,
-                         searchLabel,
+                         searchDisplay,
                          m_theme,
-                         m_theme->textPrimary,
+                         m_theme ? m_theme->textPrimary : nxui::Color::white(),
                          contentOpacity,
                          searchSelected ? 1.f : 0.f,
                          searchSelected ? 1.f : (m_searchQuery.empty() && m_youtubeSearchQuery.empty() ? 0.f : 0.72f),
-                         0.78f);
+                         0.76f);
 
     std::string counterText;
     if (isMusicTab() && m_youTubeClient.isSearching()) {
@@ -2253,7 +3207,7 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
     float countRight = (isCommunityTab() ? layout.refreshButton.x : layout.searchButton.x) - 18.f;
     // The Themes tab has its animated / static switch on that line; the
     // position still shows in the footer ("1-4 / 87") and the page counter.
-    if (!isThemesTab())
+    if (!isThemesTab() && !isMusicTab())
         ren.drawText(counterText,
                      {countRight - countSize.x * 0.90f, layout.header.y + 4.f},
                      m_font,
@@ -2275,10 +3229,14 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
             statusBorder = nxui::Color(0.98f, 0.34f, 0.30f, 0.42f);
         }
 
+        float titleW = m_font ? measureTextCached(m_font, title).x * 1.0f : 120.f;
+        float statusX = layout.header.x + titleW + 24.f;
+        float rightBound = isCommunityTab() ? layout.refreshButton.x : layout.searchButton.x;
+        float maxStatusW = std::max(120.f, rightBound - statusX - 14.f);
         nxui::Rect statusChip = {
-            layout.header.x,
-            layout.header.bottom() - 6.f,
-            std::min(layout.grid.width * 0.64f, 430.f),
+            statusX,
+            layout.header.y + 4.f,
+            std::min(maxStatusW, 360.f),
             28.f
         };
         drawChip(ren,
@@ -2302,25 +3260,26 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
 
     if (isCommunityTab()) {
         std::string refreshLabel = catalogLoadState().isRunning()
-            ? i18n.tr("themeshop.community.refreshing", "Refreshing")
-            : i18n.tr("themeshop.community.refresh", "Refresh");
+            ? (i18n.tr("themeshop.community.refreshing", "Atualizando"))
+            : (i18n.tr("themeshop.community.refresh", "Atualizar"));
+        std::string refreshDisplay = catalogLoadState().isRunning() ? ("   " + refreshLabel) : ("⟳ " + refreshLabel);
         bool refreshSelected = actionFocused(HeaderAction::Refresh);
         drawActionButtonChip(ren,
                              m_smallFont,
                              layout.refreshButton,
-                             refreshLabel,
+                             refreshDisplay,
                              m_theme,
-                             m_theme->textPrimary,
+                             m_theme ? m_theme->textPrimary : nxui::Color(0.961f, 0.969f, 0.988f),
                              contentOpacity,
                              refreshSelected ? 1.f : 0.f,
                              refreshSelected ? 1.f : 0.68f,
-                             0.78f);
+                             0.76f);
         if (catalogLoadState().isRunning()) {
             drawSpinner(ren,
                         {layout.refreshButton.x + 18.f, layout.refreshButton.y + layout.refreshButton.height * 0.5f},
-                        8.f,
+                        7.f,
                         m_uiTime,
-                        m_theme->cursorNormal,
+                        m_theme ? m_theme->cursorNormal : nxui::Color(0.086f, 0.851f, 1.0f),
                         contentOpacity);
         }
     }
@@ -2335,9 +3294,10 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
     drawActionButtonChip(ren,
                          m_smallFont,
                          layout.pagePrevButton,
-                         i18n.tr("themeshop.page.prev", "Previous"),
+                         "‹ " + i18n.tr("themeshop.page.prev", "Previous"),
                          m_theme,
-                         canPagePrev ? m_theme->textPrimary : m_theme->textSecondary,
+                         canPagePrev ? (m_theme ? m_theme->textPrimary : nxui::Color::white())
+                                     : (m_theme ? m_theme->textSecondary : nxui::Color(0.522f, 0.561f, 0.647f)),
                          contentOpacity,
                          pagerFocused && m_pageButtonIndex == 0 ? 1.f : 0.f,
                          canPagePrev ? (pagerFocused && m_pageButtonIndex == 0 ? 1.f : 0.18f) : 0.f,
@@ -2346,20 +3306,21 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
              m_smallFont,
              layout.pageCounter,
              std::to_string(page + 1) + " / " + std::to_string(pages),
-             m_theme->panelBase.withAlpha(0.16f),
-             m_theme->panelBorder.withAlpha(0.24f),
-             m_theme->textPrimary,
+             m_theme ? m_theme->panelBase.withAlpha(0.70f) : nxui::Color(0.098f, 0.110f, 0.149f, 0.70f),
+             m_theme ? m_theme->panelBorder.withAlpha(0.50f) : nxui::Color(0.208f, 0.227f, 0.282f, 0.50f),
+             m_theme ? m_theme->textPrimary : nxui::Color::white(),
              contentOpacity,
              0.74f);
     drawActionButtonChip(ren,
                          m_smallFont,
                          layout.pageNextButton,
-                         i18n.tr("themeshop.page.next", "Next"),
+                         i18n.tr("themeshop.page.next", "Next") + " ›",
                          m_theme,
-                         canPageNext ? m_theme->textPrimary : m_theme->textSecondary,
+                         canPageNext ? (m_theme ? m_theme->textPrimary : nxui::Color::white())
+                                     : (m_theme ? m_theme->textSecondary : nxui::Color(0.522f, 0.561f, 0.647f)),
                          contentOpacity,
                          pagerFocused && m_pageButtonIndex == 1 ? 1.f : 0.f,
-                         canPageNext ? (pagerFocused && m_pageButtonIndex == 1 ? 1.f : 0.18f) : 0.f,
+                         canPageNext ? (pagerFocused && m_pageButtonIndex == 1 ? 1.f : 0.45f) : 0.f,
                          0.74f);
 
     if (pagerFocused) {
@@ -2367,21 +3328,15 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
         m_focusCursor.moveTo(target.expanded(2.f), 20.f, 0.08f);
     }
 
-    if (isCommunityTab() && !catalogLoadState().label().empty() && activeTransferState().label().empty()) {
-        ren.drawText(catalogLoadState().label(),
-                     {layout.header.x, layout.header.bottom() - 6.f},
-                     m_smallFont,
-                     m_theme->textSecondary.withAlpha(0.78f * contentOpacity),
-                     0.72f);
-    }
-
     if (isCommunityTab() && catalogLoadState().isRunning() && count == 0) {
         nxui::Vec2 center = {layout.grid.x + layout.grid.width * 0.5f, layout.grid.y + layout.grid.height * 0.42f};
         drawSpinner(ren, center, 22.f, m_uiTime, m_theme->cursorNormal, contentOpacity);
-        std::string loadingLabel = i18n.tr("themeshop.community.loading", "Loading theme catalog...");
+        std::string loadingLabel = isIconTab()
+            ? i18n.tr("iconstore.loading", "Loading icon packs...")
+            : i18n.tr("themeshop.community.loading", "Loading theme catalog...");
         nxui::Vec2 size = measureTextCached(m_font, loadingLabel);
         ren.drawText(loadingLabel,
-                     {center.x - size.x * 0.40f, center.y + 28.f},
+                     {center.x - size.x * 0.5f * 0.88f, center.y + 28.f},
                      m_font,
                      m_theme->textPrimary.withAlpha(contentOpacity),
                      0.88f);
@@ -2391,7 +3346,9 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
     // A new YouTube search replaces the previous results with the loading
     // panel at once: the old cards stayed up with only "Searching" beside the
     // search box, and it looked frozen.
-    const bool musicSearching = isMusicTab() && m_youTubeClient.isSearching();
+    // Only the Results wait for a search: the Library stays usable meanwhile.
+    const bool musicSearching = isMusicTab() && m_youTubeClient.isSearching()
+        && m_youTubeClient.collection() == YouTubeClient::Collection::Results;
     if (count == 0 || musicSearching) {
         nxui::Rect emptyBox = {
             layout.grid.x + layout.grid.width * 0.14f,
@@ -2415,25 +3372,45 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
                 } else {
                     emptySubtitle = i18n.tr("themeshop.music.searching_hint", "Connecting to YouTube and fetching soundtracks...");
                 }
-            } else if (!m_youtubeSearchQuery.empty()) {
-                emptyTitle = i18n.tr("themeshop.music.no_results", "No songs found for this search.");
-                emptySubtitle = i18n.tr("themeshop.music.no_results_hint", "Press Search (or X) to try different keywords.");
+            } else if (m_youTubeClient.collection() == YouTubeClient::Collection::Results) {
+                const std::string failure = m_youTubeClient.lastSearchError();
+                if (!failure.empty()) {
+                    emptyTitle = i18n.tr("themeshop.music.search_failed", "The search could not be completed.");
+                    emptySubtitle = ellipsize(m_smallFont, failure, emptyBox.width - 40.f, 0.76f);
+                } else if (!m_youtubeSearchQuery.empty()) {
+                    emptyTitle = i18n.tr("themeshop.music.no_results", "No songs found for this search.");
+                    emptySubtitle = i18n.tr("themeshop.music.no_results_hint", "Press Search (or X) to try different keywords.");
+                } else {
+                    emptyTitle = i18n.tr("themeshop.music.results_empty_title", "Search YouTube");
+                    emptySubtitle = i18n.tr("themeshop.music.results_empty_hint", "Press Search (or X) to find songs. They show up here.");
+                }
             } else {
                 emptyTitle = i18n.tr("themeshop.music.empty_installed_title", "No Local Songs Found");
                 emptySubtitle = i18n.tr("themeshop.music.empty_installed_hint", "Press Search (or X) to find and download songs from YouTube.");
             }
         } else {
             bool searchActive = !m_searchQuery.empty();
-            emptyTitle = searchActive
-                ? i18n.tr("themeshop.search.no_results", "No themes match this search.")
-                : (isCommunityTab()
-                    ? i18n.tr("themeshop.community.catalog_empty", "No published themes are listed in the catalog.")
-                    : i18n.tr("themeshop.installed.empty", "No installed themes found."));
-            emptySubtitle = searchActive
-                ? i18n.tr("themeshop.search.no_results_hint", "Press X or use Search to change or clear the filter.")
-                : (isCommunityTab() && catalogLoadState().hasFailed()
-                    ? i18n.tr("themeshop.community.catalog_failed", "The catalog could not be fetched. Use Refresh to try again.")
-                    : i18n.tr("themeshop.community.empty_hint", "Add themes to the repository and they will appear here."));
+            if (isIconTab()) {
+                emptyTitle = searchActive
+                    ? i18n.tr("iconstore.search.no_results", "No icon packs match this search.")
+                    : i18n.tr("iconstore.catalog_empty", "No icon packs found.");
+                emptySubtitle = searchActive
+                    ? i18n.tr("themeshop.search.no_results_hint", "Press X or use Search to change or clear the filter.")
+                    : (catalogLoadState().hasFailed()
+                        ? i18n.tr("iconstore.catalog_failed", "The icon catalog could not be fetched. Use Refresh to try again.")
+                        : i18n.tr("iconstore.empty_hint", "Add icon packs to the repository and they will appear here."));
+            } else {
+                emptyTitle = searchActive
+                    ? i18n.tr("themeshop.search.no_results", "No themes match this search.")
+                    : (isCommunityTab()
+                        ? i18n.tr("themeshop.community.catalog_empty", "No published themes are listed in the catalog.")
+                        : i18n.tr("themeshop.installed.empty", "No installed themes found."));
+                emptySubtitle = searchActive
+                    ? i18n.tr("themeshop.search.no_results_hint", "Press X or use Search to change or clear the filter.")
+                    : (isCommunityTab() && catalogLoadState().hasFailed()
+                        ? i18n.tr("themeshop.community.catalog_failed", "The catalog could not be fetched. Use Refresh to try again.")
+                        : i18n.tr("themeshop.community.empty_hint", "Add themes to the repository and they will appear here."));
+            }
         }
 
         nxui::Vec2 titleSize = measureTextCached(m_font, emptyTitle);
@@ -2504,17 +3481,9 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
             YouTubeClient::TrackItem track;
             if (m_youTubeClient.getTrack(static_cast<size_t>(globalIndex), track)) {
                 titleText = track.title;
-                subtitleText = track.author.empty() ? "YouTube" : track.author;
+                subtitleText = track.author;
                 versionText = track.duration;
-                if (track.isDownloading) {
-                    int pct = static_cast<int>(track.downloadProgress * 100.f);
-                    sizeText = std::to_string(pct) + "%";
-                } else if (track.isDownloaded) {
-                    sizeText = "✓ " + i18n.tr("themeshop.music.downloaded", "Downloaded");
-                    installedHere = true;
-                } else {
-                    sizeText = estimateDownloadSize(track.duration);
-                }
+                installedHere = track.isDownloaded;
                 if (!track.thumbnailUrl.empty()) {
                     previewTexture = m_youTubeClient.thumbnailTexture(track.id);
                     auto phase = m_youTubeClient.thumbnailPhase(track.id);
@@ -2579,122 +3548,364 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
             }
         }
 
-        const bool isGridFocused = !m_detailOpen && m_focusArea == FocusArea::Content && m_contentFocusArea == ContentFocusArea::Grid;
-        const bool showSelected = cardSelected && isGridFocused;
-
-        nxui::Color cardFill = m_theme->panelBase.withAlpha((showSelected ? 0.40f : 0.14f) * rowOpacity);
-        nxui::Color cardBorder = showSelected
-            ? m_theme->cursorNormal.withAlpha(0.95f * rowOpacity)
-            : m_theme->panelBorder.withAlpha(0.24f * rowOpacity);
-        ren.drawRoundedRect(card, cardFill, 22.f);
-        ren.drawRoundedRectOutline(card, cardBorder, 22.f, showSelected ? 3.0f : 1.0f);
-        if (showSelected) {
-            ren.drawRoundedRectOutline(card.expanded(2.f), m_theme->cursorNormal.withAlpha(0.40f * rowOpacity), 24.f, 2.0f);
-        }
-
-        nxui::Rect previewBounds = {card.x + 10.f, card.y + 10.f, card.width - 20.f, card.height - 76.f};
-        nxui::Rect preview = fitAspectRect(previewBounds, kPreviewAspect);
         bool previewLoading = previewPhase == PreviewPhase::Loading || previewPhase == PreviewPhase::Downloaded;
         std::string previewLabel = previewRequested
             ? (previewLoading
                 ? i18n.tr("themeshop.preview.loading", "Loading screenshot...")
                 : i18n.tr("themeshop.preview.unavailable", "Screenshot unavailable"))
             : i18n.tr("themeshop.preview.missing", "No screenshot");
-        drawThemePreview(ren,
-                         m_smallFont,
-                         m_theme,
-                         preview,
-                         previewTexture,
-                         previewLabel,
-                         previewLoading,
-                         m_uiTime,
-                         rowOpacity,
-                         sheetCols, sheetRows, sheetFps,
-                         builtInDefaultPreview, builtInLightPreview);
 
-        if (!versionText.empty()) {
-            float chipWidth = std::max(74.f, std::min(108.f, 32.f + measureTextCached(m_smallFont, versionText).x * 0.64f));
-            nxui::Rect versionChip = {preview.right() - chipWidth - 10.f, preview.y + 10.f, chipWidth, 26.f};
-            drawChip(ren,
-                     m_smallFont,
-                     versionChip,
-                     versionText,
-                     nxui::Color(0.f, 0.f, 0.f, 0.26f),
-                     nxui::Color(1.f, 1.f, 1.f, 0.16f),
-                     m_theme->textPrimary,
-                     rowOpacity,
-                     0.64f);
+        const bool isGridFocused = !m_detailOpen && m_focusArea == FocusArea::Content && m_contentFocusArea == ContentFocusArea::Grid;
+        const bool showSelected = cardSelected && isGridFocused;
+
+        if (isMusicTab()) {
+            YouTubeClient::TrackItem track;
+            m_youTubeClient.getTrack(static_cast<size_t>(globalIndex), track);
+            const auto caps = music::capabilitiesFor(track);
+            const bool isCurrent = m_musicState.active && !track.localFilePath.empty()
+                && m_musicState.path == track.localFilePath;
+            const bool playingNow = isCurrent && !m_musicState.paused;
+
+            nxui::Color cardFill = m_theme->panelBase.withAlpha((showSelected ? 0.40f : 0.14f) * rowOpacity);
+            nxui::Color cardBorder = showSelected
+                ? m_theme->cursorNormal.withAlpha(0.95f * rowOpacity)
+                : (isCurrent ? m_theme->cursorNormal.withAlpha(0.55f * rowOpacity)
+                             : m_theme->panelBorder.withAlpha(0.24f * rowOpacity));
+            ren.drawRoundedRect(card, cardFill, 20.f);
+            if (showSelected) {
+                nxui::Color glow = m_theme->cursorNormal.withAlpha(0.95f * rowOpacity);
+                ren.drawRoundedRectOutline(card, glow, 20.f, 2.5f);
+                ren.drawRoundedRectOutline(card.expanded(1.5f), glow.withAlpha(0.40f * rowOpacity), 21.5f, 1.5f);
+                ren.drawRoundedRectOutline(card.expanded(3.0f), glow.withAlpha(0.18f * rowOpacity), 23.0f, 1.5f);
+            } else {
+                ren.drawRoundedRectOutline(card, cardBorder, 20.f, isCurrent ? 1.8f : 1.0f);
+            }
+
+            // Thumbnail: 16:9, cover-cropped, sized from the card.
+            const float thumbH = std::min(card.height - 24.f, 96.f);
+            const float thumbW = std::min(thumbH * (16.f / 9.f), card.width * 0.38f);
+            const nxui::Rect thumbRect = {card.x + 12.f, card.y + (card.height - thumbH) * 0.5f, thumbW, thumbH};
+            ren.drawRoundedRect(thumbRect, m_theme->panelBase.withAlpha(0.30f * rowOpacity), 12.f);
+            if (previewTexture && previewTexture->valid()) {
+                const nxui::Rect full{0.f, 0.f, (float)previewTexture->width(), (float)previewTexture->height()};
+                ren.drawTextureRoundedSub(previewTexture, calculateCoverSource(full, thumbRect), thumbRect, 12.f,
+                                          nxui::Color::white().withAlpha(rowOpacity));
+            } else {
+                drawPreviewPlaceholder(ren, m_smallFont, m_theme, thumbRect,
+                                       previewRequested ? previewLabel : std::string(),
+                                       previewLoading, m_uiTime, rowOpacity);
+            }
+            ren.drawRoundedRectOutline(thumbRect, m_theme->panelBorder.withAlpha(0.30f * rowOpacity), 12.f, 1.f);
+
+            // Duration badge, bottom-right of the thumbnail: only a real duration.
+            if (music::durationSeconds(track.duration) > 0) {
+                const float durW = measureTextCached(m_smallFont, track.duration).x * 0.66f + 14.f;
+                const nxui::Rect durChip = {thumbRect.right() - durW - 6.f, thumbRect.bottom() - 24.f, durW, 20.f};
+                ren.drawRoundedRect(durChip, nxui::Color(0.f, 0.f, 0.f, 0.68f * rowOpacity), 6.f);
+                const nxui::Vec2 ds = measureTextCached(m_smallFont, track.duration);
+                ren.drawText(track.duration,
+                             {durChip.x + (durChip.width - ds.x * 0.66f) * 0.5f,
+                              durChip.y + (durChip.height - ds.y * 0.66f) * 0.5f},
+                             m_smallFont, nxui::Color::white().withAlpha(rowOpacity), 0.66f);
+            }
+
+            // "Playing" badge on the thumbnail: what the player is doing, not what is selected.
+            if (isCurrent) {
+                const std::string badge = playingNow ? i18n.tr("themeshop.music.now_playing", "Playing")
+                                                     : i18n.tr("themeshop.music.paused", "Paused");
+                const float bw = measureTextCached(m_smallFont, badge).x * 0.62f + 16.f;
+                const nxui::Rect chip = {thumbRect.x + 6.f, thumbRect.y + 6.f, bw, 20.f};
+                ren.drawRoundedRect(chip, m_theme->cursorNormal.withAlpha(0.92f * rowOpacity), 10.f);
+                const nxui::Vec2 bs = measureTextCached(m_smallFont, badge);
+                ren.drawText(badge,
+                             {chip.x + (chip.width - bs.x * 0.62f) * 0.5f, chip.y + (chip.height - bs.y * 0.62f) * 0.5f},
+                             m_smallFont, nxui::Color(0.02f, 0.05f, 0.10f, rowOpacity), 0.62f);
+            }
+
+            // Text column.
+            const float rightX = thumbRect.right() + 14.f;
+            const float rightW = card.right() - 14.f - rightX;
+            const std::vector<std::string> lines = wrapTitle(m_font, track.title, rightW, 0.80f);
+            float y = card.y + 14.f;
+            for (const auto& line : lines) {
+                ren.drawText(line, {rightX, y}, m_font, m_theme->textPrimary.withAlpha(rowOpacity), 0.80f);
+                y += 26.f;
+            }
+            if (!track.author.empty()) {
+                ren.drawText(ellipsize(m_smallFont, track.author, rightW, 0.72f), {rightX, y + 2.f}, m_smallFont,
+                             m_theme->cursorNormal.withAlpha(0.95f * rowOpacity), 0.72f);
+                y += 22.f;
+            }
+
+            // Metadata: only what this track really has.
+            std::string meta;
+            if (track.isDownloaded) {
+                meta = "✓ " + i18n.tr("themeshop.music.downloaded", "Downloaded");
+                if (track.sizeBytes > 0)
+                    meta += " - " + formatBytes(track.sizeBytes);
+            } else if (const std::uint64_t est = music::estimatedDownloadBytes(track.duration)) {
+                meta = i18n.tr("themeshop.music.est_size_short", "~") + formatBytes(est);
+            }
+            const nxui::Rect action = musicCardActionRect(card);
+            if (!meta.empty() && y + 18.f < action.y + 4.f) {
+                ren.drawText(ellipsize(m_smallFont, meta, rightW, 0.68f), {rightX, y + 2.f}, m_smallFont,
+                             m_theme->textSecondary.withAlpha(0.88f * rowOpacity), 0.68f);
+            }
+
+            // Primary action: what this track can really do.
+            std::string btnText;
+            TransportGlyph glyph = TransportGlyph::Play;
+            bool showGlyph = true;
+            if (track.isDownloading) {
+                btnText = i18n.tr("themeshop.music.downloading_pct", "Downloading") + " "
+                        + std::to_string((int)std::lround(std::clamp(track.downloadProgress, 0.f, 1.f) * 100.f)) + "%";
+                showGlyph = false;
+            } else if (caps.canPlay) {
+                btnText = playingNow ? i18n.tr("themeshop.music.pause", "Pause")
+                                     : (isCurrent ? i18n.tr("themeshop.music.resume", "Resume")
+                                                  : i18n.tr("themeshop.music.play_track", "Play"));
+                glyph = playingNow ? TransportGlyph::Pause : TransportGlyph::Play;
+            } else if (caps.canDownload) {
+                btnText = i18n.tr("themeshop.music.download", "Download");
+                glyph = TransportGlyph::Download;
+            } else {
+                showGlyph = false;
+            }
+            if (!btnText.empty()) {
+                drawActionButtonChip(ren, m_smallFont, action, showGlyph ? "     " + btnText : btnText, m_theme,
+                                     m_theme->textPrimary, rowOpacity,
+                                     showSelected ? 1.f : 0.f, showSelected ? 1.f : 0.45f, 0.70f);
+                if (showGlyph) {
+                    drawTransportGlyph(ren, glyph, action.x + 20.f, action.y + action.height * 0.5f, 11.f,
+                                       m_theme->textPrimary.withAlpha(rowOpacity));
+                }
+                if (track.isDownloading) {
+                    const nxui::Rect bar = {action.x + 10.f, action.bottom() - 6.f, (action.width - 20.f), 3.f};
+                    ren.drawRoundedRect(bar, m_theme->panelBorder.withAlpha(0.5f * rowOpacity), 1.5f);
+                    ren.drawRoundedRect({bar.x, bar.y, bar.width * std::clamp(track.downloadProgress, 0.f, 1.f), bar.height},
+                                        m_theme->cursorNormal.withAlpha(rowOpacity), 1.5f);
+                }
+            }        } else if (isIconTab()) {
+            nxui::Color cardFill = m_theme->panelBase.withAlpha((showSelected ? 0.40f : 0.14f) * rowOpacity);
+            nxui::Color cardBorder = showSelected
+                ? m_theme->cursorNormal.withAlpha(0.95f * rowOpacity)
+                : m_theme->panelBorder.withAlpha(0.24f * rowOpacity);
+            ren.drawRoundedRect(card, cardFill, 20.f);
+            if (showSelected) {
+                nxui::Color glow = m_theme->cursorNormal.withAlpha(0.95f * rowOpacity);
+                ren.drawRoundedRectOutline(card, glow, 20.f, 2.5f);
+                ren.drawRoundedRectOutline(card.expanded(1.5f), glow.withAlpha(0.40f * rowOpacity), 21.5f, 1.5f);
+                ren.drawRoundedRectOutline(card.expanded(3.0f), glow.withAlpha(0.18f * rowOpacity), 23.0f, 1.5f);
+            } else {
+                ren.drawRoundedRectOutline(card, cardBorder, 20.f, 1.0f);
+            }
+
+            // Top Badges
+            if (installedHere) {
+                const std::string label = "✓ " + i18n.tr("themeshop.community.installed", "Instalado");
+                float chipWidth = measureTextCached(m_smallFont, label).x * 0.66f + 20.f;
+                nxui::Rect chip = {card.x + 10.f, card.y + 10.f, chipWidth, 24.f};
+                drawChip(ren, m_smallFont, chip, label,
+                         nxui::Color(0.10f, 0.55f, 0.25f, 0.85f),
+                         nxui::Color(0.20f, 0.85f, 0.40f, 0.95f),
+                         nxui::Color::white(), rowOpacity, 0.66f);
+            }
+            if (!versionText.empty()) {
+                float chipWidth = measureTextCached(m_smallFont, versionText).x * 0.64f + 18.f;
+                nxui::Rect versionChip = {card.right() - chipWidth - 10.f, card.y + 10.f, chipWidth, 24.f};
+                drawChip(ren, m_smallFont, versionChip, versionText,
+                         nxui::Color(0.f, 0.f, 0.f, 0.35f),
+                         nxui::Color(1.f, 1.f, 1.f, 0.16f),
+                         m_theme->textPrimary, rowOpacity, 0.64f);
+            } else if (!sizeText.empty()) {
+                float sizeWidth = measureTextCached(m_smallFont, sizeText).x * 0.70f + 16.f;
+                nxui::Rect sizeChip = {card.right() - sizeWidth - 10.f, card.y + 10.f, sizeWidth, 24.f};
+                drawChip(ren, m_smallFont, sizeChip, sizeText,
+                         nxui::Color(0.f, 0.f, 0.f, 0.35f),
+                         nxui::Color(1.f, 1.f, 1.f, 0.16f),
+                         m_theme->textSecondary, rowOpacity, 0.66f);
+            }
+
+            // Server descriptors and card atlases are individual alpha-preserving PNGs.
+            float prevH = std::clamp(card.height * 0.35f, 32.f, 50.f);
+            nxui::Rect preview = {card.x + 12.f, card.y + 36.f, card.width - 24.f, prevH};
+            const auto& iconEntry = m_communityEntries[(size_t)globalIndex];
+            const auto* inv = iconInventory(iconEntry.id);
+            if (inv && (inv->cardAtlas || !inv->icons.empty())) {
+                const std::string token = previewRevisionToken(iconEntry);
+                bool renderedAtlas = false;
+                bool atlasLoading = false;
+                if (inv->cardAtlas && inv->cardAtlas->valid()) {
+                    const std::string atlasKey = "atlas:" + inv->cardAtlas->url;
+                    primeIconPreview(atlasKey, inv->cardAtlas->url, inv->local, true, token);
+                    const auto* atlasTex = iconPreviewTexture(atlasKey);
+                    const auto atlasPhase = iconPreviewStalled(atlasKey)
+                        ? PreviewPhase::Failed : iconPreviewPhase(atlasKey);
+                    if (atlasTex && atlasTex->valid() && atlasTex->width() > 0 && atlasTex->height() > 0) {
+                        const size_t iconCount = std::min<size_t>(6, inv->cardAtlas->icons.size());
+                        const float cell = iconCount ? preview.width / static_cast<float>(iconCount) : preview.width;
+                        for (size_t iconIndex = 0; iconIndex < iconCount; ++iconIndex) {
+                            const auto& c = inv->cardAtlas->icons[iconIndex];
+                            const float cellBox = std::min(cell - 4.f, preview.height);
+                            const nxui::Rect dest{preview.x + cell * iconIndex + (cell - cellBox) * 0.5f,
+                                                 preview.y + (preview.height - cellBox) * 0.5f, cellBox, cellBox};
+                            nxui::Rect src{c.x, c.y, c.width, c.height};
+                            ren.drawTextureSub(atlasTex, src, dest, nxui::Color::white().withAlpha(rowOpacity));
+                        }
+                        renderedAtlas = true;
+                    } else if (atlasPhase == PreviewPhase::Loading || atlasPhase == PreviewPhase::Downloaded) {
+                        atlasLoading = true;
+                    }
+                }
+
+                if (!renderedAtlas) {
+                    const bool shouldUseFallback = !inv->cardAtlas || !inv->cardAtlas->valid() || !atlasLoading;
+                    if (shouldUseFallback && !inv->icons.empty()) {
+                        const size_t iconCount = std::min<size_t>(6, inv->icons.size());
+                        const float cell = iconCount ? preview.width / static_cast<float>(iconCount) : preview.width;
+                        for (size_t iconIndex = 0; iconIndex < iconCount; ++iconIndex) {
+                            const auto& d = inv->icons[iconIndex];
+                            const std::string key = (d.isLocal ? "local:" : "remote:") + d.source;
+                            primeIconPreview(key, d.source, d.isLocal, false, token);
+                            const auto* icon = iconPreviewTexture(key);
+                            const float cellBox = std::min(cell - 4.f, preview.height);
+                            const nxui::Rect destination{preview.x + cell * iconIndex + (cell - cellBox) * 0.5f,
+                                                         preview.y + (preview.height - cellBox) * 0.5f, cellBox, cellBox};
+                            if (icon && icon->valid() && icon->width() > 0 && icon->height() > 0) {
+                                const float scale = std::min(cellBox / static_cast<float>(icon->width()),
+                                                             cellBox / static_cast<float>(icon->height()));
+                                const float w = icon->width() * scale;
+                                const float h = icon->height() * scale;
+                                const nxui::Rect fitDest{destination.x + (cellBox - w) * 0.5f,
+                                                         destination.y + (cellBox - h) * 0.5f, w, h};
+                                ren.drawTexture(icon, fitDest, nxui::Color::white().withAlpha(rowOpacity));
+                            } else {
+                                ren.drawRoundedRect(destination, m_theme->panelBase.withAlpha(0.18f * rowOpacity), 8.f);
+                            }
+                        }
+                    } else {
+                        const size_t iconCount = inv->cardAtlas ? std::min<size_t>(6, inv->cardAtlas->icons.size()) : 6;
+                        const float cell = iconCount ? preview.width / static_cast<float>(iconCount) : preview.width;
+                        for (size_t iconIndex = 0; iconIndex < iconCount; ++iconIndex) {
+                            const float cellBox = std::min(cell - 4.f, preview.height);
+                            const nxui::Rect dest{preview.x + cell * iconIndex + (cell - cellBox) * 0.5f,
+                                                 preview.y + (preview.height - cellBox) * 0.5f, cellBox, cellBox};
+                            ren.drawRoundedRect(dest, m_theme->panelBase.withAlpha(0.18f * rowOpacity), 8.f);
+                        }
+                    }
+                }
+            } else {
+                drawThemePreview(ren, m_smallFont, m_theme, preview, previewTexture,
+                                 previewLabel, previewLoading, m_uiTime, rowOpacity);
+            }
+
+            // Bottom Info: Title, Author, Description
+            float textW = card.width - 120.f;
+            float titleY = preview.bottom() + 6.f;
+            std::string titleFitted = ellipsize(m_font, titleText, textW, 0.82f);
+            ren.drawText(titleFitted, {card.x + 12.f, titleY}, m_font,
+                         m_theme->textPrimary.withAlpha(rowOpacity), 0.82f);
+
+            float subY = titleY + 18.f;
+            if (subY + 14.f <= card.bottom() - 4.f) {
+                std::string subFitted = ellipsize(m_smallFont, subtitleText, textW, 0.68f);
+                ren.drawText(subFitted, {card.x + 12.f, subY}, m_smallFont,
+                             m_theme->textSecondary.withAlpha(0.92f * rowOpacity), 0.68f);
+            }
+
+            // Bottom-right Action Button
+            nxui::Rect actionRect = {card.right() - 106.f, card.bottom() - 34.f, 96.f, 26.f};
+            // The card opens details; this chip is not a separate action.
+            std::string btnText = i18n.tr("themeshop.details", "Details");
+            drawActionButtonChip(ren, m_smallFont, actionRect, btnText, m_theme,
+                                 m_theme->textPrimary, rowOpacity,
+                                 showSelected ? 1.f : 0.f, showSelected ? 1.f : 0.35f, 0.68f);
+        } else {
+            nxui::Color cardFill = m_theme->panelBase.withAlpha((showSelected ? 0.40f : 0.14f) * rowOpacity);
+            nxui::Color cardBorder = showSelected
+                ? m_theme->cursorNormal.withAlpha(0.95f * rowOpacity)
+                : m_theme->panelBorder.withAlpha(0.60f * rowOpacity);
+
+            ren.drawRoundedRect(card, cardFill, 16.f);
+            if (showSelected) {
+                nxui::Color glow = m_theme->cursorNormal.withAlpha(0.95f * rowOpacity);
+                ren.drawRoundedRectOutline(card, glow, 16.f, 2.5f);
+                ren.drawRoundedRectOutline(card.expanded(1.5f), glow.withAlpha(0.35f * rowOpacity), 17.5f, 1.5f);
+                ren.drawRoundedRectOutline(card.expanded(3.0f), glow.withAlpha(0.15f * rowOpacity), 19.0f, 1.5f);
+            } else {
+                ren.drawRoundedRectOutline(card, cardBorder, 16.f, 1.0f);
+            }
+
+            // Preview occupies 97-98% width (5px inset), 70% height (58px for bottom metadata)
+            nxui::Rect previewRect = {card.x + 5.f, card.y + 5.f, card.width - 10.f, card.height - 58.f};
+
+            // Full-width cover crop preview rendering
+            if (previewTexture && previewTexture->valid()) {
+                if (sheetCols > 0 && sheetRows > 0) {
+                    const int total = sheetCols * sheetRows;
+                    const int frame = ((int)(m_uiTime * sheetFps)) % total;
+                    const float cw = (float)previewTexture->width() / (float)sheetCols;
+                    const float ch = (float)previewTexture->height() / (float)sheetRows;
+                    const nxui::Rect frameSrc{(frame % sheetCols) * cw, (frame / sheetCols) * ch, cw, ch};
+                    nxui::Rect crop = calculateCoverSource(frameSrc, previewRect);
+                    ren.drawTextureRoundedSub(previewTexture, crop, previewRect, 10.f, nxui::Color::white().withAlpha(rowOpacity));
+                } else {
+                    nxui::Rect fullSrc{0.f, 0.f, (float)previewTexture->width(), (float)previewTexture->height()};
+                    nxui::Rect crop = calculateCoverSource(fullSrc, previewRect);
+                    ren.drawTextureRoundedSub(previewTexture, crop, previewRect, 10.f, nxui::Color::white().withAlpha(rowOpacity));
+                }
+            } else if (builtInDefaultPreview) {
+                drawBuiltInThemePreview(ren, m_smallFont, previewRect, builtInLightPreview, rowOpacity);
+            } else {
+                drawPreviewPlaceholder(ren, m_smallFont, m_theme, previewRect, previewLabel, previewLoading, m_uiTime, rowOpacity);
+            }
+
+            // Badges overlaying preview image:
+            // Installed Badge (top-left of preview)
+            if (installedHere || activeTheme) {
+                const std::string label = activeTheme ? ("✓ " + i18n.tr("themeshop.installed.status_active", "Ativo"))
+                                                      : ("✓ " + i18n.tr("themeshop.community.installed", "INSTALADO"));
+                float chipWidth = measureTextCached(m_smallFont, label).x * 0.64f + 20.f;
+                nxui::Rect chip = {previewRect.x + 10.f, previewRect.y + 8.f, chipWidth, 24.f};
+                drawChip(ren, m_smallFont, chip, label,
+                         nxui::Color(0.063f, 0.149f, 0.216f, 0.85f), // BADGE_BACKGROUND #102637
+                         nxui::Color(0.086f, 0.851f, 1.0f, 0.95f),   // ACCENT_PRIMARY #16D9FF
+                         nxui::Color(0.125f, 0.875f, 1.0f, 1.0f),   // BADGE_TEXT #20DFFF
+                         rowOpacity, 0.64f);
+            }
+
+            // Version Badge (top-right of preview)
+            if (!versionText.empty()) {
+                float chipWidth = measureTextCached(m_smallFont, versionText).x * 0.64f + 18.f;
+                nxui::Rect versionChip = {previewRect.right() - chipWidth - 8.f, previewRect.y + 8.f, chipWidth, 24.f};
+                drawChip(ren, m_smallFont, versionChip, versionText,
+                         nxui::Color(0.06f, 0.08f, 0.12f, 0.75f),
+                         nxui::Color(1.0f, 1.0f, 1.0f, 0.15f),
+                         m_theme ? m_theme->textPrimary : nxui::Color::white(),
+                         rowOpacity, 0.64f);
+            }
+
+            // Title below preview
+            std::string titleFitted = ellipsize(m_font, titleText, card.width - 24.f, 0.86f);
+            ren.drawText(titleFitted, {card.x + 12.f, previewRect.bottom() + 6.f}, m_font,
+                         m_theme->textPrimary.withAlpha(rowOpacity), 0.86f);
+
+            // Metadata below title (Author on left, Size on right)
+            float metaY = card.bottom() - 23.f;
+            float sizeWidth = 0.f;
+            if (!sizeText.empty()) {
+                sizeWidth = measureTextCached(m_smallFont, sizeText).x * 0.70f;
+                ren.drawText(sizeText, {card.right() - 12.f - sizeWidth, metaY}, m_smallFont,
+                             m_theme->textSecondary.withAlpha(0.90f * rowOpacity), 0.70f);
+            }
+
+            float authorMaxW = std::max(0.f, card.width - 24.f - sizeWidth - 10.f);
+            std::string authorFitted = ellipsize(m_smallFont, subtitleText, authorMaxW, 0.70f);
+            ren.drawText(authorFitted, {card.x + 12.f, metaY}, m_smallFont,
+                         m_theme->textSecondary.withAlpha(0.90f * rowOpacity), 0.70f);
         }
 
-        if (installedHere) {
-            const std::string label = i18n.tr("themeshop.community.installed", "Installed");
-            float chipWidth = std::max(92.f, std::min(126.f, 32.f + measureTextCached(m_smallFont, label).x * 0.66f));
-            nxui::Rect chip = {preview.x + 10.f, preview.y + 10.f, chipWidth, 26.f};
-            drawChip(ren,
-                     m_smallFont,
-                     chip,
-                     label,
-                     nxui::Color(0.10f, 0.22f, 0.38f, 0.36f),
-                     nxui::Color(0.36f, 0.68f, 0.98f, 0.52f),
-                     m_theme->textPrimary,
-                     rowOpacity,
-                     0.66f);
-        }
-
-        if (updateHere) {
-            const std::string label = i18n.tr("iconstore.update_badge", "Update");
-            float chipWidth = std::max(92.f, std::min(140.f, 32.f + measureTextCached(m_smallFont, label).x * 0.66f));
-            // Bottom-left of the preview: the top row already holds the
-            // Active / Installed chip and the version chip, and on a narrow
-            // card a third chip there ran into the version (screenshot 17:30:28).
-            nxui::Rect chip = {preview.x + 10.f, preview.bottom() - 36.f, chipWidth, 26.f};
-            drawChip(ren, m_smallFont, chip, label,
-                     nxui::Color(0.42f, 0.28f, 0.06f, 0.40f),
-                     nxui::Color(1.f, 0.74f, 0.30f, 0.60f),
-                     m_theme->textPrimary, rowOpacity, 0.66f);
-        }
-
-        if (activeTheme) {
-            const std::string activeLabel = i18n.tr("themeshop.installed.status_active", "Active");
-            float chipWidth = std::max(82.f, std::min(114.f, 32.f + measureTextCached(m_smallFont, activeLabel).x * 0.66f));
-            nxui::Rect activeChip = {preview.x + 10.f, preview.y + 10.f, chipWidth, 26.f};
-            drawChip(ren,
-                     m_smallFont,
-                     activeChip,
-                     activeLabel,
-                     nxui::Color(0.10f, 0.34f, 0.14f, 0.34f),
-                     nxui::Color(0.34f, 0.92f, 0.52f, 0.50f),
-                     m_theme->textPrimary,
-                     rowOpacity,
-                     0.66f);
-        }
-
-        std::string titleFitted = ellipsize(m_font, titleText, card.width - 18.f, 0.86f);
-        ren.drawText(titleFitted,
-                     {card.x + 10.f, preview.bottom() + 10.f},
-                     m_font,
-                     m_theme->textPrimary.withAlpha(rowOpacity),
-                     0.86f);
-        float subtitleWidth = card.width - 18.f;
-        if (!sizeText.empty()) {
-            const float sizeWidth = measureTextCached(m_smallFont, sizeText).x * 0.72f;
-            ren.drawText(sizeText,
-                         {card.right() - 10.f - sizeWidth, card.bottom() - 30.f},
-                         m_smallFont,
-                         m_theme->textSecondary.withAlpha(0.78f * rowOpacity),
-                         0.72f);
-            subtitleWidth -= sizeWidth + 10.f;
-        }
-        std::string subtitleFitted = ellipsize(m_smallFont, subtitleText, subtitleWidth, 0.76f);
-        ren.drawText(subtitleFitted,
-                     {card.x + 10.f, card.bottom() - 30.f},
-                     m_smallFont,
-                     m_theme->textSecondary.withAlpha(0.92f * rowOpacity),
-                     0.76f);
-
-        if (!m_detailOpen && m_focusArea == FocusArea::Content && m_contentFocusArea == ContentFocusArea::Grid && cardSelected) {
-            m_focusCursor.moveTo(card.expanded(2.f), 22.f, 0.08f);
-        }
+        // Dedicated custom glow is handled above in showSelected; avoid duplicate white outline
     }
 
     if (!m_detailOpen && m_focusArea == FocusArea::Content && m_contentFocusArea == ContentFocusArea::Header) {
@@ -2707,11 +3918,12 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
 
     int firstVisible = start + 1;
     int lastVisible = end;
-    std::string footer = std::to_string(firstVisible) + "-" + std::to_string(lastVisible) + " / " + std::to_string(count);
+    std::string footer = std::to_string(firstVisible) + "–" + std::to_string(lastVisible) + " "
+        + i18n.tr("themeshop.page.of", "of") + " " + std::to_string(count);
     ren.drawText(footer,
-                 {layout.grid.x, layout.grid.bottom() + 15.f},
+                 {layout.grid.x + 7.f, layout.pagePrevButton.y + 7.f},
                  m_smallFont,
-                 m_theme->textSecondary.withAlpha(0.84f * contentOpacity),
+                 (m_theme ? m_theme->textSecondary : nxui::Color(0.522f, 0.561f, 0.647f)).withAlpha(0.85f * contentOpacity),
                  0.76f);
 
     float detailT = std::clamp(m_detailSheetAnim.value(), 0.f, 1.f);
@@ -2745,34 +3957,43 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
     DetailPreviewControls previewControls = detailPreviewControls(preview);
 
     if (isMusicTab()) {
-        const auto* track = selectedMusicTrack();
-        if (!track)
+        YouTubeClient::TrackItem track;
+        if (!selectedMusicTrack(track))
             return;
-        detailTitle = track->title;
-        detailSubtitle = track->author.empty() ? "YouTube" : track->author;
-        detailInfoA = track->isDownloaded ? (i18n.tr("themeshop.music.size", "Size: ") + track->duration)
-                                          : (i18n.tr("themeshop.music.duration", "Duration: ") + track->duration + "  •  " + i18n.tr("themeshop.music.est_size", "Est. Size: ") + estimateDownloadSize(track->duration));
-        detailInfoB = track->isDownloaded ? i18n.tr("themeshop.music.status_downloaded", "Status: Saved in sdmc:/config/OmniLaunch/music/")
-                                          : (i18n.tr("themeshop.music.video_id", "Video ID: ") + track->id);
-        detailInfoC = track->isDownloaded
-            ? i18n.tr("themeshop.music.status_ready_play", "Status: Ready to play or delete")
-            : i18n.tr("themeshop.music.status_ready", "Status: Ready to download (.mp3)");
-        if (!track->thumbnailUrl.empty()) {
-            detailPreviewTexture = m_youTubeClient.thumbnailTexture(track->id);
-            auto phase = m_youTubeClient.thumbnailPhase(track->id);
+        detailTitle = track.title;
+        detailSubtitle = track.author;
+        auto sizeOnCard = [&]() { return track.sizeBytes > 0 ? formatBytes(track.sizeBytes) : std::string(); };
+        const bool durationKnown = music::durationSeconds(track.duration) > 0;
+        if (track.isDownloaded) {
+            detailInfoA = (durationKnown ? i18n.tr("themeshop.music.duration", "Duration: ") + track.duration + "  -  "
+                                         : std::string())
+                        + i18n.tr("themeshop.music.size", "Size: ") + sizeOnCard();
+            detailInfoB = i18n.tr("themeshop.music.status_downloaded", "Saved in sdmc:/config/OmniLaunch/music/");
+            detailInfoC = i18n.tr("themeshop.music.status_ready_play", "Ready to play or delete.");
+        } else {
+            detailInfoA = durationKnown ? i18n.tr("themeshop.music.duration", "Duration: ") + track.duration : std::string();
+            const std::uint64_t est = music::estimatedDownloadBytes(track.duration);
+            detailInfoB = est ? i18n.tr("themeshop.music.est_size", "Est. Size: ") + formatBytes(est) : std::string();
+            detailInfoC = i18n.tr("themeshop.music.status_ready", "Ready to download (.mp3)");
+        }
+        if (m_musicState.active && !track.localFilePath.empty() && m_musicState.path == track.localFilePath)
+            detailInfoC = m_musicState.paused ? i18n.tr("themeshop.music.paused", "Paused")
+                                              : i18n.tr("themeshop.music.now_playing", "Playing");
+        if (!track.thumbnailUrl.empty()) {
+            detailPreviewTexture = m_youTubeClient.thumbnailTexture(track.id);
+            auto phase = m_youTubeClient.thumbnailPhase(track.id);
             detailPreviewPhase = (phase == YouTubeClient::PreviewPhase::Ready) ? PreviewPhase::Ready :
                                  (phase == YouTubeClient::PreviewPhase::Downloaded || phase == YouTubeClient::PreviewPhase::Loading) ? PreviewPhase::Loading :
                                  PreviewPhase::Idle;
             if (detailPreviewPhase == PreviewPhase::Idle) {
-                m_youTubeClient.primeThumbnail(track->id, track->thumbnailUrl);
+                m_youTubeClient.primeThumbnail(track.id, track.thumbnailUrl);
                 detailPreviewPhase = PreviewPhase::Loading;
             }
             detailPreviewRequested = true;
         } else {
             detailPreviewRequested = false;
             detailPreviewPhase = PreviewPhase::Idle;
-        }
-    } else if (isCommunityTab()) {
+        }    } else if (isCommunityTab()) {
         const auto* entry = selectedCommunityThemeEntry();
         if (!entry)
             return;
@@ -2828,7 +4049,7 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
                                : " (" + pack->version + " > " + entry->version + ")");
             }
         }
-        detailScreenshotTotal = std::max(0, (int)entry->screenshots.size());
+        detailScreenshotTotal = detailScreenshotCount();
         std::string detailPreviewPath = currentDetailCommunityPreviewPath();
         // A folha tambem no detalhe e na tela cheia. Ela e a unica coisa que se
         // move: as capturas do tema sao imagens paradas, e um tema animado
@@ -2872,6 +4093,15 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
         } else {
             detailInfoC = i18n.tr("themeshop.community.cover_unavailable", "The screenshot could not be loaded. Placeholder shown instead.");
         }
+        if (isIconTab()) {
+            if (const auto* inv = iconInventory(entry->id)) {
+                if (!inv->icons.empty()) {
+                    const int index = std::clamp(m_detailScreenshotIndex, 0, static_cast<int>(inv->icons.size()) - 1);
+                    const auto& icon = inv->icons[static_cast<size_t>(index)];
+                    detailInfoC = i18n.tr(icon.labelKey, icon.id.c_str());
+                }
+            }
+        }
         if (!iconUpdateLine.empty())
             detailInfoC = iconUpdateLine;
     } else {
@@ -2898,6 +4128,24 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
             detailPreviewTexture = installedPreviewTexture(entry->coverPath);
             detailPreviewPhase = installedPreviewPhase(entry->coverPath);
         }
+        if (entry->animatedWallpaper) {
+            for (const auto& comm : m_allCommunityEntries) {
+                if (comm.id == entry->id && comm.thumbCols > 0 && comm.thumbRows > 0) {
+                    const std::string& sheetPath = !comm.thumbSheetHd.empty() ? comm.thumbSheetHd : comm.thumbSheet;
+                    if (!sheetPath.empty()) {
+                        const auto* sheetTex = communityPreviewTexture(sheetPath);
+                        if (sheetTex && sheetTex->valid()) {
+                            detailPreviewTexture = sheetTex;
+                            detailPreviewPhase = communityPreviewPhase(sheetPath);
+                            detailSheetCols = comm.thumbCols;
+                            detailSheetRows = comm.thumbRows;
+                            detailSheetFps  = comm.thumbFps;
+                        }
+                    }
+                    break;
+                }
+            }
+        }
     }
 
     bool detailPreviewLoading = detailPreviewPhase == PreviewPhase::Loading || detailPreviewPhase == PreviewPhase::Downloaded;
@@ -2906,17 +4154,92 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
             ? i18n.tr("themeshop.preview.loading", "Loading screenshot...")
             : i18n.tr("themeshop.preview.unavailable", "Screenshot unavailable"))
         : i18n.tr("themeshop.preview.missing", "No screenshot");
-    drawThemePreview(ren,
-                     m_smallFont,
-                     m_theme,
-                     preview,
-                     detailPreviewTexture,
-                     detailPreviewLabel,
-                     detailPreviewLoading,
-                     m_uiTime,
-                     detailOpacity,
-                     detailSheetCols, detailSheetRows, detailSheetFps,
-                     detailBuiltInDefaultPreview, detailBuiltInLightPreview);
+    if (isIconTab()) {
+        const auto* iconDetail = selectedCommunityThemeEntry();
+        const auto* inv = iconDetail ? iconInventory(iconDetail->id) : nullptr;
+        if (inv && !inv->icons.empty()) {
+            const int totalIcons = static_cast<int>(inv->icons.size());
+            const int currentIndex = std::clamp(m_detailScreenshotIndex, 0, totalIcons - 1);
+            const auto& currentDesc = inv->icons[static_cast<size_t>(currentIndex)];
+            const std::string token = previewRevisionToken(*iconDetail);
+
+            const std::string currentKey = (currentDesc.isLocal ? "local:" : "remote:") + currentDesc.source;
+            primeIconPreview(currentKey, currentDesc.source, currentDesc.isLocal, false, token);
+            const auto* iconTex = iconPreviewTexture(currentKey);
+
+            const float centerSize = std::max(1.f, std::min({160.f, preview.width * 0.42f, preview.height - 90.f}));
+            const float neighborSize = centerSize * 0.53f;
+            const float centerX = preview.x + preview.width * 0.5f;
+            const float centerY = preview.y + (preview.height - 54.f) * 0.5f;
+
+            if (iconTex && iconTex->valid()) {
+                const nxui::Rect center{centerX - centerSize * 0.5f, centerY - centerSize * 0.5f, centerSize, centerSize};
+                ren.drawTexture(iconTex, fitTextureRect(center, iconTex), nxui::Color::white().withAlpha(detailOpacity));
+            } else {
+                drawPreviewPlaceholder(ren, m_smallFont, m_theme, preview, detailPreviewLabel, detailPreviewLoading, m_uiTime, detailOpacity);
+            }
+
+            for (int direction : {-1, 1}) {
+                const int neighborIndex = currentIndex + direction;
+                if (neighborIndex < 0 || neighborIndex >= totalIcons) continue;
+                const auto& nDesc = inv->icons[static_cast<size_t>(neighborIndex)];
+                const std::string neighborKey = (nDesc.isLocal ? "local:" : "remote:") + nDesc.source;
+                primeIconPreview(neighborKey, nDesc.source, nDesc.isLocal, false, token);
+                const auto* neighbor = iconPreviewTexture(neighborKey);
+                const float x = direction < 0 ? preview.x + 8.f : preview.right() - neighborSize - 8.f;
+                const nxui::Rect side{x, centerY - neighborSize * 0.5f, neighborSize, neighborSize};
+                if (neighbor && neighbor->valid()) {
+                    ren.drawTexture(neighbor, fitTextureRect(side, neighbor), nxui::Color::white().withAlpha(detailOpacity * 0.70f));
+                } else {
+                    ren.drawRoundedRect(side, m_theme->panelBase.withAlpha(0.20f * detailOpacity), 10.f);
+                    ren.drawRoundedRectOutline(side, m_theme->panelBorder.withAlpha(0.28f * detailOpacity), 10.f, 1.f);
+                }
+            }
+            for (int direction : {-2, 2}) {
+                const int prefetchIndex = currentIndex + direction;
+                if (prefetchIndex >= 0 && prefetchIndex < totalIcons) {
+                    const auto& pDesc = inv->icons[static_cast<size_t>(prefetchIndex)];
+                    const std::string pKey = (pDesc.isLocal ? "local:" : "remote:") + pDesc.source;
+                    primeIconPreview(pKey, pDesc.source, pDesc.isLocal, false, token);
+                }
+            }
+        } else if (detailPreviewTexture && detailPreviewTexture->valid()) {
+            const float centerSize = std::max(1.f, std::min({160.f, preview.width * 0.42f, preview.height - 90.f}));
+            const float neighborSize = centerSize * 0.53f;
+            const float centerX = preview.x + preview.width * 0.5f;
+            const float centerY = preview.y + (preview.height - 54.f) * 0.5f;
+            const nxui::Rect center{centerX - centerSize * 0.5f, centerY - centerSize * 0.5f,
+                                    centerSize, centerSize};
+            ren.drawTexture(detailPreviewTexture, fitTextureRect(center, detailPreviewTexture),
+                            nxui::Color::white().withAlpha(detailOpacity));
+            if (const auto* selected = selectedCommunityThemeEntry()) {
+                for (int direction : {-1, 1}) {
+                    const int index = m_detailScreenshotIndex + direction;
+                    if (index < 0 || index >= (int)selected->screenshots.size()) continue;
+                    const auto* neighbor = communityPreviewTexture(selected->screenshots[static_cast<size_t>(index)]);
+                    if (!neighbor || !neighbor->valid()) continue;
+                    const float x = direction < 0 ? preview.x + 8.f : preview.right() - neighborSize - 8.f;
+                    const nxui::Rect side{x, centerY - neighborSize * 0.5f, neighborSize, neighborSize};
+                    ren.drawTexture(neighbor, fitTextureRect(side, neighbor),
+                                    nxui::Color::white().withAlpha(detailOpacity * 0.70f));
+                }
+            }
+        } else {
+            drawPreviewPlaceholder(ren, m_smallFont, m_theme, preview, detailPreviewLabel, detailPreviewLoading, m_uiTime, detailOpacity);
+        }
+    } else {
+        drawThemePreview(ren,
+                         m_smallFont,
+                         m_theme,
+                         preview,
+                         detailPreviewTexture,
+                         detailPreviewLabel,
+                         detailPreviewLoading,
+                         m_uiTime,
+                         detailOpacity,
+                         detailSheetCols, detailSheetRows, detailSheetFps,
+                         detailBuiltInDefaultPreview, detailBuiltInLightPreview);
+    }
 
     if (isCommunityTab() && detailPreviewRequested) {
         auto previewButtons = detailPreviewControlRects(previewControls, preview, detailScreenshotTotal);
@@ -3103,14 +4426,25 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
 
     std::vector<std::string> buttonLabels;
     if (isMusicTab()) {
-        const auto* track = selectedMusicTrack();
-        if (track && track->isDownloading) {
-            buttonLabels.push_back(i18n.tr("themeshop.music.downloading", "Downloading..."));
-        } else if (track && track->isDownloaded) {
-            buttonLabels.push_back(i18n.tr("themeshop.music.play_track", "Play Track"));
-            buttonLabels.push_back(i18n.tr("themeshop.music.delete_track", "Delete Track"));
-        } else {
-            buttonLabels.push_back(i18n.tr("themeshop.music.download_action", "Download Track (.mp3)"));
+        YouTubeClient::TrackItem track;
+        if (selectedMusicTrack(track)) {
+            const auto caps = music::capabilitiesFor(track);
+            const bool current = m_musicState.active && !track.localFilePath.empty()
+                && m_musicState.path == track.localFilePath;
+            if (track.isDownloading) {
+                buttonLabels.push_back(i18n.tr("themeshop.music.downloading", "Downloading..."));
+            } else if (caps.canPlay) {
+                buttonLabels.push_back(current ? (m_musicState.paused ? i18n.tr("themeshop.music.resume", "Resume")
+                                                                       : i18n.tr("themeshop.music.pause", "Pause"))
+                                               : i18n.tr("themeshop.music.play_track", "Play"));
+            } else if (caps.canDownload) {
+                buttonLabels.push_back(i18n.tr("themeshop.music.download_action", "Download Track (.mp3)"));
+            }
+            if (caps.canRemove) {
+                buttonLabels.push_back(m_musicDeleteArmedId == track.id
+                                           ? i18n.tr("themeshop.music.delete_again", "Press again to delete")
+                                           : i18n.tr("themeshop.music.delete_track", "Delete Track"));
+            }
         }
     } else if (isIconTab()) {
         const auto* entry = selectedCommunityThemeEntry();
@@ -3119,6 +4453,8 @@ void ThemeShopScreen::drawCustomContent(nxui::Renderer& ren, const nxui::Rect&, 
                                                           : i18n.tr("iconstore.apply", "Apply Icons"));
         } else if (entry && installedIconPack(entry->id) && iconPackHasUpdate(*entry)) {
             buttonLabels.push_back(i18n.tr("iconstore.update", "Update"));
+            buttonLabels.push_back(iconPackActive(*entry) ? i18n.tr("iconstore.in_use", "In use")
+                                                          : i18n.tr("iconstore.apply", "Apply Icons"));
             buttonLabels.push_back(i18n.tr("iconstore.remove", "Remove Icons"));
         } else if (entry && installedIconPack(entry->id)) {
             buttonLabels.push_back(iconPackActive(*entry) ? i18n.tr("iconstore.in_use", "In use")

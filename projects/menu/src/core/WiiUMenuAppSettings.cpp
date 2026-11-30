@@ -467,6 +467,8 @@ void WiiUMenuApp::createSettings() {
             m_gameGallery->setAccessibilityVoiceEnabled(enabled);
         if (m_gameMods)
             m_gameMods->setAccessibilityVoiceEnabled(enabled);
+        if (m_artworkScreen)
+            m_artworkScreen->setAccessibilityVoiceEnabled(enabled);
         if (m_gameCheats)
             m_gameCheats->setAccessibilityVoiceEnabled(enabled);
         if (m_gameDetails)
@@ -497,6 +499,9 @@ void WiiUMenuApp::createSettings() {
         if (m_gameMods)
             m_gameMods->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
                                                           m_config.accessibilitySpeakPosition);
+        if (m_artworkScreen)
+            m_artworkScreen->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                             m_config.accessibilitySpeakPosition);
         if (m_gameCheats)
             m_gameCheats->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
                                                             m_config.accessibilitySpeakPosition);
@@ -528,6 +533,9 @@ void WiiUMenuApp::createSettings() {
         if (m_gameMods)
             m_gameMods->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
                                                           m_config.accessibilitySpeakPosition);
+        if (m_artworkScreen)
+            m_artworkScreen->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
+                                                             m_config.accessibilitySpeakPosition);
         if (m_gameCheats)
             m_gameCheats->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
                                                             m_config.accessibilitySpeakPosition);
@@ -934,7 +942,7 @@ void WiiUMenuApp::createActivityLog() {
         closeActivityLog();
     });
     m_activityLog->onTitleSelected([this](std::uint64_t titleId) {
-        if (titleId != 0) {
+        if (titleId != 0 && !(m_gameDetails && m_gameDetails->isActive())) {
             m_gameDetailsReturnFocus = m_activityLog.get();
             showGameDetails(titleId, "");
         }
@@ -1267,6 +1275,7 @@ void WiiUMenuApp::createThemeShop() {
     m_themeShop->setSteamGridDbViewFlags(m_config.steamGridDbShowInGrid, m_config.steamGridDbShowInDynamicLine, m_config.steamGridDbShowInFolders);
     m_themeShop->setSteamGridDbState(m_config.steamGridDbEnabled,
                                     !m_config.steamGridDbApiKey.empty());
+    m_themeShop->setSteamGridDbLanguage(m_config.steamGridDbLanguage);
     refreshAutoThemeSummary();
     m_themeShop->setAccessibilityVoiceEnabled(m_config.accessibilityEnabled);
     m_themeShop->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
@@ -1292,8 +1301,7 @@ void WiiUMenuApp::createThemeShop() {
     });
 
     m_themeShop->onMusicEnabledChange([this](bool enabled) {
-        if (enabled) m_audio.play(); else m_audio.stop();
-        m_config.musicEnabled = enabled;
+        m_homeCore.audioServices().setMusicEnabled(m_config, enabled, m_allPresets);
     });
     m_themeShop->onThemeMusicEnabledChange([this](bool enabled) {
         m_config.themeMusicEnabled = enabled;
@@ -1372,6 +1380,10 @@ void WiiUMenuApp::createThemeShop() {
         m_config.steamGridDbEnabled = enabled;
         m_steamGridDbShownState = -1;
         syncSteamGridDbVisibility();
+    });
+    m_themeShop->onSteamGridDbLanguageChange([this](const std::string& lang) {
+        m_config.steamGridDbLanguage = lang;
+        m_config.save();
     });
     m_themeShop->onSteamGridDbApiKeyRequest([this]() {
         editSteamGridDbApiKey();
@@ -1751,26 +1763,60 @@ void WiiUMenuApp::createThemeShop() {
         DebugLog::log("[themeshop] Music downloaded, reloading BGM tracks...");
         reloadMusicTracks();
     });
-    m_themeShop->onPlayMusic([this](const std::string& path, const std::string& title) {
+    m_themeShop->onPlayMusic([this](const std::string& path, const std::string& title) -> bool {
         DebugLog::log("[themeshop] Playing track: %s (%s)", title.c_str(), path.c_str());
         reloadMusicTracks();
         auto& service = m_homeCore.audioServices();
         const auto& tracks = service.homeTracks;
         int index = -1;
-        for (std::size_t i = 0; i < tracks.size(); ++i)
-            if (tracks[i].path == path)
+        for (std::size_t i = 0; i < tracks.size(); ++i) {
+            if (tracks[i].path == path) {
                 index = static_cast<int>(i);
+                break;
+            }
+        }
         if (index >= 0) {
-            service.playHomeTrack(index, m_config);
+            const bool started = service.playHomeTrack(index, m_config);
+            syncMediaCenterState();
+            if (!started) {
+                DebugLog::log("[themeshop] Audio playback could not be started for track: %s", path.c_str());
+            }
+            return started;
         } else {
-            service.queue = home::HomeAudio::Queue::Home;
-            // Not part of the current source (e.g. theme music only).
-            m_audio.stop();
-            m_audio.clearTracks();
-            m_audio.loadTrack(path, title);
-            m_audio.play();
+            // Never create a manual session from an unscanned or stale path.
+            DebugLog::log("[themeshop] selected music is no longer in the library: %s", path.c_str());
+            syncMediaCenterState();
+            return false;
+        }
+    });
+    // The Music tab reads and drives the one shared player (the same AudioManager
+    // Quick Settings and the Media Center use); it keeps no playlist of its own.
+    m_themeShop->onMusicState([this]() {
+        ThemeShopScreen::MusicPlaybackState state;
+        const std::string path = m_audio.currentTrackPath();
+        state.active = !path.empty() && (m_audio.isPlaying() || m_audio.isPaused());
+        if (state.active) {
+            state.paused = m_audio.isPaused();
+            state.path = path;
+            state.title = m_audio.currentTrackTitle();
+            state.position = m_audio.trackPositionSeconds();
+            state.duration = m_audio.trackDurationSeconds();
+        }
+        return state;
+    });
+    m_themeShop->onMusicTransport([this](ThemeShopScreen::MusicTransport action) {
+        switch (action) {
+        case ThemeShopScreen::MusicTransport::TogglePause: m_audio.togglePlayPause(); break;
+        case ThemeShopScreen::MusicTransport::Next: m_audio.nextTrack(); break;
+        case ThemeShopScreen::MusicTransport::Previous: m_audio.previousTrack(); break;
         }
         syncMediaCenterState();
+    });
+    m_themeShop->onMusicFileRemoving([this](const std::string& path) {
+        // Deleting the song that is playing: stop it first so the mixer does not
+        // keep a handle on a file that is about to disappear.
+        if (m_audio.currentTrackPath() == path)
+            m_homeCore.audioServices().finishUserSession(m_config, m_allPresets);
     });
     m_themeShop->onClosed([this, clearCompletedThemeTransferState]() {
         m_themeShop->resetMusicTabState();
@@ -1817,6 +1863,9 @@ void WiiUMenuApp::createGameGallery() {
     m_gameGallery->setAccessibilityVoiceEnabled(m_config.accessibilityEnabled);
     m_gameGallery->setAccessibilitySpeechPreferences(m_config.accessibilitySpeakHints,
                                                      m_config.accessibilitySpeakPosition);
+    m_gameGallery->setBackdropProvider([this]() -> const nxui::Texture* {
+        return m_gameDetails ? m_gameDetails->cinematicBackdrop() : nullptr;
+    });
     m_gameGallery->onNavigateSfx([this]() { m_audio.playSfx(Sfx::Navigate); });
     m_gameGallery->onActivateSfx([this]() { m_audio.playSfx(Sfx::Activate); });
     m_gameGallery->onCloseSfx([this]() { m_audio.playSfx(Sfx::ModalHide); });
@@ -1834,18 +1883,44 @@ void WiiUMenuApp::createGameGallery() {
         confirmRestoreGameArtwork(titleId, title, category);
     });
     m_gameGallery->onClosed([this]() {
-        if (m_gameDetails && m_gameGalleryReturnFocus == m_gameDetails.get()) {
-            m_gameDetails->resumeFromChild();
+        // The return target is decided by dossier::decideGalleryReturn, the same function
+        // the host regression matrix drives; this block only applies its answer.
+        dossier::GalleryReturnInput in;
+        in.fromDossier = m_galleryDossierSession != 0;
+        in.dossierPresent = m_gameDetails && m_gameDetails->isActive();
+        in.dossierTitleMatches = in.dossierPresent && m_gameDetails->titleId() == m_galleryDossierTitle;
+        in.childClosed = in.fromDossier && in.dossierTitleMatches
+            && m_dossierNavigation.closeChild(m_galleryDossierSession, m_galleryDossierTitle,
+                                               dossier::Child::Gallery);
+        in.dossierSettled = in.dossierPresent && m_gameDetails->isFullyVisible();
+        in.cameFromArtwork = m_galleryFromArtwork;
+        in.artworkActive = m_artworkScreen && m_artworkScreen->isActive();
+        in.legacyFocusValid = isCurrentFocusableWidget(m_gameGalleryReturnFocus);
+        m_galleryFromArtwork = false;
+        switch (dossier::decideGalleryReturn(in)) {
+        case dossier::GalleryReturn::Artwork:
+            m_gameDetails->refreshArtwork(m_galleryDossierTitle);
+            m_suppressNextNavigateSfx = true;
+            m_artworkScreen->refresh();
+            focusManager().setFocus(m_artworkScreen.get());
+            break;
+        case dossier::GalleryReturn::Dossier:
+            m_gameDetails->refreshArtwork(m_galleryDossierTitle);
             m_suppressNextNavigateSfx = true;
             focusManager().setFocus(m_gameDetails.get());
-        } else if (isCurrentFocusableWidget(m_gameGalleryReturnFocus)) {
+            break;
+        case dossier::GalleryReturn::LegacyFocus:
             m_suppressNextNavigateSfx = true;
             focusManager().setFocus(m_gameGalleryReturnFocus);
+            break;
+        case dossier::GalleryReturn::None:
+            break;
         }
+        m_galleryDossierSession = 0;
+        m_galleryDossierTitle = 0;
         m_gameGalleryReturnFocus = nullptr;
     });
 }
-
 void WiiUMenuApp::createGameDetails() {
     if (m_gameDetails)
         return;
@@ -1868,19 +1943,22 @@ void WiiUMenuApp::createGameDetails() {
         m_accessibility.announce(text);
     });
     m_gameDetails->onOpenGallery([this]() {
-        if (!m_gameDetails) return;
+        if (!m_gameDetails || (m_gameGallery && m_gameGallery->isActive())) return;
         const std::uint64_t titleId = m_gameDetails->titleId();
-        const std::string title = m_gameDetails->title();
-        // Gallery takes over immediately. Its Back action must resume this
-        // dossier, not skip the whole parent flow and land on the home icon.
-        m_gameDetailsReturnFocus = nullptr;
-        m_gameDetails->hide();
+        const std::string title = !m_gameDetails->searchTitle().empty()
+            ? m_gameDetails->searchTitle()
+            : m_gameDetails->title();
+        // Keep the parent visible beneath Gallery and bind the return to this
+        // dossier session instead of the shared dialog return-focus pointer.
+        const auto session = m_dossierNavigation.session();
+        if (!m_dossierNavigation.openChild(session, titleId, dossier::Child::Gallery)) return;
+        m_galleryDossierSession = session;
+        m_galleryDossierTitle = titleId;
         showGameGallery(titleId, title);
     });
     m_gameDetails->onShowArtwork([this]() {
         if (!m_gameDetails) return;
-        m_dialogReturnFocus = m_gameDetails.get();
-        showGameArtworkStatus(m_gameDetails->titleId(), m_gameDetails->title());
+        showGameArtworkManager(m_gameDetails->titleId(), m_gameDetails->title());
     });
     m_gameDetails->onRestoreArtwork([this]() {
         if (!m_gameDetails) return;
@@ -1921,6 +1999,7 @@ void WiiUMenuApp::createGameDetails() {
                 if (trimmed.empty()) return;
                 m_config.setGamePortSearchTitle(titleId, trimmed);
                 m_config.save();
+                SteamGridDbManager::clearResolvedGameId(titleId);
                 if (m_gameDetails && m_gameDetails->titleId() == titleId)
                     m_gameDetails->updateSearchTitle(trimmed);
             });
@@ -1986,12 +2065,16 @@ void WiiUMenuApp::createGameDetails() {
                              if (trimmed.empty()) return;
                              m_config.setGamePortSearchTitle(titleId, trimmed);
                              m_config.save();
+                             SteamGridDbManager::clearResolvedGameId(titleId);
                              if (m_gameDetails && m_gameDetails->titleId() == titleId)
                                  m_gameDetails->updateSearchTitle(trimmed);
                          });
                  }, false},
                 {i18n.tr("dialog.unmark_port", "Unmark port"),
-                 [this, titleId]() { removeGamePort(titleId); }, false},
+                 [this, titleId]() {
+                     const std::string title = m_gameDetails ? m_gameDetails->title() : std::string{};
+                     removeGamePort(titleId, title);
+                 }, true},
                 {i18n.tr("button.cancel", "Cancel"), returnToDetails, true},
             },
             0, returnToDetails);
@@ -2021,6 +2104,7 @@ void WiiUMenuApp::createGameDetails() {
                 m_config.setCustomTitle(titleId, custom);
                 m_config.save();
                 switchu::commitSdCard("custom title");
+                SteamGridDbManager::advanceBindingGeneration(titleId);
                 for (auto& app : m_allApps) {
                     if (app.titleId != titleId) continue;
                     app.title = m_config.customTitle(titleId, original);
@@ -2061,6 +2145,11 @@ void WiiUMenuApp::createGameDetails() {
         confirmDeleteSoftware(m_gameDetails->titleId(), m_gameDetails->title());
     });
     m_gameDetails->onClosed([this]() {
+        m_dossierNavigation.closeDossier(m_dossierNavigation.session());
+        if (m_dialog && m_dialog->isActive()) {
+            m_gameDetailsReturnFocus = nullptr;
+            return;
+        }
         if (isCurrentFocusableWidget(m_gameDetailsReturnFocus)) {
             m_suppressNextNavigateSfx = true;
             focusManager().setFocus(m_gameDetailsReturnFocus);
@@ -2393,6 +2482,8 @@ std::vector<ThemeShopScreen::ThemeShopEntry> WiiUMenuApp::buildThemeShopEntries(
         entry.installPath = preset.installPath;
         entry.active = (entry.id == activeId);
         entry.removable = (preset.source != ThemePresetSource::BuiltIn);
+        entry.animatedWallpaper = !preset.background.videoPath.empty()
+            || preset.background.imageFrames.size() > 1;
         entries.push_back(std::move(entry));
     }
 
@@ -3196,6 +3287,8 @@ void WiiUMenuApp::applyTheme() {
         m_gameGallery->setTheme(&m_theme);
     if (m_gameMods)
         m_gameMods->setTheme(&m_theme);
+    if (m_artworkScreen)
+        m_artworkScreen->setTheme(&m_theme);
     if (m_gameCheats)
         m_gameCheats->setTheme(&m_theme);
     if (m_gameDetails)

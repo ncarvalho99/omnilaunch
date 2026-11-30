@@ -1,6 +1,8 @@
 #pragma once
 
 #include "GameGalleryClient.hpp"
+#include "GalleryApplyIntent.hpp"
+#include "details/DossierLogic.hpp"
 #include "settings/TabbedOverlayScreen.hpp"
 
 #include <nxui/core/Texture.hpp>
@@ -27,8 +29,14 @@ public:
         m_gpu = gpu;
         m_renderer = renderer;
     }
-    void openForGame(std::uint64_t titleId, std::string title);
+    // category: 0 covers, 1 backgrounds. Opening in a category lets Active artwork hand off directly.
+    void openForGame(std::uint64_t titleId, std::string title, int category = 0);
     bool isFullscreen() const { return m_fullscreen; }
+    // Backdrop lent by the dossier underneath; resolved per frame, never retained.
+    using BackdropProvider = std::function<const nxui::Texture*()>;
+    void setBackdropProvider(BackdropProvider cb) { m_backdrop = std::move(cb); }
+    // Re-read which custom artwork exists, e.g. after a save or restore.
+    void refreshArtworkState();
 
     using ApplyArtworkCb = std::function<void(std::uint64_t, const std::string&,
                                               GameGalleryClient::Category,
@@ -43,6 +51,10 @@ public:
 protected:
     void buildTabs() override;
     bool usesCustomContentLayout() const override { return true; }
+    bool customContentUsesPanel() const override { return true; }
+    bool drawsCustomContentPanel() const override { return false; }
+    bool hidesTabRail() const override { return true; }
+    bool ownsFullScreen() const override { return true; }
     void drawCustomContent(nxui::Renderer& ren, const nxui::Rect& panel,
                            const nxui::Rect& content, float opacity) override;
     void updateCustomContent(float dt) override;
@@ -63,9 +75,9 @@ private:
         std::mutex mutex;
         PreviewPhase phase = PreviewPhase::Idle;
         std::vector<std::uint8_t> bytes;
+        nxui::DecodedImage decoded;
         std::future<void> future;
         nxui::Texture texture;
-        int maxSide = 512;
     };
 
     static constexpr int kColumns = 3;
@@ -77,6 +89,8 @@ private:
     void syncPreviewUploads();
     void clearPreviews();
     void requestApplySelected();
+    void progressApply();
+    gallery::ApplyKey selectedApplyKey() const;
     void requestResetArtwork();
     void cycleDimensions();
     std::string currentDimensions() const;
@@ -85,7 +99,10 @@ private:
     int visibleStart() const;
     int visibleEnd() const;
     void clampSelection();
-    nxui::Rect cardRect(const nxui::Rect& content, int localIndex) const;
+    enum class Zone { Tabs, Strip, Panel };
+    void setZone(Zone zone);
+    bool hasSelection() const;
+    bool currentCategoryCustom() const;
     static nxui::Rect fitTexture(const nxui::Rect& rect, const nxui::Texture& texture);
 
     nxui::ThreadPool* m_pool = nullptr;
@@ -100,10 +117,21 @@ private:
     int m_seenTab = -1;
     int m_selected = 0;
     int m_page = 0;
-    int m_touchAsset = -1;
+    dossier::TouchGesture m_touchGesture;
     int m_gridDimensionIndex = 0;
     int m_heroDimensionIndex = 0;
     bool m_fullscreen = false;
+    Zone m_zone = Zone::Strip;
+    int m_panelFocus = 0; // 0 apply, 1 preview fullscreen, 2 restore default
+    bool m_customCover = false;
+    bool m_customBackground = false;
+    BackdropProvider m_backdrop;
+    nxui::Rect m_hitTabs[2]{};
+    std::vector<nxui::Rect> m_hitThumbs;
+    nxui::Rect m_hitApply{0.f, 0.f, 0.f, 0.f};
+    nxui::Rect m_hitPreview{0.f, 0.f, 0.f, 0.f};
+    nxui::Rect m_hitRestore{0.f, 0.f, 0.f, 0.f};
+    gallery::ApplyIntent m_applyIntent;
     ApplyArtworkCb m_applyArtworkCb;
     ResetArtworkCb m_resetArtworkCb;
 };

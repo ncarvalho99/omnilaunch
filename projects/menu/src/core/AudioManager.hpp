@@ -47,6 +47,10 @@ public:
     void stop();
     /// Silence music and active sound effects without unloading audio assets.
     void stopAll();
+    /// Lock-screen silence that preserves the current queue, track and pause state.
+    void suspendForLifecycle();
+    /// Resume only playback suspended by suspendForLifecycle(); never starts a queue.
+    bool resumeFromLifecycle();
     void nextTrack();
     void previousTrack();
     void setVolume(float vol);
@@ -69,7 +73,13 @@ public:
     std::string currentTrackTitle() const;
     std::string currentTrackPath() const;
     std::vector<TrackInfo> tracks() const;
+    /// Removes tracks not in survivorPaths while preserving the currently playing track,
+    /// its playback position, paused state, and shuffle history without restarting playback.
+    bool pruneMissingTracks(const std::vector<std::string>& survivorPaths);
 
+    // A manual queue can end naturally instead of wrapping indefinitely.
+    void setStopAtQueueEnd(bool enabled);
+    bool takeQueueEnded();
     void update();
 
     void loadSfx(Sfx id, const std::string& path);
@@ -105,6 +115,9 @@ private:
     int   m_shufflePos = 0;
     bool  m_shuffle = false;
     bool  m_repeat = false;
+    bool m_stopAtQueueEnd = false;
+    bool m_queueEnded = false;
+    bool m_suspendedByLifecycle = false;
     std::chrono::steady_clock::time_point m_trackStart{};
     std::chrono::steady_clock::time_point m_pausedAt{};
     double m_pausedTotal = 0.0;

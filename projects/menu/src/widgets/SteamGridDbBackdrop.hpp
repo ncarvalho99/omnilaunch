@@ -21,7 +21,9 @@ class SteamGridDbBackdrop final : public nxui::Widget {
 public:
     SteamGridDbBackdrop(nxui::GpuDevice& gpu, nxui::Renderer& renderer,
                         nxui::ThreadPool* threadPool);
+    ~SteamGridDbBackdrop() override;
 
+    void cancel();
     void setEnabled(bool enabled);
     void setLayoutMode(AppLayoutMode mode) { m_layoutMode = mode; }
     void setArtworkOpacityScale(float opacityScale) { m_artworkOpacityScale = std::clamp(opacityScale, 0.f, 1.f); }

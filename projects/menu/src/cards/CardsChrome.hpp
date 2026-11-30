@@ -50,6 +50,9 @@ public:
     void drawBackground(nxui::Renderer& r, const nxui::Texture* current, float currentAlpha,
                         const nxui::Texture* previous, float time, int hazePercent = 45, bool bgMotion = true);
     void drawTopBar(nxui::Renderer& r, const StatusSnapshot& status, TopButton focused, bool topZone, float time);
+    /// Pill hit areas from the last drawTopBar (empty when not drawn), for touch.
+    const nxui::Rect& userHit() const { return m_userHit; }
+    const nxui::Rect& playersHit() const { return m_playersHit; }
     void glassCircle(nxui::Renderer& r, float cx, float cy, float d, bool focused, const char* icon,
                      float iconSize, float time);
     void icon(nxui::Renderer& r, const char* name, float cx, float cy, float size, const nxui::Color& tint);
@@ -86,6 +89,8 @@ private:
     nxui::GpuDevice* m_gpu = nullptr;
     nxui::Renderer* m_ren = nullptr;
     std::string m_iconRoot;
+    nxui::Rect m_userHit;
+    nxui::Rect m_playersHit;
 };
 
 } // namespace cards

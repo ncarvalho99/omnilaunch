@@ -84,6 +84,10 @@ public:
     Input&     input()     { return m_input; }
     int        navHoldFrames() const { return m_navHoldFrames; }
 
+    /// True when run() ended because the GPU queue faulted. The caller must
+    /// not report that exit as orderly: nothing the process drew was shown.
+    bool gpuFaulted() const  { return m_gpuFaulted || m_gpu.isQueueInError(); }
+
     void requestExit()       { m_running = false; }
     bool isRunning() const   { return m_running; }
 
@@ -148,6 +152,7 @@ private:
     std::unique_ptr<Activity> m_pendingActivity;
     std::function<std::unique_ptr<Activity>()> m_activityRecovery;
     bool m_running = true;
+    bool m_gpuFaulted = false;
     std::function<void(const char*)> m_logSink;
     std::function<void()> m_beforeGpuShutdown;
     bool m_renderEnabled = true;

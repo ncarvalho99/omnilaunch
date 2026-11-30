@@ -45,9 +45,6 @@ public:
     void onDeleted(std::function<void()> cb) { m_onDeleted = std::move(cb); }
     // Sound for moves and presses, when the owner wants one.
     void onSfx(std::function<void(Sfx)> cb) { m_onSfx = std::move(cb); }
-    // Y changed the playlist order (config.audioSourcePreference): the owner
-    // saves the config and rebuilds the HOME playlist.
-    void onSourceModeChanged(std::function<void()> cb) { m_onSourceMode = std::move(cb); }
     // Classic draws the card as its own clear glass panels (theme panel tint,
     // settings glass tuning) instead of the darker Cards sheet. Null = Cards.
     void setClassicTheme(const nxui::Theme* theme) { m_classicTheme = theme; }
@@ -58,9 +55,8 @@ private:
     bool handleTouch(const nxui::Input& in, home::HomeAudio& service, AppConfig& config);
     void setList(List list);
     void playRow(int row, home::HomeAudio& service, AppConfig& config);
-    void deleteRow(int row, home::HomeAudio& service);
+    void deleteRow(int row, home::HomeAudio& service, AppConfig& config);
     void pollThemeScan();
-    void cycleSourceMode(AppConfig& config);
     std::vector<TrackInfo> listTracks(const home::HomeAudio& service) const;
     std::vector<int> homeQueueRows(const home::HomeAudio& service) const;
     static bool isThemeSong(const home::HomeAudio& service, const std::string& path);
@@ -97,7 +93,6 @@ private:
     std::function<void()> m_onClosed;
     std::function<void()> m_onDeleted;
     std::function<void(Sfx)> m_onSfx;
-    std::function<void()> m_onSourceMode;
 };
 
 } // namespace cards

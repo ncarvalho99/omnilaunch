@@ -89,6 +89,7 @@ else
     BOOT_GUARD_TEST_ARG=--boot_guard_test=n
 fi
 
+mkdir -p build/maps
 xmake f --yes -p cross -m "$MODE" -a aarch64 --toolchain=devkita64 "$HOMEBREW" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --root || exit $?
 xmake --root -j"$(nproc)" || exit $?
 
@@ -108,11 +109,11 @@ if [ "$VARIANT" = sysmodule ]; then
     # author's release on first use. Never leave a stale copy in the package.
     rm -rf "$DIST/switch/OmniLaunch/apps"
     mkdir -p artifacts
-    ZIP="$PWD/artifacts/OmniLaunch-1.3.4.zip"
+    ZIP="$PWD/artifacts/OmniLaunch-1.4.0.zip"
     rm -f "$ZIP" "$PWD/artifacts/OmniLaunch-sysmodule-$MODE.zip"
     ( cd "$DIST" && zip -qr "$ZIP" atmosphere switch ) || exit $?
     cp -f "$ZIP" "$PWD/artifacts/OmniLaunch-sysmodule-$MODE.zip"
-    echo "pronto: artifacts/OmniLaunch-1.3.4.zip ($(du -h "$ZIP" | cut -f1))"
+    echo "pronto: artifacts/OmniLaunch-1.4.0.zip ($(du -h "$ZIP" | cut -f1))"
     echo "copie atmosphere/ e switch/ do zip para a raiz do cartao SD"
 else
     echo "pronto: build/cross/aarch64/$MODE/SwitchU.nro"

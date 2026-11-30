@@ -1,3 +1,6 @@
+#include "SteamGridDbManager.hpp"
+#include <mutex>
+#include <unordered_set>
 #include "ArtworkCache.hpp"
 
 #include "core/DebugLog.hpp"
@@ -43,6 +46,17 @@ SourceStamp sourceStamp(const std::string& path) {
     stamp.writeTime = static_cast<std::int64_t>(writeTime.time_since_epoch().count());
     stamp.valid = true;
     return stamp;
+}
+
+std::mutex s_refusedMutex;
+std::unordered_set<std::string> s_refusedSources;
+
+void recordRefusal(const std::string& stampKey) {
+    std::lock_guard<std::mutex> lk(s_refusedMutex);
+    if (s_refusedSources.size() >= 512) {
+        s_refusedSources.clear();
+    }
+    s_refusedSources.insert(stampKey);
 }
 
 std::string cachePathFor(const std::string& source, int width, int height) {
@@ -139,6 +153,34 @@ DecodedImage decode(const std::string& source, int outputWidth, int outputHeight
     out.height = std::max(1, outputHeight);
     if (load(source, out.width, out.height, out.rgba)) return out;
 
+    const SourceStamp stamp = sourceStamp(source);
+    const std::string stampKey = source + ":" + std::to_string(stamp.size) + ":" + std::to_string(stamp.writeTime);
+
+    {
+        std::lock_guard<std::mutex> lk(s_refusedMutex);
+        if (s_refusedSources.find(stampKey) != s_refusedSources.end()) {
+            return out;
+        }
+    }
+
+    const auto probeStatus = SteamGridDbManager::probeArtwork(source, SteamGridDbManager::ArtworkKind::None);
+    if (probeStatus == SteamGridDbManager::ArtworkStatus::Invalid) {
+        recordRefusal(stampKey);
+        // Cache reader is non-destructive: do NOT unlink files asynchronously from background decode threads.
+        // File repair/deletion is strictly coordinated by TitleGuard under authoritative transaction paths.
+        DebugLog::log("[steamgriddb-ui] confirmed invalid image path=%s (refused, non-destructive)", source.c_str());
+        return out;
+    }
+    if (probeStatus == SteamGridDbManager::ArtworkStatus::Deferred) {
+        // Do NOT permanently cache refusal for transient Deferred probe (e.g. transient I/O or memory pressure)
+        DebugLog::log("[steamgriddb-ui] image probe deferred path=%s (preserved)", source.c_str());
+        return out;
+    }
+    if (probeStatus == SteamGridDbManager::ArtworkStatus::Missing) {
+        recordRefusal(stampKey);
+        return out;
+    }
+
     const auto loadStarted = std::chrono::steady_clock::now();
     int width = 0, height = 0, channels = 0;
     // Size first: stb_image decodes at full size before the scaling below, and a
@@ -146,6 +188,7 @@ DecodedImage decode(const std::string& source, int outputWidth, int outputHeight
     // decode one at a time (nxui/core/ImageDecode.hpp, from HomeNX 8a86099).
     if (!stbi_info(source.c_str(), &width, &height, &channels) ||
         !nxui::image::sizeAllowed(width, height, source.c_str())) {
+        recordRefusal(stampKey);
         DebugLog::log("[steamgriddb-ui] image refused path=%s source=%dx%d", source.c_str(), width, height);
         return out;
     }
@@ -153,6 +196,7 @@ DecodedImage decode(const std::string& source, int outputWidth, int outputHeight
     stbi_uc* raw = stbi_load(source.c_str(), &width, &height, &channels, 4);
     if (!raw || width <= 0 || height <= 0) {
         if (raw) stbi_image_free(raw);
+        recordRefusal(stampKey);
         return out;
     }
     const auto loadedAt = std::chrono::steady_clock::now();
@@ -224,6 +268,23 @@ bool prepare(const std::string& source, int outputWidth, int outputHeight, bool 
 void remove(const std::string& source, int outputWidth, int outputHeight) {
     std::error_code ec;
     std::filesystem::remove(cachePathFor(source, outputWidth, outputHeight), ec);
+    clearRefused(source);
+}
+
+void clearRefused(const std::string& source) {
+    std::lock_guard<std::mutex> lk(s_refusedMutex);
+    if (source.empty()) {
+        s_refusedSources.clear();
+    } else {
+        const std::string prefix = source + ":";
+        for (auto it = s_refusedSources.begin(); it != s_refusedSources.end(); ) {
+            if (*it == source || it->rfind(prefix, 0) == 0) {
+                it = s_refusedSources.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
 }
 
 } // namespace steamgriddb::artwork

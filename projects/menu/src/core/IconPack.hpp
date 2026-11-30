@@ -35,7 +35,7 @@ struct Installed {
     std::string path;      // folder on the SD card
     std::uint64_t bytes = 0;
     int files = 0;
-    std::string packageSha256; // empty for packs installed before CL 345
+    std::string packageSha256; // empty for packs installed before version 1.3.0
 };
 
 // Catalogue ids become folder names: lowercase letters, digits, '-' and '_'.
@@ -69,5 +69,16 @@ bool loadInto(nxui::Texture& tex, nxui::Renderer& ren, const std::string& fileNa
 // when it matters, it walks ~35 files per pack).
 std::vector<Installed> scanInstalled();
 std::string installPath(const std::string& id);
+
+// Resolves a file specifically for packId ("" or "default" = built-in; otherwise
+// checks the pack folder before falling back to romfs:/icons/<fileName>).
+// Never uses the active applied pack when previewing another pack.
+std::string resolveForPack(const std::string& packId, const std::string& fileName);
+
+// Returns the ordered list of icon filenames available in a pack (installed or built-in).
+std::vector<std::string> packIconFiles(const std::string& packId);
+
+// Six canonical representative preview icons for icon packs.
+const std::vector<std::string>& canonicalPreviewFiles();
 
 } // namespace iconpack

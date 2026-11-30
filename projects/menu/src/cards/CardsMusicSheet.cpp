@@ -82,14 +82,6 @@ void drawMarquee(nxui::Renderer& ren, nxui::Font& f, const std::string& s, float
     ren.popClipRect();
 }
 
-const char* const kSourceModes[] = {"custom_first", "theme_first", "custom_only", "theme_only"};
-std::string sourceModeLabel(const std::string& mode) {
-    auto& i18n = nxui::I18n::instance();
-    if (mode == "custom_only") return i18n.tr("media.mode.custom_only", "Custom SD Only");
-    if (mode == "theme_first") return i18n.tr("media.mode.theme_first", "Theme Music First");
-    if (mode == "theme_only") return i18n.tr("media.mode.theme_only", "Theme & Preset Only");
-    return i18n.tr("media.mode.custom_first", "Custom SD First");
-}
 } // namespace
 
 void CardsMusicSheet::open(home::HomeAudio& service, AppConfig& config, nxui::ThreadPool* pool) {
@@ -127,9 +119,7 @@ void CardsMusicSheet::close() {
         m_onClosed();
 }
 
-// The active theme's songs still play from the HOME queue (the order setting
-// decides where), but the owner wants them listed only under Themes: the
-// Playlist tab shows the songs the player downloaded (or the preset music).
+// Active theme songs are presented in the Themes list, not the downloaded list.
 bool CardsMusicSheet::isThemeSong(const home::HomeAudio& service, const std::string& path) {
     return std::find(service.themeMusicTracks.begin(), service.themeMusicTracks.end(), path)
         != service.themeMusicTracks.end();
@@ -137,10 +127,8 @@ bool CardsMusicSheet::isThemeSong(const home::HomeAudio& service, const std::str
 
 // Queue positions of the rows the Playlist tab shows, in order.
 std::vector<int> CardsMusicSheet::homeQueueRows(const home::HomeAudio& service) const {
-    // The HOME playlist as the player knows it: the queue itself while it
-    // plays, otherwise the list it was last built as.
-    const std::vector<TrackInfo> source = service.queue == home::HomeAudio::Queue::Home
-        ? service.audio.tracks() : service.homeTracks;
+    // The downloadable library is distinct from the active mixer queue.
+    const std::vector<TrackInfo> source = service.homeTracks;
     std::vector<int> rows;
     rows.reserve(source.size());
     for (std::size_t i = 0; i < source.size(); ++i)
@@ -152,8 +140,7 @@ std::vector<int> CardsMusicSheet::homeQueueRows(const home::HomeAudio& service) 
 std::vector<TrackInfo> CardsMusicSheet::listTracks(const home::HomeAudio& service) const {
     if (m_list == List::Themes)
         return m_themeTracks;
-    const std::vector<TrackInfo> source = service.queue == home::HomeAudio::Queue::Home
-        ? service.audio.tracks() : service.homeTracks;
+    const std::vector<TrackInfo> source = service.homeTracks;
     std::vector<TrackInfo> out;
     for (int q : homeQueueRows(service))
         if (q >= 0 && q < static_cast<int>(source.size()))
@@ -165,12 +152,11 @@ int CardsMusicSheet::playingRow(const home::HomeAudio& service) const {
     const bool themesPlaying = service.queue == home::HomeAudio::Queue::Themes;
     const std::string path = service.audio.currentTrackPath();
     if (m_list == List::Home) {
-        if (themesPlaying)
+        if (service.queue != home::HomeAudio::Queue::User)
             return -1;
-        const int now = service.audio.currentTrackIndex();
-        const auto rows = homeQueueRows(service);
-        for (std::size_t i = 0; i < rows.size(); ++i)
-            if (rows[i] == now)
+        const auto tracks = listTracks(service);
+        for (std::size_t i = 0; i < tracks.size(); ++i)
+            if (tracks[i].path == path)
                 return static_cast<int>(i);
         return -1;
     }
@@ -226,7 +212,7 @@ void CardsMusicSheet::playRow(int row, home::HomeAudio& service, AppConfig& conf
     }
 }
 
-void CardsMusicSheet::deleteRow(int row, home::HomeAudio& service) {
+void CardsMusicSheet::deleteRow(int row, home::HomeAudio& service, AppConfig& config) {
     const auto tracks = listTracks(service);
     if (m_list != List::Home || row < 0 || row >= static_cast<int>(tracks.size()))
         return;
@@ -245,7 +231,7 @@ void CardsMusicSheet::deleteRow(int row, home::HomeAudio& service) {
     }
     m_confirmDelete = false;
     if (service.audio.currentTrackPath() == path)
-        service.audio.stop(); // the file is about to go
+        service.finishUserSession(config, {}); // release the file before deletion
     if (home::HomeAudio::deleteCustomTrack(path)) {
         m_toast = i18n.tr("media.deleted", "Song deleted.");
         sfx(Sfx::ToggleOff);
@@ -257,17 +243,6 @@ void CardsMusicSheet::deleteRow(int row, home::HomeAudio& service) {
         m_onDeleted();
     const int songs = static_cast<int>(listTracks(service).size());
     m_row = std::clamp(m_row, 0, std::max(0, songs - 1));
-}
-
-void CardsMusicSheet::cycleSourceMode(AppConfig& config) {
-    int idx = 0;
-    for (int i = 0; i < 4; ++i)
-        if (config.audioSourcePreference == kSourceModes[i]) idx = i;
-    config.audioSourcePreference = kSourceModes[(idx + 1) % 4];
-    m_toast = nxui::I18n::instance().tr("media.order", "Order") + ": " + sourceModeLabel(config.audioSourcePreference);
-    m_toastTime = 2.5f;
-    if (m_onSourceMode)
-        m_onSourceMode();
 }
 
 void CardsMusicSheet::controlAction(int col, home::HomeAudio& service, AppConfig& config) {
@@ -319,10 +294,6 @@ bool CardsMusicSheet::handleInput(const nxui::Input& in, home::HomeAudio& servic
     if (in.isDown(B::L) || in.isDown(B::R)) {
         setList(in.isDown(B::L) ? List::Home : List::Themes);
         sfx(Sfx::PageChange);
-        return true;
-    }
-    if (in.isDown(B::Y)) {
-        cycleSourceMode(config);
         return true;
     }
 
@@ -379,7 +350,7 @@ bool CardsMusicSheet::handleInput(const nxui::Input& in, home::HomeAudio& servic
         if (in.isDown(B::A) && m_row >= 0 && m_row < songs)
             playRow(m_row, service, config);
         if (in.isDown(B::X))
-            deleteRow(m_row, service);
+            deleteRow(m_row, service, config);
     }
     return true;
 }
@@ -573,7 +544,7 @@ void CardsMusicSheet::render(nxui::Renderer& ren, CardsChrome& chrome, const hom
             hints.push_back({ui::glyph::button(nxui::Button::X), i18n.tr("media.hint_delete", "Delete Track")});
         else
             hints.push_back({ui::glyph::button(nxui::Button::X), i18n.tr("media.hint_play_pause", "Play/Pause")});
-        hints.push_back({ui::glyph::button(nxui::Button::Y), i18n.tr("media.order", "Order")});
+
         hints.push_back({ui::glyph::button(nxui::Button::B), i18n.tr("hint.back", "Back")});
         ui::glyph::drawHintBar(ren, chrome.iconFont(), sf, hints, kCard.x + kCard.width - 36.f,
                                kCard.y + 51.f + dy, a);

@@ -229,10 +229,14 @@ void AppletLauncher::launchApplication(uint64_t titleId, AccountUid uid,
                                        switchu::smi::LaunchTransitionTrace trace) {
     DebugLog::log("[launcher] tid=%016lX", titleId);
     forgetRunningHomebrew(); // a game, not a homebrew, takes the application slot
+    const bool wasMtpRunning = switchu::usb::mtpRunning();
     switchu::usb::mtpStop();
     Result rc = switchu::menu::smi_cmd::launchApplication(titleId, uid, trace);
     if (R_FAILED(rc)) {
         DebugLog::log("[launcher] FAIL: 0x%X", rc);
+        if (wasMtpRunning) {
+            switchu::usb::mtpStart();
+        }
         return;
     }
     DebugLog::log("[launcher] command sent, closing menu");
@@ -261,10 +265,14 @@ void AppletLauncher::resumeApplication(switchu::smi::LaunchTransitionTrace trace
         DebugLog::log("[launcher] no app suspended!");
         return;
     }
+    const bool wasMtpRunning = switchu::usb::mtpRunning();
     switchu::usb::mtpStop();
     const Result rc = switchu::menu::smi_cmd::resumeApplication(trace);
     if (R_FAILED(rc)) {
         DebugLog::log("[launcher] resume enqueue FAIL: 0x%X", rc);
+        if (wasMtpRunning) {
+            switchu::usb::mtpStart();
+        }
         return;
     }
     DebugLog::log("[launcher] resume command sent, closing menu");
@@ -675,12 +683,17 @@ bool AppletLauncher::launchNro(const std::string& path, uint64_t hostTitleId, Ac
         DebugLog::log("[launcher] homebrew user: %s", accountUidIsValid(&uid) ? "HOME user" : "none");
     }
     quiesceForPower("launch-nro");
+    const bool wasMtpRunning = switchu::usb::mtpRunning();
+    switchu::usb::mtpStop();
     const Result rc = switchu::menu::smi_cmd::launchHomebrewApp(uid, hostTitleId);
     DebugLog::log("[launcher] launchHomebrewApp host=0x%016llX rc=0x%X",
                   static_cast<unsigned long long>(hostTitleId), rc);
     if (R_SUCCEEDED(rc)) {
         if (m_cb.requestExit) m_cb.requestExit();
         return true;
+    }
+    if (wasMtpRunning) {
+        switchu::usb::mtpStart();
     }
     m_runningHomebrew.clear();
     return abandon("launch command not sent to the daemon");

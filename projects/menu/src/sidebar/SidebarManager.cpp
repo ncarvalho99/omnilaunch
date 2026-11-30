@@ -49,6 +49,12 @@ void SidebarManager::build(nxui::GpuDevice& gpu, nxui::Renderer& ren,
     float totalH = 5 * btnSize + 4.f * gap;
     float startY = 360.f - totalH * 0.5f;
 
+    for (auto& btn : m_leftButtons) {
+        if (btn) btn->clearCustomNavigation();
+    }
+    for (auto& btn : m_rightButtons) {
+        if (btn) btn->clearCustomNavigation();
+    }
     m_leftButtons.clear();
     m_rightButtons.clear();
     m_settingsButton = nullptr;
@@ -170,6 +176,12 @@ void SidebarManager::setDynamicLineLayout(bool enabled) {
     const float totalH = count * size + std::max(0.f, count - 1.f) * kSidebarColumnGap;
     const float startY = 360.f - totalH * 0.5f;
     const float rightX = 1280.f - kSidebarMarginX - size;
+    for (auto& button : m_leftButtons) {
+        if (button) button->clearCustomNavigation();
+    }
+    for (auto& button : m_rightButtons) {
+        if (button) button->clearCustomNavigation();
+    }
     for (std::size_t i = 0; i < m_leftButtons.size(); ++i) {
         m_leftButtons[i]->setRect({kSidebarMarginX,
                                    startY + static_cast<float>(i) * (size + kSidebarColumnGap),

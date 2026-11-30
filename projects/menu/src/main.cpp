@@ -347,6 +347,34 @@ int main(int argc, char* argv[]) {
 
     DebugLog::log("[menu] start mode=%d  suspended=0x%016lX running=%d",
                   (int)startMode, sysStatus.suspended_app_id, sysStatus.app_running);
+    // Read the NSO header from the installed path for correlation with an
+    // Atmosphere Module Id. This is an on-disk observation, not proof that the
+    // file was unchanged after the running process was loaded.
+    unsigned char header[0x60] = {};
+    FILE* binary = std::fopen("sdmc:/switch/OmniLaunch/bin/menu/main", "rb");
+    if (!binary)
+        binary = std::fopen("sdmc:/switch/SwitchU/bin/menu/main", "rb");
+    if (binary) {
+        const size_t readBytes = std::fread(header, 1, sizeof(header), binary);
+        std::fclose(binary);
+        if (readBytes == sizeof(header) && std::memcmp(header, "NSO0", 4) == 0) {
+            char id[65] = {};
+            for (size_t i = 0; i < 32; ++i)
+                std::snprintf(id + i * 2, 3, "%02X", static_cast<unsigned>(header[0x40 + i]));
+            DebugLog::log("[diag-build] installed_menu_nso_id=%s (on-disk, not runtime-verified)", id);
+        } else {
+            DebugLog::log("[diag-build] installed_menu_nso_id=unavailable reason=bad_header bytes=%zu", readBytes);
+        }
+    } else {
+        DebugLog::log("[diag-build] installed_menu_nso_id=unavailable reason=open_failed errno=%d", errno);
+    }
+    DebugLog::log("[diag-start] hos=0x%08X operation_mode=%u start_mode=%u transition=%u boot_flags=0x%X origin_tick=%llu main_tick=%llu tick_freq=%llu",
+                  hosversionGet(), static_cast<unsigned>(appletGetOperationMode()),
+                  static_cast<unsigned>(startMode), static_cast<unsigned>(sysStatus.transition_reason),
+                  static_cast<unsigned>(sysStatus.boot_flags),
+                  static_cast<unsigned long long>(sysStatus.transition_origin_tick),
+                  static_cast<unsigned long long>(menuMainTick),
+                  static_cast<unsigned long long>(armGetSystemTickFreq()));
 
     {
         std::string sdPath = fmt::format("{}/shaders/", SD_ASSETS);
@@ -399,6 +427,12 @@ int main(int argc, char* argv[]) {
         nxui::Application app;
         homeCore.setRequestExit([&app] { app.requestExit(); });
         homeCore.config().load();
+        // Frontends apply the safe-mode configuration during onCreate. Use
+        // the incoming flag here without mutating their shared configuration.
+        bool recoveryRequested = false;
+#ifdef SWITCHU_MENU
+        recoveryRequested = (sysStatus.boot_flags & switchu::smi::kStatusFlagSafeMode) != 0;
+#endif
         // The language query and the language files' parse run in the
         // background while the GPU and the frontend start; the frontend's
         // I18n::initialize() then mostly finds them done.
@@ -406,13 +440,13 @@ int main(int argc, char* argv[]) {
                                         homeCore.config().uiLanguageOverride);
         // Classic's wallpaper still (the poster of a video theme): its 1080p
         // decode ran on the render thread inside onCreate on every HOME return.
-        if (!homeCore.config().safeMode() && homeCore.config().tutorialCompleted
+        if (!recoveryRequested && homeCore.config().tutorialCompleted
             && homeCore.config().homeStyle == home::HomeStyle::Classic)
             WaraWaraBackground::prefetchStill(WaraWaraBackground::stillHint());
-        iconpack::setActive(homeCore.config().iconPack);
+        iconpack::setActive(recoveryRequested ? std::string() : homeCore.config().iconPack);
         // Classic's sidebar icons, decoded while either frontend starts, so
         // the first switch to Classic does not wait on the card for them.
-        if (!homeCore.config().safeMode()) {
+        if (!recoveryRequested) {
             SidebarManager::prewarmIcons(homeCore.threadPool(), SD_ASSETS);
             // The rest of Classic's small icons (WiiUMenuApp::loadStaticTextures
             // and ensureXmbTextures), resolved exactly as they will be.
@@ -448,6 +482,8 @@ int main(int argc, char* argv[]) {
         app.setLogSink([](const char* msg) { DebugLog::log("%s", msg); });
         nxui::GpuDevice::setDebugSink([](const char* msg) {
             DebugLog::log("%s", msg);
+        });
+        nxui::GpuDevice::setFlushSink([]() {
             switchu::FileLog::flush();
         });
         if (app.initialize()) {
@@ -515,6 +551,8 @@ int main(int argc, char* argv[]) {
         }, 0.05f);
         nxui::GpuDevice::setDebugSink([](const char* msg) {
             DebugLog::log("%s", msg);
+        });
+        nxui::GpuDevice::setFlushSink([]() {
             switchu::FileLog::flush();
         });
         // J2: native 1080p on a TV when the owner turned it on. The layer is
@@ -539,8 +577,11 @@ int main(int argc, char* argv[]) {
         }
         DebugLog::log("[menu] stopping USB MTP server...");
         switchu::usb::mtpStop();
-        DebugLog::log("[menu] app.shutdown...");
+        DebugLog::log("[menu] app.shutdown...%s",
+                      app.gpuFaulted() ? " (after a GPU queue fault)" : "");
         app.shutdown();
+        if (app.gpuFaulted())
+            homeCore.disarmClosing();
         switchu::services::NtpClient::cleanup();
         homeCore.runShutdownPhase(home::ShutdownPhase::Services);
         homeCore.runShutdownPhase(home::ShutdownPhase::Audio);
@@ -548,14 +589,19 @@ int main(int argc, char* argv[]) {
 #endif
     }
 
-    TTF_Quit();
-    SDL_Quit();
 #ifdef SWITCHU_HOMEBREW
     DebugLog::log("[hb] exit");
+    switchu::FileLog::stopBackgroundFlush();
     DebugLog::closeFileLog();
+    switchu::FileLog::close();
 #endif
 #ifdef SWITCHU_MENU
     DebugLog::log("[menu] exit");
+    switchu::FileLog::stopBackgroundFlush();
+    DebugLog::closeFileLog();
+    switchu::FileLog::close();
 #endif
+    TTF_Quit();
+    SDL_Quit();
     return 0;
 }

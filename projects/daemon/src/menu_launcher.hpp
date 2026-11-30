@@ -4,6 +4,7 @@
 #include <switchu/file_log.hpp>
 #include "ecs.hpp"
 #include "mem_probe.hpp"
+#include "menu_command_drain.hpp"
 #include <switch.h>
 #include <cstdio>
 #include <cstring>
@@ -26,6 +27,10 @@ static uint32_t g_startSerial = 0;
 // and MenuClosing is sent at the very end of the menu's teardown, so it can be
 // unread by the time the holder reports finished and is closed.
 static bool g_closingSeenAtExit = false;
+static bool g_finishedJoined = false;
+// Consecutive finished-holder drain slices that ended in an unexpected pop
+// error. Bounded by DrainRetryPolicy; reset whenever the holder is closed.
+static DrainRetryPolicy g_drainRetry{};
 
 struct MenuLaunchTrace {
     uint64_t originTick = 0;
@@ -50,6 +55,7 @@ inline const MenuLaunchTrace& launchTrace() { return g_launchTrace; }
 inline uint64_t lastFinishedTick() { return g_lastFinishedTick; }
 inline uint32_t startSerial() { return g_startSerial; }
 inline bool closingSeenAtExit() { return g_closingSeenAtExit; }
+inline void setClosingSeenAtExit(bool seen) { g_closingSeenAtExit = seen; }
 inline void markMenuReady(uint64_t tick) { g_launchTrace.menuReadyReceiveTick = tick; }
 inline void markFirstFrame(uint64_t tick) { g_launchTrace.firstFrameTick = tick; }
 inline void markSwitchCreateStart(uint64_t tick) { g_launchTrace.switchCreateStartTick = tick; }
@@ -88,6 +94,8 @@ inline void cleanupHolder() {
         g_holderCreated = false;
     }
     g_active = false;
+    g_finishedJoined = false;
+    g_drainRetry.reset();
     if (g_externalRegistered) {
         switchu::daemon::unregisterExternalContent(switchu::smi::kMenuTakeoverProgramId);
         g_externalRegistered = false;
@@ -155,6 +163,7 @@ inline Result startPrepared(smi::MenuStartMode mode, const smi::SystemStatus& st
     }
 
     g_active = true;
+    g_finishedJoined = false;
     ++g_startSerial;
     switchu::FileLog::log("[menu_la] started (mode=%u holderActive=%d)",
                           static_cast<u32>(mode),
@@ -186,32 +195,72 @@ inline void terminate(u64 timeoutNs) {
     switchu::FileLog::log("[menu_la] terminate done reason=%d", (int)g_lastExitReason);
 }
 
-inline bool checkFinished() {
+template <typename Process>
+inline bool checkFinished(Process&& process) {
     if (!g_active) return false;
-    if (appletHolderCheckFinished(&g_holder)) {
+    if (!g_finishedJoined) {
+        if (!appletHolderCheckFinished(&g_holder)) return false;
         g_lastFinishedTick = armGetSystemTick();
-        g_lastExitReason = appletHolderGetExitReason(&g_holder);
-        switchu::FileLog::log("[menu_la] holder finished reason=%d",
-                              (int)g_lastExitReason);
         appletHolderJoin(&g_holder);
-        // Read what the menu left in its out-queue before the holder is closed.
-        // The same messages would be discarded by cleanupHolder() anyway; this
-        // only records whether the exit was announced with MenuClosing.
+        g_lastExitReason = appletHolderGetExitReason(&g_holder);
+        g_finishedJoined = true;
         g_closingSeenAtExit = false;
-        for (int i = 0; i < 16; ++i) {
-            AppletStorage st;
-            if (R_FAILED(appletHolderPopInteractiveOutData(&g_holder, &st)))
-                break;
-            smi::StorageReader reader(st);
-            if (reader.valid() && reader.systemMessage() == smi::SystemMessage::MenuClosing)
-                g_closingSeenAtExit = true;
-        }
-        cleanupHolder();
-        return true;
+        switchu::FileLog::log("[menu_la] holder finished reason=%d", (int)g_lastExitReason);
     }
-    return false;
+    // Join makes the out-queue finite while the holder session remains open.
+    // Process its interactive output directly in FIFO order before closing it.
+    // A failed pop is classified with the output event (see classifyFailedPop):
+    // only a provably empty queue lets the holder close. An unexpected failure
+    // keeps the holder (so pending commands are neither discarded nor run twice
+    // and no launch/resume can start while hasHolder()) and is retried for a
+    // bounded number of ticks. This never terminates or reboots a game.
+    Result popRc = 0;
+    Result eventRc = 0;
+    Result waitRc = 0;
+    bool eventPresent = false;
+    int processed = 0;
+    auto pop = [&](auto& handler) {
+        AppletStorage st;
+        popRc = appletHolderPopInteractiveOutData(&g_holder, &st);
+        if (R_SUCCEEDED(popRc)) {
+            ++processed;
+            handler(st);
+            return PopStatus::Item;
+        }
+        Event* outputEvent = nullptr;
+        eventRc = appletHolderGetPopInteractiveOutDataEvent(&g_holder, &outputEvent);
+        waitRc = eventRc;
+        eventPresent = outputEvent != nullptr;
+        if (R_SUCCEEDED(eventRc) && outputEvent)
+            waitRc = eventWait(outputEvent, 0);
+        const bool observed = R_SUCCEEDED(eventRc) && outputEvent &&
+            (R_SUCCEEDED(waitRc) || R_VALUE(waitRc) == KERNELRESULT(TimedOut));
+        return classifyFailedPop(observed, R_SUCCEEDED(waitRc));
+    };
+    constexpr int kMaxCommandsPerTick = 16;
+    const DrainStatus status = drainFinishedCommands(pop, process, kMaxCommandsPerTick);
+    if (processed > 0)
+        g_drainRetry.onProgress();
+    if (status == DrainStatus::Budget)
+        return false;
+    // Record every terminal pop result: the command-specific empty result is
+    // not established from a primary source, so no code is labelled "normal".
+    switchu::FileLog::log("[menu_la] drain terminal status=%d pop=0x%X event=0x%X wait=0x%X present=%d",
+                          static_cast<int>(status), popRc, eventRc, waitRc, eventPresent ? 1 : 0);
+    if (status == DrainStatus::Failed) {
+        if (!g_drainRetry.onFailure(armTicksToNs(armGetSystemTick()))) {
+            switchu::FileLog::log("[menu_la] unexpected output pop failure %d/%d; keeping holder",
+                                  g_drainRetry.consecutiveFailures,
+                                  DrainRetryPolicy::kMaxConsecutiveFailures);
+            return false;
+        }
+        switchu::FileLog::log("[menu_la] output drain failed %d times over >= 2 s; closing holder, queued commands may be lost",
+                              g_drainRetry.consecutiveFailures);
+    }
+    cleanupHolder();
+    g_finishedJoined = false;
+    return true;
 }
-
 inline LibAppletExitReason exitReason() {
     if (g_active)
         return appletHolderGetExitReason(&g_holder);

@@ -2,10 +2,11 @@
 #include <nxui/core/GpuDevice.hpp>
 #include <nxui/core/Renderer.hpp>
 
-#include <nxui/core/ImageDecode.hpp> // before the implementation below
+#include <nxui/core/DecodedImageCopy.hpp> // before the implementation below
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
+#include <new>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -36,13 +37,22 @@ void Texture::releaseSlot() {
 // The wait only happens when there is something live to retire, which is a
 // theme change or a cache eviction, not every frame.
 void Texture::retireGpuResources() {
+    if (GpuDevice::resourcesPinned()) {
+        // GPU completion was never proven: neither the image nor its descriptor
+        // slot may be destroyed or recycled.
+        m_mem.leak();
+        m_slot = -1;
+        m_allocSize = 0;
+        m_valid = false;
+        return;
+    }
     const bool holdsMemory = m_gpu && m_mem && m_allocSize > 0;
     if (m_slot < 0 && !holdsMemory)
         return;
     // Normal path: defer instead of waiting. The renderer frees the slot and
     // the block once the frames that may sample them have finished.
     if (m_ren && m_gpu && !m_gpu->bulkTeardownActive()) {
-        m_ren->retireTexture(m_slot, static_cast<dk::UniqueMemBlock&&>(m_mem),
+        m_ren->retireTexture(m_slot, std::move(m_mem),
                              holdsMemory ? m_allocSize : 0);
         m_slot = -1;
         m_allocSize = 0;
@@ -51,6 +61,15 @@ void Texture::retireGpuResources() {
     }
     if (m_gpu && !m_gpu->bulkTeardownActive())
         m_gpu->waitIdle();
+    // Completion unproven (timeout or failed channel): the GPU may still sample
+    // this image. Keep the block and the descriptor slot; never recycle them.
+    if (GpuDevice::resourcesPinned()) {
+        m_mem.leak();
+        m_slot = -1;
+        m_allocSize = 0;
+        m_valid = false;
+        return;
+    }
     releaseSlot();
     if (holdsMemory)
         m_gpu->freeImageMemory(m_allocSize);
@@ -91,6 +110,15 @@ bool Texture::loadImageData(GpuDevice& gpu, Renderer& ren,
     // Dropping or overwriting that block without waiting is the same hazard.
     if (oldSlot >= 0 || m_mem)
         gpu.waitIdle();
+    if (GpuDevice::resourcesPinned()) {
+        // Same rule as retireGpuResources: do not overwrite or destroy anything
+        // the GPU may still be using; refuse the load instead.
+        m_mem.leak();
+        m_valid = false;
+        m_slot = -1;
+        m_allocSize = 0;
+        return false;
+    }
 
     m_valid = false;
     m_slot  = -1;
@@ -119,6 +147,11 @@ bool Texture::loadImageData(GpuDevice& gpu, Renderer& ren,
         .setDimensions(w, h)
         .initialize(layout);
 
+    const bool compressed = format == DkImageFormat_RGB_BC1 || format == DkImageFormat_RGBA_BC7_Unorm;
+    const uint32_t blockWidth = compressed ? 4u : 1u;
+    const uint32_t blockHeight = compressed ? 4u : 1u;
+    const uint32_t blockBytes = format == DkImageFormat_RGB_BC1 ? 8u :
+                                format == DkImageFormat_RGBA_BC7_Unorm ? 16u : 4u;
     uint32_t needed = layout.getSize();
 
     // Arena path (issue #2 item 4): the sequence owns the memory; this object
@@ -126,7 +159,7 @@ bool Texture::loadImageData(GpuDevice& gpu, Renderer& ren,
     if (arena) {
         if (m_mem && oldAllocSize > 0) {
             gpu.freeImageMemory(oldAllocSize);
-            m_mem = {};
+            m_mem.reset();
         }
         auto alloc = gpu.allocFromArena(*arena, needed, (uint32_t)layout.getAlignment());
         if (!alloc.valid()) {
@@ -139,7 +172,8 @@ bool Texture::loadImageData(GpuDevice& gpu, Renderer& ren,
         }
         m_allocSize = 0;
         m_image.initialize(layout, alloc.block, alloc.offset);
-        if (!gpu.uploadTexture(m_image, data, (uint32_t)dataSize, w, h, dataSize)) {
+        if (!gpu.uploadTexture(m_image, data, (uint32_t)dataSize, w, h, dataSize, false,
+                               blockWidth, blockHeight, blockBytes)) {
             std::printf("[Texture] uploadTexture FAILED (%dx%d)\n", w, h);
             if (oldSlot >= 0) ren.releaseTextureSlot(oldSlot);
             m_valid = false;
@@ -172,26 +206,18 @@ bool Texture::loadImageData(GpuDevice& gpu, Renderer& ren,
         // Need a bigger block — free the old one first.
         if (m_mem && oldAllocSize > 0)
             gpu.freeImageMemory(oldAllocSize);
+        // Destroy the existing MemBlock BEFORE allocating the replacement
+        // to eliminate the physical heap peak of (oldAllocSize + needed).
+        m_mem.reset();
 
-        m_mem = gpu.allocImageMemory(needed);
+        LoadStatus allocStatus = LoadStatus::Ok;
+        m_mem = gpu.allocOptionalImageMemory(needed, allocStatus);
         if (!m_mem) {
+            m_lastStatus = allocStatus;
             if (oldSlot >= 0)
                 ren.releaseTextureSlot(oldSlot);
-            std::printf("[Texture] allocImageMemory FAILED (%dx%d) — GPU budget exhausted\n", w, h);
-            // Two things had to be put right here, and both of them showed up
-            // as a crash rather than as a missing texture.
-            //
-            // The old block is gone: it was destroyed by the assignment above,
-            // and freeImageMemory already gave its bytes back. m_image still
-            // described it, and m_valid still said true from the load that
-            // succeeded before, so the next frame drew a texture whose memory
-            // no longer existed -- deko3d answers that with svcBreak, which is
-            // the User Break in the crash reports.
-            //
-            // m_allocSize still held the old size too, so the next attempt
-            // would hand those same bytes back a second time. The budget walks
-            // downwards from there and stops bounding anything, which is how a
-            // console with enough icons reaches real exhaustion.
+            std::printf("[Texture] allocOptionalImageMemory FAILED (%dx%d) — status=%s\n",
+                        w, h, loadStatusName(allocStatus));
             m_valid = false;
             m_slot = -1;
             m_allocSize = 0;
@@ -200,9 +226,10 @@ bool Texture::loadImageData(GpuDevice& gpu, Renderer& ren,
         m_allocSize = needed;
     }
 
-    m_image.initialize(layout, m_mem, 0);
+    m_image.initialize(layout, m_mem.block(), 0);
 
-    if (!gpu.uploadTexture(m_image, data, (uint32_t)dataSize, w, h, dataSize)) {
+    if (!gpu.uploadTexture(m_image, data, (uint32_t)dataSize, w, h, dataSize, false,
+                               blockWidth, blockHeight, blockBytes)) {
         std::printf("[Texture] uploadTexture FAILED (%dx%d)\n", w, h);
         // Half a texture is worse than none: it can still be bound and drawn.
         // The descriptor slot taken from the previous image was cleared above
@@ -366,34 +393,19 @@ bool Texture::loadBc1Memory(GpuDevice& gpu, Renderer& ren, const uint8_t* head, 
 // Reading and decoding, with no GPU object touched anywhere in here. That is
 // what makes it callable from a worker thread.
 DecodedImage Texture::decodeFile(const std::string& path, int maxSide) {
-    DecodedImage out;
-    // Size read first, over 3840x2160 refused, big ones one at a time, then
-    // shrunk to maxSide (ImageDecode.hpp).
-    int w = 0, h = 0;
-    uint8_t* data = image::decodeFile(path.c_str(), maxSide, w, h);
-    if (!data)
-        return out;
-    out.width  = w;
-    out.height = h;
-    out.rgba.assign(data, data + (size_t)w * h * 4);
-    std::free(data);
-    return out;
+    int w = 0, h = 0; image::DecodeError error;
+    auto* pixels = image::decodeFileEx(path.c_str(), maxSide, w, h, error);
+    return image::makeDecoded(pixels, w, h, error);
 }
-DecodedImage Texture::decodeMemory(const uint8_t* data, size_t size, int maxSide) {
-    DecodedImage out;
-    int w = 0, h = 0;
-    uint8_t* pixels = image::decodeMemory(data, size, maxSide, w, h);
-    if (!pixels)
-        return out;
-    out.width  = w;
-    out.height = h;
-    out.rgba.assign(pixels, pixels + (size_t)w * h * 4);
-    std::free(pixels);
-    return out;
+DecodedImage Texture::decodeMemory(const uint8_t* bytes, size_t size, int maxSide) {
+    int w = 0, h = 0; image::DecodeError error;
+    auto* pixels = image::decodeMemoryEx(bytes, size, maxSide, w, h, error);
+    return image::makeDecoded(pixels, w, h, error);
 }
 bool Texture::loadFromDecoded(GpuDevice& gpu, Renderer& ren, const DecodedImage& image) {
     if (!image.valid()) {
         m_valid = false;
+        m_lastStatus = LoadStatus::DecodeFailed;
         return false;
     }
     return loadFromPixels(gpu, ren, image.rgba.data(), image.width, image.height);

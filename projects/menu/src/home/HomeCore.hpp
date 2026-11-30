@@ -133,6 +133,11 @@ public:
         m_closingArmed = true;
         return m_closingTrace;
     }
+    /// A process whose GPU queue faulted exits without MenuClosing even though
+    /// its frontend's onDestroy armed it: the daemon's boot guard must see a
+    /// failure, not a deliberate exit, or a menu that can never draw would be
+    /// relaunched forever.
+    void disarmClosing() { m_closingArmed = false; }
 #endif
 
     /// Register work for a phase. Hooks of one phase run in reverse

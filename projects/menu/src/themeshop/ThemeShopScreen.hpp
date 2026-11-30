@@ -1,10 +1,12 @@
 #pragma once
 
 #include "ThemeCatalogClient.hpp"
+#include "ThemeShopPreviewAdmission.hpp"
 #include "YouTubeClient.hpp"
 #include "core/IconPack.hpp"
 #include "core/ColorHex.hpp"
 #include <atomic>
+#include <chrono>
 #include <unordered_set>
 #include "settings/TabbedOverlayScreen.hpp"
 #include "core/AppLayoutMode.hpp"
@@ -51,6 +53,8 @@ public:
         std::string installPath;
         bool active = false;
         bool removable = false;
+        // Wallpaper motion, independent of decorative background shapes.
+        bool animatedWallpaper = false;
     };
 
     ThemeShopScreen();
@@ -127,6 +131,10 @@ public:
         refreshState();
     }
     void onSteamGridDbOpacityChange(FloatCb cb) { m_steamGridDbOpacityCb = std::move(cb); }
+    void onSteamGridDbLanguageChange(StringCb cb) { m_steamGridDbLanguageCb = std::move(cb); }
+    void setSteamGridDbLanguage(const std::string& lang) {
+        m_steamGridDbLanguage = lang.empty() ? "auto" : lang;
+    }
     void onGridColumnsChange(IntCb cb)   { m_gridColumnsCb = std::move(cb); }
     void onGridRowsChange(IntCb cb)      { m_gridRowsCb = std::move(cb); }
     void onDynamicPagesChange(BoolCb cb) { m_dynamicPagesCb = std::move(cb); }
@@ -267,7 +275,27 @@ public:
     using ProgressUpdateCb = std::function<void(const std::string& message, float progress01)>;
     using ProgressHideCb = std::function<void()>;
 
-    using PlayMusicCb = std::function<void(const std::string& path, const std::string& title)>;
+    using PlayMusicCb = std::function<bool(const std::string& path, const std::string& title)>;
+
+    // What the shared player (AudioManager) is doing right now. The Music tab
+    // only reads it: it never keeps a playlist or a position of its own.
+    struct MusicPlaybackState {
+        bool active = false;   // a track is loaded and playing or paused
+        bool paused = false;
+        std::string path;      // file of the current track
+        std::string title;
+        double position = 0.0; // seconds
+        double duration = 0.0; // seconds, 0 = unknown
+    };
+    enum class MusicTransport { TogglePause, Next, Previous };
+    using MusicStateCb = std::function<MusicPlaybackState()>;
+    using MusicTransportCb = std::function<void(MusicTransport)>;
+    // Called just before a song file is deleted, so the player lets go of it.
+    using MusicFileRemovingCb = std::function<void(const std::string& path)>;
+
+    void onMusicState(MusicStateCb cb) { m_musicStateCb = std::move(cb); }
+    void onMusicTransport(MusicTransportCb cb) { m_musicTransportCb = std::move(cb); }
+    void onMusicFileRemoving(MusicFileRemovingCb cb) { m_musicFileRemovingCb = std::move(cb); }
 
     void onRequestTextEntry(TextEntryRequestCb cb) { m_requestTextEntryCb = std::move(cb); }
     void onProgressShow(ProgressShowCb cb) { m_progressShowCb = std::move(cb); }
@@ -280,7 +308,9 @@ public:
     void searchYouTube(const std::string& query);
     void resetMusicTabState();
     YouTubeClient& youTubeClient() { return m_youTubeClient; }
-    const YouTubeClient::TrackItem* selectedMusicTrack() const;
+    // A copy: the lists are replaced by background work, a pointer into them
+    // would not stay valid.
+    bool selectedMusicTrack(YouTubeClient::TrackItem& out) const;
 
     const ThemeCatalogClient::Entry* selectedCommunityThemeEntry() const;
     const ThemeCatalogClient::Entry* findCommunityThemeEntry(const std::string& themeId) const;
@@ -291,6 +321,7 @@ public:
 protected:
     void buildTabs() override;
     bool usesCustomContentLayout() const override { return m_tabIndex <= 3; }
+    bool drawsCustomContentPanel() const override { return false; }
     bool consumeRenderDiagnosticsFrame() override;
     void drawCustomContent(nxui::Renderer& ren, const nxui::Rect& panel, const nxui::Rect& content, float opacity) override;
     void updateCustomContent(float dt) override;
@@ -332,10 +363,21 @@ private:
         Failed,
     };
 
+    std::shared_ptr<std::atomic<bool>> m_installedDecodeOccupied = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<themeshop::preview::PreviewByteLedger> m_previewLedger =
+        std::make_shared<themeshop::preview::PreviewByteLedger>();
+
+public:
+    std::shared_ptr<themeshop::preview::PreviewByteLedger> previewLedger() const {
+        return m_previewLedger;
+    }
+private:
+
     struct PreviewImageState {
         std::mutex mutex;
         PreviewPhase phase = PreviewPhase::Idle;
         int failureCount = 0;
+        std::chrono::steady_clock::time_point enqueueRetryAfter{};
         bool cancelled = false;
         std::string url;
         std::vector<std::uint8_t> bytes;
@@ -345,6 +387,9 @@ private:
         // are worth keeping small, while these come off the card and are only
         // held for the frame that uploads them.
         nxui::DecodedImage decoded;
+        std::size_t retainedCompressedBytes = 0;
+        std::size_t retainedDecodedBytes = 0;
+        bool iconPreview = false;
         std::future<void> future;
         nxui::Texture texture;
     };
@@ -356,6 +401,7 @@ private:
         PagePrev,
         PageNext,
         GridCard,
+        MusicCardAction,
         DetailPreviewControl,
         DetailButton,
         FullscreenPreview,
@@ -382,13 +428,38 @@ private:
     bool isThemesTab() const;
     bool isAnimatedTab() const;
     bool isIconTab() const;
+    bool hasBannerArea() const;
+    bool bannerVisible() const;
     // Header buttons of the open tab, left to right.
-    enum class HeaderAction { ShowAnimated, ShowStatic, Refresh, Search };
+    // The Music tab appends its own actions: three collections and the three
+    // transport buttons of the playing song. The numeric order is the code
+    // headerActionRect() switches on.
+    enum class HeaderAction { ShowAnimated, ShowStatic, Refresh, Search, IconPopular, IconRecent, IconNew, IconAll,
+                              MusicLibrary, MusicResults, MusicRecent, MusicPrev, MusicPlayPause, MusicNext };
     std::vector<HeaderAction> headerActions() const;
     HeaderAction headerActionAt(int index) const;
     int headerButtonCount() const { return (int)headerActions().size(); }
+    bool isHeaderActionAvailable(HeaderAction action) const;
     void runHeaderAction(HeaderAction action);
     void setThemeCatalogAnimated(bool animated);
+
+    // Music tab. Selection is kept per collection as a track id, never as an
+    // index, so a search or a download completing in the background cannot
+    // move it to another song.
+    void setMusicCollection(YouTubeClient::Collection c);
+    static HeaderAction headerActionForCollection(YouTubeClient::Collection c);
+    int musicHeaderIndexOf(HeaderAction action) const;
+    int defaultHeaderIndex() const;
+    bool musicPlayerVisible() const { return m_musicPlayerVisible; }
+    // Primary action of a card / the detail's first button, by what the track
+    // really supports: play, pause, resume, download.
+    void activateMusicPrimary(const YouTubeClient::TrackItem& track);
+    void startMusicDownload(const std::string& trackId);
+    void removeMusicTrack(const YouTubeClient::TrackItem& track);
+    void updateMusicState();
+    void finishMusicDownloads();
+    bool musicTouchStillValid(int index) const;
+    int currentScrollRow() const;
     const ThemeTransferState& catalogLoadState() const;
     const ThemeTransferState& activeTransferState() const;
 
@@ -420,6 +491,7 @@ private:
     void measureInstalledThemes();
     int currentEntryCount() const;
     int currentSelectedIndex() const;
+    std::string describeFocusState() const;
     void setCurrentSelectedIndex(int idx);
     int currentPage() const;
     int pageCount() const;
@@ -440,6 +512,7 @@ private:
     int hitTestGridCard(const nxui::Rect& content, float x, float y) const;
     std::string resolveCommunityPreviewUrl(const std::string& previewPath) const;
     std::string previewRevisionToken(const std::string& previewPath) const;
+    std::string previewRevisionToken(const ThemeCatalogClient::Entry& entry) const;
     std::string resolveCommunityPreviewUrl(const ThemeCatalogClient::Entry& entry) const;
     std::shared_ptr<PreviewImageState> communityPreviewState(const std::string& previewPath) const;
     std::shared_ptr<PreviewImageState> communityPreviewState(const ThemeCatalogClient::Entry& entry) const;
@@ -464,6 +537,57 @@ private:
     std::unordered_set<std::string> wantedCommunityPreviewUrls() const;
     void trimCommunityPreviewCache();
 
+    // Dedicated icon preview inventory and caching
+    struct IconPreviewDescriptor {
+        std::string id;
+        std::string fileName;
+        std::string labelKey;
+        std::string source;
+        bool isLocal = false;
+    };
+
+    struct IconPackPreviewInventory {
+        std::string packId;
+        std::string revision;
+        bool builtin = false;
+        bool local = false;
+        std::vector<IconPreviewDescriptor> icons;
+        std::array<std::string, 6> representativeIcons;
+        std::optional<ThemeCatalogClient::CardAtlas> cardAtlas;
+    };
+
+    struct IconTextureEntry {
+        std::mutex mutex;
+        PreviewPhase phase = PreviewPhase::Idle;
+        std::string key;
+        std::string source;
+        bool isLocal = false;
+        bool isAtlas = false;
+        int failureCount = 0;
+        std::chrono::steady_clock::time_point enqueueRetryAfter{};
+        bool cancelled = false;
+        std::vector<std::uint8_t> bytes;
+        nxui::DecodedImage decoded;
+        std::size_t retainedCompressedBytes = 0;
+        std::size_t retainedDecodedBytes = 0;
+        nxui::Texture texture;
+        std::future<void> future;
+        std::chrono::steady_clock::time_point loadingSince{};
+    };
+
+    void rebuildIconInventories();
+    // True when an atlas has been Loading or Downloaded (not uploaded) for
+    // longer than kIconAtlasStallSeconds, so the card falls back to per-icon files.
+    bool iconPreviewStalled(const std::string& key) const;
+    const IconPackPreviewInventory* iconInventory(const std::string& packId) const;
+    void primeIconPreview(const std::string& key, const std::string& source, bool isLocal, bool isAtlas, const std::string& token);
+    const nxui::Texture* iconPreviewTexture(const std::string& key) const;
+    PreviewPhase iconPreviewPhase(const std::string& key) const;
+    void syncFinishedIconPreviewLoads();
+    std::unordered_set<std::string> wantedIconPreviewKeys() const;
+    void trimIconPreviewCache(const std::unordered_set<std::string>& wantedKeys);
+    void clearIconPreviewCache();
+
     BoolCb m_musicEnabledCb;
     FloatCb m_musicVolumeCb;
     FloatCb m_sfxVolumeCb;
@@ -475,6 +599,7 @@ private:
     VoidCb m_steamGridDbApiKeyCb;
     SteamGridDbViewFlagsCb m_steamGridDbViewFlagsCb;
     VoidCb m_steamGridDbScrapeCb;
+    StringCb m_steamGridDbLanguageCb;
     IntCb m_gridColumnsCb;
     IntCb m_gridRowsCb;
     BoolCb m_dynamicPagesCb;
@@ -493,6 +618,9 @@ private:
 
     // Themes tab: which of the two catalogues it shows.
     bool m_themeCatalogAnimated = true;
+    bool m_installedThemeAnimated = false;
+    std::string m_installedCategorySelectedId[2];
+    int m_installedCategoryScrollRow[2] = {0, 0};
     // Selection and page of each catalogue tab (Themes, Icons), saved when one
     // is left and restored when it is opened again: both draw through
     // m_communitySelectedId / m_communityScrollRow.
@@ -581,6 +709,7 @@ private:
     bool m_steamGridDbShowInGrid = true;
     bool m_steamGridDbShowInDynamicLine = true;
     bool m_steamGridDbShowInFolders = true;
+    std::string m_steamGridDbLanguage = "auto";
     int m_gridColumns = 5;
     int m_gridRows = 3;
     bool m_dynamicPages = true;
@@ -608,6 +737,8 @@ private:
     ThemeTransferState m_packageTransferState;
     std::unordered_map<std::string, std::shared_ptr<PreviewImageState>> m_communityPreviewCache;
     std::unordered_map<std::string, std::shared_ptr<PreviewImageState>> m_installedPreviewCache;
+    std::unordered_map<std::string, IconPackPreviewInventory> m_iconInventories;
+    std::unordered_map<std::string, std::shared_ptr<IconTextureEntry>> m_iconPreviewCache;
     std::vector<ThemeCatalogClient::Entry> m_allCommunityEntries;
     std::vector<ThemeCatalogClient::Entry> m_communityEntries;
     std::string m_communitySelectedId;
@@ -615,6 +746,7 @@ private:
     bool m_packageTransferInstallMode = false;
     bool m_hasPendingCommunityPreviewWork = false;
     bool m_hasPendingInstalledPreviewWork = false;
+    bool m_hasPendingIconPreviewWork = false;
     std::uint64_t m_communityRevision = 0;
     bool m_detailOpen = false;
     bool m_detailFullscreen = false;
@@ -630,8 +762,35 @@ private:
     nxui::AnimatedFloat m_detailFullscreenAnim{0.f};
     int m_installedScrollRow = 0;
     int m_communityScrollRow = 0;
-    int m_musicScrollRow = 0;
-    int m_musicSelectedIndex = 0;
+    // Per collection (Library, Results, Recent).
+    int m_musicScrollRow[music::kCollectionCount] = {0, 0, 0};
+    std::string m_musicSelectedId[music::kCollectionCount];
+    std::string m_musicDeleteArmedId;      // a song waiting for its second "remove"
+    // Header buttons of the Music tab; rebuilt once per frame (the transport
+    // appears with the player and "Recent" with real timestamps).
+    std::vector<HeaderAction> m_musicHeaders{HeaderAction::MusicLibrary, HeaderAction::MusicResults,
+                                             HeaderAction::Search};
+    // A download finishes on a worker thread; the UI thread picks the result up.
+    struct MusicDownloadDone {
+        bool pending = false;
+        bool ok = false;
+        std::string title;
+        std::string path;
+        std::string error;
+        // Latest progress report; the dialog is only ever touched by the UI thread.
+        bool progressPending = false;
+        std::string progressMessage;
+        float progress01 = 0.f;
+    };
+    // What the finger went down on, by identity: the lists can be replaced by a
+    // background scan before it comes up.
+    std::string m_musicTouchId;
+    int m_musicTouchHeader = -1;
+    std::mutex m_musicDoneMutex;
+    MusicDownloadDone m_musicDone;
+    MusicPlaybackState m_musicState;       // refreshed once per frame
+    bool m_musicPlayerVisible = false;
+    bool m_musicWasSearching = false;
     std::string m_youtubeSearchQuery;
     YouTubeClient m_youTubeClient;
     TextEntryRequestCb m_requestTextEntryCb;
@@ -640,11 +799,17 @@ private:
     ProgressHideCb m_progressHideCb;
     VoidCb m_musicDownloadedCb;
     PlayMusicCb m_playMusicCb;
+    MusicStateCb m_musicStateCb;
+    MusicTransportCb m_musicTransportCb;
+    MusicFileRemovingCb m_musicFileRemovingCb;
     int m_lastCustomTabIndex = -1;
     std::string m_lastPreviewPrimeKey;
     float m_previewTrimTimer = 0.f;
     unsigned m_stateRefreshBatchDepth = 0;
     bool m_stateRefreshPending = false;
+    int m_iconsFilterIndex = 0;
+    int m_activeBannerIndex = 0;
+    float m_bannerTimer = 0.f;
     ThemeTouchTarget m_themeTouchTarget = ThemeTouchTarget::None;
     int m_themeTouchIndex = -1;
     float m_themeTouchStartX = 0.f;

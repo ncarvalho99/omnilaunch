@@ -1,7 +1,7 @@
 #pragma once
 // NetService helpers (HomeNX G1, C-NET-1): URL parsing, base64, SHA-1 and the
 // RFC 6455 accept key. Written for OmniLaunch; free of curl and libnx so the
-// host test (tests/net_test.cpp) covers them.
+// host unit tests cover them.
 
 #include <cstdint>
 #include <string>

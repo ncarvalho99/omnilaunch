@@ -271,7 +271,7 @@ bool Font::load(GpuDevice& gpu, Renderer& ren,
     std::shared_ptr<const std::vector<std::uint8_t>> data;
     {
         static std::mutex cacheMutex;
-        static std::unordered_map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>> cache;
+        static auto& cache = *new std::unordered_map<std::string, std::shared_ptr<const std::vector<std::uint8_t>>>();
         std::lock_guard<std::mutex> lk(cacheMutex);
         auto it = cache.find(path);
         if (it != cache.end()) {

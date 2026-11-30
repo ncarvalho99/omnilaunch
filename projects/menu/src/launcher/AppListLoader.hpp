@@ -19,6 +19,7 @@ struct PendingApp {
     std::string         englishTitle;
     uint64_t            titleId = 0;
     uint32_t            viewFlags = 0;
+    bool                isUsb = false;
     bool                userRequired = true;
     bool                startupUserKnown = true;
     uint8_t             startupUserAccount = 1;

@@ -5,6 +5,7 @@
 #include <mutex>
 #include <string>
 #include <vector>
+#include <switchu/service_endpoints.hpp>
 
 namespace nxui {
 class ThreadPool;
@@ -35,15 +36,16 @@ public:
         std::uint64_t revision = 0;
     };
 
-    static constexpr const char* kServiceUrl = "https://gallery.nclabs.dev";
+    static constexpr const char* kServiceUrl = switchu::endpoints::kGalleryBaseUrl;
 
     void load(nxui::ThreadPool& pool, std::string title, Category category,
-              std::string dimensions);
+              std::string dimensions, std::uint64_t titleId = 0);
     Snapshot snapshot() const;
 
 private:
     static Snapshot fetch(std::string title, Category category, std::string dimensions,
-                          std::uint64_t revision);
+                          std::uint64_t revision, std::uint64_t titleId = 0,
+                          std::uint64_t bindingGeneration = 0);
 
     mutable std::mutex m_mutex;
     Snapshot m_snapshot;

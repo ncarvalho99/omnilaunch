@@ -2,7 +2,7 @@
 // Rollback journal for replacing installed files (launcher updates).
 //
 // Pure std C++ (no libnx), so the logic is unit-tested on the host
-// (tests/install_txn_test.cpp). It does not unpack anything: the extractor asks
+// (unit tests). It does not unpack anything: the extractor asks
 // it to copy the file about to be replaced into a backup tree, commit it, and
 // then record that BEFORE the new file is renamed into place. The installed
 // file stays present until a complete new file is ready.

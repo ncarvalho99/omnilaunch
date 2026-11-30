@@ -118,8 +118,13 @@ public:
     bool isVideoActive() const;
     bool isVideoOpened() const;
     // The video that was refused or abandoned by the decoder; empty if none.
-    const std::string& failedVideoPath() const { return m_videoPlayer.failedPath(); }
-    void forgetFailedVideo() { m_videoPlayer.clearFailedPath(); }
+    const std::string& failedVideoPath() const {
+        return m_videoPlayer.failedPath().empty() ? m_persistedFailedVideoPath : m_videoPlayer.failedPath();
+    }
+    void forgetFailedVideo() {
+        m_persistedFailedVideoPath.clear();
+        m_videoPlayer.clearFailedPath();
+    }
     bool hasAnimatedBackground() const { return m_frames.size() > 1 || isVideoActive(); }
     const nxui::Texture* currentBackground() const;
     // The frame after the current one, and how far along we are between the two.
@@ -198,6 +203,10 @@ private:
     };
     std::shared_ptr<PendingStill> m_pendingStill;
     switchu::video::VideoPlayer m_videoPlayer;
+    std::string m_activeVideoPath;
+    std::string m_persistedFailedVideoPath;
+    std::chrono::steady_clock::time_point m_videoRetryDeadline{};
+    int m_videoRetryCount = 0;
 
     // Declared before m_frames so that in member destruction order (reverse of
     // declaration), m_frames (whose textures view m_frameArena memory) is

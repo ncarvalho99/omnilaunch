@@ -27,9 +27,7 @@ const CardsChrome::AccentDef CardsChrome::kAccents[kAccentCount] = {
 const char* const CardsChrome::kGlassNames[3] = {"Clear", "Frosted", "Dark"};
 
 namespace {
-// Top bar positions (CardsNX build 185).
-constexpr float kMenuX = 134.f, kDiscordX = 219.f, kSortX = 304.f, kPillRight = 872.f;
-constexpr float kBellX = 908.f, kMusicX = 976.f, kPowerX = 1061.f, kGearX = 1146.f;
+// Top bar positions (CardsNX build 185) live in CardsLayout.hpp: touch uses them too.
 int s_accentIndex = 1;
 int s_glassStyle = 1;
 } // namespace
@@ -217,6 +215,8 @@ void CardsChrome::drawTopBar(nxui::Renderer& r, const StatusSnapshot& st, TopBut
     r.drawRoundedRectOutline(pill, kGlassEdge, 26.f, 1.5f);
     float x = pill.x + 9.f;
     const nxui::Rect faceRect{x, y - face * 0.5f, face, face};
+    m_userHit = faceRect.expanded(8.f);
+    m_playersHit = nxui::Rect();
     if (st.avatar && st.avatar->valid())
         r.drawTextureRounded(st.avatar, faceRect, face * 0.5f, kWhite);
     else
@@ -268,6 +268,7 @@ void CardsChrome::drawTopBar(nxui::Renderer& r, const StatusSnapshot& st, TopBut
     if (wPlayers > 0.f) {
         x += gap;
         const nxui::Rect playersHit{x - 4.f, y - 20.f, wPlayers + 8.f, 40.f};
+        m_playersHit = playersHit;
         icon(r, "friends", x + 12.f, y, 22.f, kWhite);
         textMid(r, m_pill, players, x + 24.f + 6.f, y, kWhite);
         if (on(TopButton::Nextendo)) {

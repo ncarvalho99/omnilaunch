@@ -7,14 +7,14 @@
   Console limits mirror VideoPlayer.cpp wallpaperStreamRejection(): H.264,
   8-bit 4:2:0, <= 1920x1080, <= 60 fps. Each name in -ListFile is downloaded
   from /srv/themes/videos, encoded, re-probed locally, and uploaded to
-  /home/ubuntu/vt/out. Existing outputs are skipped, so the script is re-runnable.
+  ~/vt/out. Existing outputs are skipped, so the script is re-runnable.
   Windows PowerShell 5.1 compatible. Audio is dropped (wallpapers are silent).
 #>
 param(
     [Parameter(Mandatory)] [string] $ListFile,
-    [string] $Key = 'C:\Users\nata.carvalho\Documents\oracle.key',
-    [string] $Remote = 'ubuntu@147.15.71.60',
-    [string] $Work = 'D:\vt'
+    [string] $Key = (Join-Path $HOME '.ssh/id_rsa'),
+    [string] $Remote = 'user@themes-server',
+    [string] $Work = (Join-Path $env:TEMP 'vt')
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force "$Work\in", "$Work\out" | Out-Null
@@ -48,7 +48,7 @@ foreach ($f in $names) {
         $q = ($c[4] -split '/'); $r = [double]$q[0] / [double]$q[1]
         if ($c[0] -ne 'h264' -or [int]$c[1] -gt 1920 -or [int]$c[2] -gt 1080 -or $c[3] -ne 'yuv420p' -or $r -gt 60.01) { throw "output fails limits: $p" }
         Log $f "upload ($p)"
-        scp -i $Key -o BatchMode=yes $out "${Remote}:/home/ubuntu/vt/out/$f"
+        scp -i $Key -o BatchMode=yes $out "${Remote}:~/vt/out/$f"
         if ($LASTEXITCODE) { throw 'scp up failed' }
         Log $f 'OK'
         Remove-Item $in -ErrorAction SilentlyContinue

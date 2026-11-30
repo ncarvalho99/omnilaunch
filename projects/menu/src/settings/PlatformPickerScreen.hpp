@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/PlatformCatalog.hpp"
+
 #include <nxui/Theme.hpp>
 #include <nxui/core/Font.hpp>
 #include <nxui/core/Input.hpp>
@@ -9,6 +11,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -19,7 +22,11 @@
 
 class PlatformPickerScreen final : public nxui::GlassWidget {
 public:
-    enum class Availability { Checking, Available, Unavailable };
+    enum class Availability { Checking, Available, Unavailable, Error };
+
+    static constexpr int kPlatformCount = 14;
+    static constexpr int kColumns = 5;
+    static constexpr int kRows = 3;
 
     PlatformPickerScreen(nxui::GpuDevice& gpu, nxui::Renderer& renderer,
                          nxui::ThreadPool& threadPool);
@@ -35,11 +42,13 @@ public:
     void handleTouch(nxui::Input& input);
     void onSelected(std::function<void(const std::string&)> cb) { m_selectedCb = std::move(cb); }
     void onClosed(std::function<void()> cb) { m_closedCb = std::move(cb); }
-    // Fired instead of onSelected when A/touch lands on a card whose metadata
-    // availability came back Unavailable: there is nothing an online lookup
-    // could return for that platform, so committing to it just leaves the
-    // dossier permanently empty.
     void onRejected(std::function<void()> cb) { m_rejectedCb = std::move(cb); }
+
+    int selectedIndex() const { return m_selected; }
+    Availability platformAvailability(int index) const {
+        if (index >= 0 && index < kPlatformCount) return m_platforms[(std::size_t)index].availability;
+        return Availability::Unavailable;
+    }
 
 protected:
     void onContentUpdate(float dt) override;
@@ -50,8 +59,14 @@ private:
         std::string label;
         std::string slug;
         std::string icon;
+        bool isWhiteIcon = false;
         Availability availability = Availability::Checking;
         nxui::Texture texture;
+    };
+
+    struct CachedAvailability {
+        Availability status = Availability::Unavailable;
+        std::chrono::steady_clock::time_point timestamp{};
     };
 
     void moveSelection(int dx, int dy);
@@ -64,12 +79,12 @@ private:
     nxui::Font* m_font = nullptr;
     nxui::Font* m_smallFont = nullptr;
     const nxui::Theme* m_theme = nullptr;
-    std::array<Platform, 12> m_platforms;
-    std::array<nxui::Rect, 12> m_cardRects{};
-    std::array<std::future<void>, 12> m_availabilityFutures;
-    std::array<std::shared_ptr<std::atomic<Availability>>, 12> m_availabilityResults;
+    std::array<Platform, kPlatformCount> m_platforms;
+    std::array<nxui::Rect, kPlatformCount> m_cardRects{};
+    std::array<std::future<void>, kPlatformCount> m_availabilityFutures;
+    std::array<std::shared_ptr<std::atomic<Availability>>, kPlatformCount> m_availabilityResults;
     std::vector<std::future<void>> m_retiredAvailabilityFutures;
-    std::unordered_map<std::string, std::array<Availability, 12>> m_availabilityCache;
+    std::unordered_map<std::string, std::array<CachedAvailability, kPlatformCount>> m_availabilityCache;
     std::string m_title;
     std::string m_assetBase;
     std::function<void(const std::string&)> m_selectedCb;

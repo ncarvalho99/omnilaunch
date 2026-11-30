@@ -13,6 +13,7 @@
 #include "cards/CardsChrome.hpp"
 #include "cards/CardsMusicSheet.hpp"
 #include "cards/CardsNewsSheet.hpp"
+#include "cards/CardsTouch.hpp"
 #include "cards/CardsSheet.hpp"
 #include "discord/DiscordPanel.hpp"
 #include "core/AudioManager.hpp"
@@ -65,6 +66,7 @@ public:
 
 private:
     void handleInput();
+    bool handleTouchInput();   // card row, top bar and panel by finger (C-IN-4)
     void resolveThemeMusic();
     void pollDaemonNotifications();
 #ifdef SWITCHU_MENU
@@ -82,9 +84,10 @@ private:
     std::uint64_t runningCardId() const;
     bool isRunningCard(std::uint64_t id) const { return id != 0 && id == runningCardId(); }
     void confirmCloseSuspended();
+    void showSuspendedCloseDialog();
     // E4: delete with confirmation, on the Core pool behind a progress dialog.
     void confirmDeleteSoftware();
-    void startDeleteSoftware(std::uint64_t titleId, const std::string& title);
+    void startDeleteSoftware(std::uint64_t titleId, const std::string& title, bool removeSdFiles = true);
     void pollDeleteSoftware();
     bool deleteRunning() const;
 #endif
@@ -181,7 +184,7 @@ private:
     void drawTutorial(nxui::Renderer& ren);
     bool overlayActive(bool ignoreFetch = false) const;
     std::vector<CardsSheet::Section> settingsSections();
-    // E7 rows shared with Classic Settings (CL 313).
+    // Settings rows shared with Classic Settings layout.
     void openSettingsAt(int section, int row);
     void openSubSheet(std::string title, std::vector<CardsSheet::Section> sections);
     void openWallpaperSheet();
@@ -228,6 +231,10 @@ private:
     static constexpr int kKeepAllCoversUpTo = 48;
     // Focus zone: the card row, the top bar (UP from the row) or the panel
     // (DOWN from the row: 0 = Play/Resume pill, 1 = "..." options circle).
+    touch::Gesture m_touch;
+    std::vector<std::uint64_t> m_touchPageIds;
+    std::vector<std::uint64_t> m_lastRenderedTouchPageIds;
+    bool m_touchWasVirtual = false;
     bool m_topZone = false;
     int m_topIndex = 0;
     bool m_panelZone = false;
@@ -246,6 +253,7 @@ private:
     std::string m_deleteSdFailure;
     std::uint64_t m_deleteTitleId = 0;
     std::string m_deleteTitle;
+    bool m_deleteRemoveSd = true;
     // Live frontend switch (D2): queued by the style sheet, then a short fade
     // to black before home::switchFrontend.
     bool m_switchQueued = false;
@@ -263,7 +271,7 @@ private:
     // so the press that confirmed the switch does nothing here.
     bool m_waitRelease = false;
     float m_fadeIn = 1.f;  // 1 -> 0 over the first frames after a switch
-    int m_logImmediateFrames = 30; // unbuffered log for the first frames
+    int m_logImmediateFrames = 3; // unbuffered log for the first frames
     // Settings saves run on the pool, one at a time; a change made while one
     // is writing is saved (latest values) when it finishes.
     // Synchronous saves bump the generation; a queued snapshot whose

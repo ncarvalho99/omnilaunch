@@ -1,5 +1,6 @@
 #include "AudioManager.hpp"
 #include "core/DebugLog.hpp"
+#include "core/AudioQueuePrune.hpp"
 #include <SDL2/SDL.h>
 #include <algorithm>
 #include <cmath>
@@ -241,6 +242,8 @@ void AudioManager::clearTracks() {
     m_playing.store(false);
     m_paused.store(false);
     m_trackFinished.store(false);
+    m_queueEnded = false;
+    m_suspendedByLifecycle = false;
 }
 
 std::atomic<AudioManager*> AudioManager::s_instance{nullptr};
@@ -280,6 +283,10 @@ void AudioManager::playCurrentTrackLocked() {
         DebugLog::log("[audio] Failed to load %s: %s", track.path.c_str(), Mix_GetError());
         std::fprintf(stderr, "[Audio] Failed to load %s: %s\n", track.path.c_str(), Mix_GetError());
         m_playing.store(false);
+        m_paused.store(false);
+        // An explicit manual session cannot continue from an unusable file.
+        if (m_stopAtQueueEnd)
+            m_queueEnded = true;
         return;
     }
 
@@ -287,7 +294,7 @@ void AudioManager::playCurrentTrackLocked() {
     Mix_HookMusicFinished(onTrackFinished);
     applyMusicVolume();
 
-    const int loops = (m_tracks.size() == 1) ? -1 : 1;
+    const int loops = (m_tracks.size() == 1 && !m_stopAtQueueEnd) ? -1 : (m_stopAtQueueEnd ? 0 : 1);
     DebugLog::log("[audio] playing track %d/%zu: '%s' (loops=%d vol=%d)",
                   m_current, m_tracks.size(), track.path.c_str(), loops,
                   (int)(m_volume * m_musicFade * MIX_MAX_VOLUME));
@@ -336,7 +343,10 @@ void AudioManager::playTrack(int index) {
     if (m_shuffle) {
         for (size_t i = 0; i < m_shuffleOrder.size(); ++i) {
             if (m_shuffleOrder[i] == m_current) {
-                m_shufflePos = static_cast<int>(i);
+                // The selected song starts the shuffled sequence; the remaining
+                // songs follow. This also makes bounded manual sessions complete.
+                std::swap(m_shuffleOrder[0], m_shuffleOrder[i]);
+                m_shufflePos = 0;
                 break;
             }
         }
@@ -346,6 +356,7 @@ void AudioManager::playTrack(int index) {
 
 void AudioManager::pause() {
     std::lock_guard<std::mutex> lk(m_trackMutex);
+    m_suspendedByLifecycle = false;
     if (m_playing.load() && !m_paused.load()) {
         Mix_PauseMusic();
         m_pausedAt = std::chrono::steady_clock::now();
@@ -355,6 +366,7 @@ void AudioManager::pause() {
 
 void AudioManager::resume() {
     std::lock_guard<std::mutex> lk(m_trackMutex);
+    m_suspendedByLifecycle = false;
     if (m_paused.load()) {
         Mix_ResumeMusic();
         m_pausedTotal += std::chrono::duration<double>(std::chrono::steady_clock::now() - m_pausedAt).count();
@@ -388,11 +400,40 @@ void AudioManager::stop() {
     m_playing.store(false);
     m_paused.store(false);
     m_trackFinished.store(false);
+    m_queueEnded = false;
+    m_suspendedByLifecycle = false;
 }
 
 void AudioManager::stopAll() {
     stop();
     Mix_HaltChannel(-1);
+}
+
+void AudioManager::suspendForLifecycle() {
+    {
+        std::lock_guard<std::mutex> lk(m_trackMutex);
+        if (m_playing.load() && !m_paused.load()) {
+            Mix_PauseMusic();
+            m_pausedAt = std::chrono::steady_clock::now();
+            m_paused.store(true);
+            m_suspendedByLifecycle = true;
+        }
+    }
+    Mix_HaltChannel(-1);
+}
+
+bool AudioManager::resumeFromLifecycle() {
+    std::lock_guard<std::mutex> lk(m_trackMutex);
+    if (!m_suspendedByLifecycle)
+        return false;
+    m_suspendedByLifecycle = false;
+    if (!m_paused.load() || m_tracks.empty())
+        return false;
+    Mix_ResumeMusic();
+    m_pausedTotal += std::chrono::duration<double>(std::chrono::steady_clock::now() - m_pausedAt).count();
+    m_paused.store(false);
+    m_playing.store(true);
+    return true;
 }
 
 void AudioManager::nextTrack() {
@@ -449,7 +490,10 @@ void AudioManager::setShuffle(bool shuffle) {
             if (m_current >= 0) {
                 for (size_t i = 0; i < m_shuffleOrder.size(); ++i) {
                     if (m_shuffleOrder[i] == m_current) {
-                        m_shufflePos = static_cast<int>(i);
+                        // The current song leads the new order so no song ahead
+                        // of it is skipped and a bounded session still completes.
+                        std::swap(m_shuffleOrder[0], m_shuffleOrder[i]);
+                        m_shufflePos = 0;
                         break;
                     }
                 }
@@ -517,6 +561,40 @@ std::vector<TrackInfo> AudioManager::tracks() const {
     return m_tracks;
 }
 
+bool AudioManager::pruneMissingTracks(const std::vector<std::string>& survivorPaths) {
+    std::lock_guard<std::mutex> lk(m_trackMutex);
+    if (m_tracks.empty()) return false;
+    std::vector<std::string> paths;
+    paths.reserve(m_tracks.size());
+    for (const auto& t : m_tracks) paths.push_back(t.path);
+
+    // Never detach the currently playing mixer handle from its queue. The
+    // caller handles current-track deletion by ending the manual session.
+    const auto plan = audioqueue::planPrune(paths, m_current, survivorPaths);
+    if (!plan.apply) return false;
+
+    std::vector<TrackInfo> remaining;
+    remaining.reserve(plan.keptOld.size());
+    for (const std::size_t i : plan.keptOld) remaining.push_back(m_tracks[i]);
+    m_tracks = std::move(remaining);
+    m_current = plan.newCurrent;
+    audioqueue::remapShuffle(m_shuffleOrder, m_shufflePos, plan.oldToNew);
+    return true;
+}
+
+void AudioManager::setStopAtQueueEnd(bool enabled) {
+    std::lock_guard<std::mutex> lk(m_trackMutex);
+    m_stopAtQueueEnd = enabled;
+    m_queueEnded = false;
+}
+
+bool AudioManager::takeQueueEnded() {
+    std::lock_guard<std::mutex> lk(m_trackMutex);
+    const bool ended = m_queueEnded;
+    m_queueEnded = false;
+    return ended;
+}
+
 void AudioManager::update() {
     if (m_trackFinished.exchange(false)) {
         if (m_playing.load()) {
@@ -536,9 +614,10 @@ void AudioManager::update() {
                 // and played to completion is not a decoder failure.
                 const bool validShortTrack =
                     (m_trackDuration > 0.0 && m_trackDuration <= kQuickEndSeconds && played >= m_trackDuration * 0.8);
-                // Also, if the track is in repeat mode and played its duration,
-                // normal loop completion is not a failure.
-                if (played < kQuickEndSeconds && !validShortTrack && !m_repeat) {
+                // Repeat does not excuse a file that ends at once: replaying it
+                // every frame would never end the session. A repeated track that
+                // played its full length takes the else branch and resets the count.
+                if (played < kQuickEndSeconds && !validShortTrack) {
                     const std::string path = (m_current >= 0 && m_current < static_cast<int>(m_tracks.size()))
                         ? m_tracks[m_current].path : std::string();
                     DebugLog::log("[audio] track ended at once: %s (%s)", path.c_str(), Mix_GetError());
@@ -549,9 +628,11 @@ void AudioManager::update() {
                         m_playing.store(false);
                         m_paused.store(false);
                         m_quickEnds = 0;
+                        if (m_stopAtQueueEnd)
+                            m_queueEnded = true;
                         return;
                     }
-                } else if (!m_repeat) {
+                } else {
                     m_quickEnds = 0;
                 }
             }
@@ -559,7 +640,22 @@ void AudioManager::update() {
                 std::lock_guard<std::mutex> lk(m_trackMutex);
                 playCurrentTrackLocked();
             } else {
-                nextTrack();
+                bool finishedQueue = false;
+                {
+                    std::lock_guard<std::mutex> lk(m_trackMutex);
+                    const bool last = m_shuffle
+                        ? m_shufflePos + 1 >= static_cast<int>(m_shuffleOrder.size())
+                        : m_current + 1 >= static_cast<int>(m_tracks.size());
+                    if (m_stopAtQueueEnd && last) {
+                        Mix_HookMusicFinished(nullptr);
+                        m_playing.store(false);
+                        m_paused.store(false);
+                        m_queueEnded = true;
+                        finishedQueue = true;
+                    }
+                }
+                if (!finishedQueue)
+                    nextTrack();
             }
         }
     }

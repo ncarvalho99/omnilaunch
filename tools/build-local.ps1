@@ -70,7 +70,14 @@ if ($buildImageId.Count -eq 0 -or [string]::IsNullOrWhiteSpace($buildImageId[0])
     throw "A imagem local 'switchu-build' nao existe. Execute .\tools\build-image.ps1 -PullBase primeiro."
 }
 
-$repo = Split-Path -Parent $PSScriptRoot
+if ($PSScriptRoot) {
+    $scriptDir = $PSScriptRoot
+} elseif ($MyInvocation.MyCommand.Path) {
+    $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+} else {
+    $scriptDir = Join-Path (Get-Location).Path 'tools'
+}
+$repo = Split-Path -Parent $scriptDir
 $logsDirectory = Join-Path $repo '.logs'
 New-Item -ItemType Directory -Force -Path $logsDirectory | Out-Null
 $log = Join-Path $logsDirectory 'build-local.log'
@@ -202,16 +209,38 @@ if ([string]::IsNullOrWhiteSpace($env:OMNILAUNCH_AUTH_SECRET)) {
     throw 'Request-signing secret is missing! Set OMNILAUNCH_AUTH_SECRET (64 hex, optionally kid:hex) or create %USERPROFILE%\.omnilaunch\auth-secret.'
 }
 
+# Legacy static client key (X-SwitchU-Key / X-OmniLaunch-Key header, ClientKey.hpp). Independent of the
+# request-signing secret above; read only from SWITCHU_CLIENT_KEY or %USERPROFILE%\.switchu\client-key.
+if ([string]::IsNullOrWhiteSpace($env:SWITCHU_CLIENT_KEY)) {
+    $clientKeyFile = Join-Path $env:USERPROFILE '.switchu\client-key'
+    if (Test-Path $clientKeyFile) {
+        $env:SWITCHU_CLIENT_KEY = (Get-Content -Path $clientKeyFile -Raw).Trim()
+    }
+}
+if ([string]::IsNullOrWhiteSpace($env:SWITCHU_CLIENT_KEY)) {
+    throw 'Official client key is missing! Set SWITCHU_CLIENT_KEY or create %USERPROFILE%\.switchu\client-key (64 hex).'
+}
+
+$safeRun = Join-Path $scriptDir 'safety\safe_run.py'
+$python = Get-Command python -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $python -or -not (Test-Path -LiteralPath $safeRun)) {
+    throw 'The bounded build wrapper (tools\safety\safe_run.py) and Python 3 are required; builds do not run unguarded.'
+}
+
 Write-Host "build $Mode/$Variant -> $log" -ForegroundColor Cyan
 $started = Get-Date
 
 # xmake installs packages below /root/.xmake. Keep that state in a named volume:
-# its project cache survives on the bind mount, so discarding package state at
-# every --rm run would make later builds incorrectly think dependencies exist.
+# its project cache survives on the bind mount, so discarding package state with
+# each throwaway container would make later builds think dependencies exist.
+# safe_run.py adds the storage preflight and monitor, log limits, timeout, output
+# breaker and cleanup. Exit code 0 means PASS; anything else is not a build.
 $ErrorActionPreference = 'Continue'
-& $docker run --rm -v "${repo}:/src" -v switchu-xmake:/root/.xmake -e OMNILAUNCH_AUTH_SECRET -e OMNILAUNCH_AUTH_KID `
-    $buildImage bash /src/tools/build-inside.sh $Mode $Variant $terminationQueueTestMode $preflightMatrixTestMode $preflightEdgeTestMode $resumeFailureTestMode $bootGuardTestMode |
-    Tee-Object -FilePath $log
+& $python.Source -B $safeRun run --class build --image $buildImage --network bridge `
+    --mount "${repo}:/src" --volume switchu-xmake:/root/.xmake `
+    --env OMNILAUNCH_AUTH_SECRET --env OMNILAUNCH_AUTH_KID --env SWITCHU_CLIENT_KEY `
+    --log-file $log --echo -- `
+    bash /src/tools/build-inside.sh $Mode $Variant $terminationQueueTestMode $preflightMatrixTestMode $preflightEdgeTestMode $resumeFailureTestMode $bootGuardTestMode
 $rc = $LASTEXITCODE
 $ErrorActionPreference = 'Stop'
 

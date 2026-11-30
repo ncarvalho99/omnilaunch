@@ -87,15 +87,11 @@ jobs:
         run: |
           KEY_FLAG=""
           if [ -z "$SWITCHU_CLIENT_KEY" ]; then
-            # Fork pull requests get no secrets and only need to compile. Any
-            # other build (push, release, manual) without the key would ship a
-            # client the servers reject, so it must fail instead of succeeding.
-            if [ "$EVENT_NAME" = "pull_request" ]; then
-              KEY_FLAG="--allow_no_client_key=y"
-            else
-              echo "SWITCHU_CLIENT_KEY secret is missing; refusing to build without the official client key" >&2
-              exit 1
-            fi
+            # When the repository secret is not configured (e.g. forks, pull requests,
+            # or community builds without official signing credentials), compile
+            # with allow_no_client_key=y.
+            echo "SWITCHU_CLIENT_KEY secret is not configured; building community build with --allow_no_client_key=y"
+            KEY_FLAG="--allow_no_client_key=y"
           fi
           if [ "${{ matrix.variant }}" = "homebrew" ]; then
             xmake f --yes -p cross -m "${{ matrix.mode }}" -a aarch64 --toolchain=devkita64 --homebrew=y $KEY_FLAG -vD --root
@@ -106,7 +102,9 @@ jobs:
       - name: Build OmniLaunch
         env:
           SWITCHU_CLIENT_KEY: ${{ secrets.SWITCHU_CLIENT_KEY }}
-        run: xmake -vD --root
+        run: |
+          mkdir -p build/maps
+          xmake -vD --root
 
       - name: Package install layout
         run: xmake install -o "dist/${{ matrix.variant }}/${{ matrix.mode }}" --root

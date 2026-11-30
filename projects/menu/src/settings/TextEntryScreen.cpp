@@ -13,9 +13,9 @@ namespace {
 
 constexpr float kInset = 26.f;
 constexpr float kKeyGap = 8.f;
-constexpr float kKeyboardTop = 166.f;   // from the panel top
-constexpr float kRowHeight = 56.f;
-constexpr float kFieldTop = 92.f;
+constexpr float kKeyboardTop = 154.f;   // from the panel top
+constexpr float kRowHeight = 52.f;
+constexpr float kFieldTop = 82.f;
 constexpr float kFieldHeight = 58.f;
 
 int sequenceLength(unsigned char lead) {
@@ -135,8 +135,7 @@ const std::vector<std::vector<TextEntryScreen::Key>>& TextEntryScreen::rows() co
 }
 
 void TextEntryScreen::show(const Request& request) {
-    DebugLog::log("[textentry] TextEntryScreen::show title=%s already-active=%d",
-                  request.title.c_str(), m_active);
+    DebugLog::log("[textentry] TextEntryScreen::show already-active=%d", m_active);
     if (m_active)
         return;
     m_request = request;
@@ -149,7 +148,8 @@ void TextEntryScreen::show(const Request& request) {
     m_row = 1;
     m_column = 0;
     m_caretTime = 0.f;
-    m_touchRow = m_touchColumn = -1;
+    updateCursorTarget(true);
+    m_touchGesture.cancel();
     m_alpha.setImmediate(0.f);
     m_alpha.set(1.f, 0.18f, nxui::Easing::outCubic);
     m_backdropReady = false;
@@ -171,6 +171,7 @@ void TextEntryScreen::hide(bool accepted) {
     if (!m_active || m_animatingOut)
         return;
     m_accepted = accepted;
+    m_touchGesture.cancel();
     m_animatingOut = true;
     if (m_closeSfxCb) m_closeSfxCb();
     m_alpha.set(0.f, 0.15f, nxui::Easing::outCubic);
@@ -231,11 +232,15 @@ nxui::Rect TextEntryScreen::keyRect(int row, int column) const {
 }
 
 void TextEntryScreen::togglePage() {
+    // A second page switch can return to the original page before release;
+    // invalidate the gesture on every switch rather than comparing pages only.
+    m_touchGesture.cancel();
     m_page = m_page == 0 ? 1 : 0;
     const auto& all = rows();
     m_row = std::clamp(m_row, 0, static_cast<int>(all.size()) - 1);
     m_column = std::clamp(m_column, 0,
         static_cast<int>(all[static_cast<std::size_t>(m_row)].size()) - 1);
+    updateCursorTarget(false);
     if (m_keySfxCb) m_keySfxCb();
 }
 
@@ -277,6 +282,7 @@ void TextEntryScreen::moveSelection(int dx, int dy) {
     }
 
     if (m_navigateSfxCb) m_navigateSfxCb();
+    updateCursorTarget(false);
     announceSelection();
 }
 
@@ -389,33 +395,32 @@ void TextEntryScreen::handleTouch(nxui::Input& input) {
         return;
     const auto& all = rows();
 
-    if (input.touchDown()) {
-        m_touchRow = m_touchColumn = -1;
+    auto targetAt = [&](float x, float y) -> dossier::Target {
         for (int row = 0; row < static_cast<int>(all.size()); ++row) {
             const auto& keys = all[static_cast<std::size_t>(row)];
-            for (int column = 0; column < static_cast<int>(keys.size()); ++column) {
-                if (keyRect(row, column).contains(input.touchX(), input.touchY())) {
-                    m_touchRow = row;
-                    m_touchColumn = column;
-                    m_row = row;
-                    m_column = column;
-                    return;
-                }
-            }
+            for (int column = 0; column < static_cast<int>(keys.size()); ++column)
+                if (keyRect(row, column).contains(x, y))
+                    return {row + 1, column};
+        }
+        return {};
+    };
+    const float x = input.touchX(), y = input.touchY();
+    if (input.touchDown()) {
+        const auto target = targetAt(x, y);
+        m_touchGesture.down(target, x, y, static_cast<std::uint64_t>(m_page));
+        if (target.valid()) {
+            m_row = target.kind - 1;
+            m_column = target.index;
+            updateCursorTarget(false);
         }
         return;
     }
-
-    if (input.touchUp() && m_touchRow >= 0) {
-        const int row = m_touchRow;
-        const int column = m_touchColumn;
-        m_touchRow = m_touchColumn = -1;
-        if (row < static_cast<int>(all.size())) {
-            const auto& keys = all[static_cast<std::size_t>(row)];
-            if (column < static_cast<int>(keys.size()) &&
-                keyRect(row, column).contains(input.touchX(), input.touchY()))
-                pressKey(keys[static_cast<std::size_t>(column)]);
-        }
+    if (input.isTouching() && m_touchGesture.armed()) m_touchGesture.move(x, y);
+    if (input.touchUp() && m_touchGesture.armed()) {
+        const auto target = m_touchGesture.up(targetAt(x, y), x, y,
+                                              static_cast<std::uint64_t>(m_page), false);
+        if (target.valid())
+            pressKey(all[static_cast<std::size_t>(target.kind - 1)][static_cast<std::size_t>(target.index)]);
     }
 }
 
@@ -435,8 +440,8 @@ void TextEntryScreen::onUpdate(float dt) {
         const std::string value = m_text;
         auto accept = m_acceptCb;
         auto cancel = m_cancelCb;
-        DebugLog::log("[textentry] onUpdate close transition accepted=%d value=%s hasAcceptCb=%d hasCancelCb=%d",
-                      accepted, value.c_str(), (bool)accept, (bool)cancel);
+        DebugLog::log("[textentry] onUpdate close transition accepted=%d hasAcceptCb=%d hasCancelCb=%d",
+                      accepted, (bool)accept, (bool)cancel);
         if (accepted) {
             if (accept) accept(value);
         } else if (cancel) {
@@ -471,6 +476,31 @@ void TextEntryScreen::onRender(nxui::Renderer& ren) {
     ren.drawOffscreenRounded(nxui::GpuDevice::OFF_DIALOG, rect(), 26.f,
                              nxui::Color::white().withAlpha(alpha));
     nxui::GlassWidget::onRender(ren);
+}
+
+void TextEntryScreen::updateCursorTarget(bool immediate) {
+    const nxui::Rect target = keyRect(m_row, m_column);
+    if (target.width <= 0.f || target.height <= 0.f)
+        return;
+
+    if (immediate || !m_cursorInitialized) {
+        m_cursorX.setImmediate(target.x);
+        m_cursorY.setImmediate(target.y);
+        m_cursorW.setImmediate(target.width);
+        m_cursorH.setImmediate(target.height);
+        m_cursorInitialized = true;
+    } else {
+        constexpr float kDuration = 0.11f; // 110ms smooth cursor glide
+        m_cursorX.set(target.x, kDuration, nxui::Easing::outCubic);
+        m_cursorY.set(target.y, kDuration, nxui::Easing::outCubic);
+        m_cursorW.set(target.width, kDuration, nxui::Easing::outCubic);
+        m_cursorH.set(target.height, kDuration, nxui::Easing::outCubic);
+    }
+}
+
+nxui::Rect TextEntryScreen::currentCursorRect() const {
+    if (!m_cursorInitialized) return {};
+    return {m_cursorX.value(), m_cursorY.value(), m_cursorW.value(), m_cursorH.value()};
 }
 
 void TextEntryScreen::onContentRender(nxui::Renderer& ren) {
@@ -509,6 +539,12 @@ void TextEntryScreen::onContentRender(nxui::Renderer& ren) {
         ren.drawText(shown, {textX, textY}, m_font,
                      m_theme->textPrimary.withAlpha(alpha), kFieldScale);
         ren.popClipRect();
+    } else {
+        // Empty state: a dim prompt after the caret position, never a value.
+        const std::string prompt = nxui::I18n::instance().tr("text_entry.empty", "Start typing");
+        const float promptY = field.y + (field.height - m_font->measure(prompt).y * kFieldScale) * 0.5f;
+        ren.drawText(prompt, {textX + 12.f, promptY}, m_font,
+                     m_theme->textSecondary.withAlpha(0.45f * alpha), kFieldScale);
     }
     if (std::fmod(m_caretTime, 1.0f) < 0.55f) {
         const float caretX = std::min(textX + measured.x * kFieldScale + 2.f,
@@ -523,18 +559,34 @@ void TextEntryScreen::onContentRender(nxui::Renderer& ren) {
         for (int column = 0; column < static_cast<int>(keys.size()); ++column) {
             const Key& key = keys[static_cast<std::size_t>(column)];
             const nxui::Rect r = keyRect(row, column);
-            const bool selected = row == m_row && column == m_column;
             const bool shiftLit = m_shift && key.action == Action::Shift;
             const bool accept = key.action == Action::Accept;
 
-            nxui::Color base = m_theme->panelBorder.withAlpha(0.22f * alpha);
-            if (accept) base = m_theme->cursorNormal.withAlpha(0.34f * alpha);
-            if (shiftLit) base = m_theme->cursorNormal.withAlpha(0.46f * alpha);
-            if (selected) base = m_theme->cursorNormal.withAlpha(0.88f * alpha);
-            ren.drawRoundedRect(r, base, 12.f);
+            const bool action = key.action != Action::None;
+            nxui::Color base = m_theme->panelBorder.withAlpha((action ? 0.16f : 0.10f) * alpha);
+            if (accept) base = m_theme->cursorNormal.withAlpha(0.25f * alpha);
+            if (shiftLit) base = m_theme->cursorNormal.withAlpha(0.34f * alpha);
+            ren.drawRoundedRect(r, base, 9.f);
             ren.drawRoundedRectOutline(r,
-                (selected ? m_theme->textPrimary : m_theme->panelBorder)
-                    .withAlpha((selected ? 0.68f : 0.30f) * alpha), 12.f, 1.f);
+                (accept ? m_theme->cursorNormal : m_theme->panelBorder)
+                    .withAlpha((accept ? 0.65f : 0.14f) * alpha), 9.f, 1.f);
+        }
+    }
+
+    // Render smooth selection cursor
+    const nxui::Rect cursorR = currentCursorRect();
+    if (cursorR.width > 0.f && cursorR.height > 0.f) {
+        ren.drawRoundedRect(cursorR, m_theme->cursorNormal.withAlpha(0.88f * alpha), 9.f);
+        ren.drawRoundedRectOutline(cursorR, m_theme->textPrimary.withAlpha(0.80f * alpha), 9.f, 1.f);
+    }
+
+    // Render key labels
+    for (int row = 0; row < static_cast<int>(all.size()); ++row) {
+        const auto& keys = all[static_cast<std::size_t>(row)];
+        for (int column = 0; column < static_cast<int>(keys.size()); ++column) {
+            const Key& key = keys[static_cast<std::size_t>(column)];
+            const nxui::Rect r = keyRect(row, column);
+            const bool selected = (row == m_row && column == m_column);
 
             const std::string label = keyLabel(key);
             const bool wide = key.action != Action::None;

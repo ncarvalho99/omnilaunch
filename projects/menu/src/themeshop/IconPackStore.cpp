@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <unordered_set>
 #include <sys/stat.h>
 
 namespace iconstore {
@@ -41,6 +42,41 @@ std::uint64_t u64(const nlohmann::json& j, const char* key) {
     return (it != j.end() && it->is_number_unsigned()) ? it->get<std::uint64_t>() : 0;
 }
 
+bool validPreviewFile(const std::string& file) {
+    static const std::unordered_set<std::string> allowed = {
+        "album.png", "battery.png", "battery_bolt.png", "bell.png", "browser.png",
+        "controller.png", "discord.png", "eshop.png", "friends.png", "gamecard.png",
+        "hekate.png", "homebrew.png", "manager.png", "media_center.png", "mii_editor.png",
+        "music_player.png", "network.png", "news.png", "nextendo.png", "page_arrow_left.png",
+        "page_arrow_right.png", "pointer_hand.png", "power.png", "settings.png", "sphaira.png",
+        "storage.png", "themes.png", "toggle.png", "warawara_u.png", "widget_battery_controller.png",
+        "widget_battery_joycon_left.png", "widget_battery_joycon_right.png", "widget_battery_switch.png"
+    };
+    return allowed.count(file) != 0;
+}
+
+bool validPreviewUrl(const std::string& packId, const std::string& id, const std::string& path) {
+    const std::string prefix = "icons/" + packId + "/previews/" + id + "-";
+    if (path.size() != prefix.size() + 16 + 4 || path.compare(0, prefix.size(), prefix) != 0
+        || path.compare(path.size() - 4, 4, ".png") != 0)
+        return false;
+    for (size_t i = prefix.size(); i < prefix.size() + 16; ++i)
+        if (!((path[i] >= '0' && path[i] <= '9') || (path[i] >= 'a' && path[i] <= 'f')))
+            return false;
+    return true;
+}
+
+bool validCardAtlasUrl(const std::string& packId, const std::string& path) {
+    const std::string prefix = "icons/" + packId + "/previews/card-atlas-";
+    if (path.size() != prefix.size() + 16 + 4 || path.compare(0, prefix.size(), prefix) != 0
+        || path.compare(path.size() - 4, 4, ".png") != 0)
+        return false;
+    for (size_t i = prefix.size(); i < prefix.size() + 16; ++i)
+        if (!((path[i] >= '0' && path[i] <= '9') || (path[i] >= 'a' && path[i] <= 'f')))
+            return false;
+    return true;
+}
+
 bool removeTree(const std::string& path) {
     std::string failed;
     if (switchu::removeRecursive(path, &failed))
@@ -60,7 +96,14 @@ bool makeDirs(const std::string& path) {
 Catalog fetchCatalog() {
     Catalog out;
     try {
-        const std::string body = themeshop::http::getText(kCatalogUrl);
+        std::string body;
+        try {
+            body = themeshop::http::getText(kCatalogUrl);
+        } catch (const themeshop::http::Cancelled&) {
+            throw;
+        } catch (...) {
+            body = themeshop::http::getText(kLegacyCatalogUrl);
+        }
         const auto root = nlohmann::json::parse(body);
         auto packs = root.find("packs");
         if (packs == root.end() || !packs->is_array())
@@ -77,12 +120,73 @@ Catalog fetchCatalog() {
             e.version = str(item, "version");
             e.package = str(item, "package");
             e.packageSha256 = str(item, "packageSha256");
+            if (item.contains("description") && item["description"].is_string())
+                e.description = item["description"].get<std::string>();
+            if (auto value = item.find("downloads7d"); value != item.end() && value->is_number_unsigned())
+                e.downloads7d = value->get<std::uint64_t>();
+            if (auto value = item.find("publishedAt"); value != item.end() && value->is_number_unsigned() && value->get<std::uint64_t>() > 0)
+                e.publishedAt = value->get<std::uint64_t>();
+            if (auto value = item.find("updatedAt"); value != item.end() && value->is_number_unsigned() && value->get<std::uint64_t>() > 0)
+                e.updatedAt = value->get<std::uint64_t>();
             e.packageBytes = u64(item, "packageBytes");
             e.installedBytes = u64(item, "installedBytes");
             if (auto f = item.find("files"); f != item.end() && f->is_number_integer())
                 e.files = f->get<int>();
             if (auto b = item.find("builtin"); b != item.end() && b->is_boolean())
                 e.builtin = b->get<bool>();
+            if (auto previews = item.find("iconPreviews"); previews != item.end() && previews->is_array()) {
+                std::unordered_set<std::string> seen;
+                for (const auto& preview : *previews) {
+                    if (!preview.is_object()) continue;
+                    const std::string file = str(preview, "file");
+                    const std::string id = str(preview, "id");
+                    const std::string path = str(preview, "url");
+                    if (!validPreviewFile(file) || id != file.substr(0, file.size() - 4)
+                        || !validPreviewUrl(e.id, id, path) || !seen.insert(file).second)
+                        continue;
+                    ThemeCatalogClient::IconPreview descriptor;
+                    descriptor.id = id;
+                    descriptor.fileName = file;
+                    descriptor.labelKey = "iconstore.icon." + id;
+                    descriptor.url = absoluteUrl(path);
+                    e.iconPreviews.push_back(std::move(descriptor));
+                }
+            }
+            if (auto atlasObj = item.find("cardAtlas"); atlasObj != item.end() && atlasObj->is_object()) {
+                ThemeCatalogClient::CardAtlas atlas;
+                std::string rawUrl = str(*atlasObj, "url");
+                if (validCardAtlasUrl(e.id, rawUrl)) {
+                    atlas.url = absoluteUrl(rawUrl);
+                    if (auto w = atlasObj->find("width"); w != atlasObj->end() && w->is_number_integer())
+                        atlas.width = w->get<int>();
+                    if (auto h = atlasObj->find("height"); h != atlasObj->end() && h->is_number_integer())
+                        atlas.height = h->get<int>();
+                    if (auto cw = atlasObj->find("cellWidth"); cw != atlasObj->end() && cw->is_number_integer())
+                        atlas.cellWidth = cw->get<int>();
+                    if (auto ch = atlasObj->find("cellHeight"); ch != atlasObj->end() && ch->is_number_integer())
+                        atlas.cellHeight = ch->get<int>();
+                    if (auto iconsArr = atlasObj->find("icons"); iconsArr != atlasObj->end() && iconsArr->is_array()) {
+                        for (const auto& cellVal : *iconsArr) {
+                            if (!cellVal.is_object()) continue;
+                            const std::string file = str(cellVal, "file");
+                            if (!validPreviewFile(file)) continue;
+                            ThemeCatalogClient::CardAtlas::IconCell cell;
+                            cell.file = file;
+                            if (auto x = cellVal.find("x"); x != cellVal.end() && x->is_number())
+                                cell.x = x->get<float>();
+                            if (auto y = cellVal.find("y"); y != cellVal.end() && y->is_number())
+                                cell.y = y->get<float>();
+                            if (auto w = cellVal.find("width"); w != cellVal.end() && w->is_number())
+                                cell.width = w->get<float>();
+                            if (auto h = cellVal.find("height"); h != cellVal.end() && h->is_number())
+                                cell.height = h->get<float>();
+                            atlas.icons.push_back(std::move(cell));
+                        }
+                    }
+                    if (atlas.valid())
+                        e.cardAtlas = std::move(atlas);
+                }
+            }
             e.cover = absoluteUrl(str(item, "preview"));
             if (auto shots = item.find("screenshots"); shots != item.end() && shots->is_array()) {
                 for (const auto& s : *shots)

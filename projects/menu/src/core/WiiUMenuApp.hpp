@@ -50,8 +50,10 @@
 #include "themeshop/ThemeShopScreen.hpp"
 #include "gallery/GameGalleryScreen.hpp"
 #include "details/GameDetailsScreen.hpp"
+#include "details/DossierChildNavigation.hpp"
 #include "update/UpdateClient.hpp"
 #include "mods/GameModsScreen.hpp"
+#include "artwork/GameArtworkScreen.hpp"
 #include "cheats/GameCheatsScreen.hpp"
 #include "activity/ActivityLogScreen.hpp"
 #include "activity/ActivityLogManager.hpp"
@@ -178,6 +180,7 @@ private:
     // Homebrew, forwarders and ports: the dossier has nothing to show for them,
     // so + offers the single action that applies.
     void showNonGameOptions(std::uint64_t titleId, const std::string& title);
+    void confirmRemoveShortcut(std::uint64_t titleId, const std::string& title);
     void showGameOptionsMenu(std::uint64_t titleId, const std::string& title);
     void showGameCustomizeMenu(std::uint64_t titleId, const std::string& title);
     void showGameArtworkStatus(std::uint64_t titleId, const std::string& title);
@@ -185,7 +188,10 @@ private:
     void restoreGameArtworkFromOptions(std::uint64_t titleId, const std::string& title,
                                        gallery::ArtworkKind kind);
     void showSoftwareInformation(std::uint64_t titleId, const std::string& title);
-    void showGameGallery(std::uint64_t titleId, const std::string& title);
+    void showGameGallery(std::uint64_t titleId, const std::string& title, int category = 0);
+    void showGameArtworkManager(std::uint64_t titleId, const std::string& title);
+    void confirmRestoreGameArtworkFromManager(std::uint64_t titleId, const std::string& title,
+                                              GameGalleryClient::Category category);
     void showGameDetails(std::uint64_t titleId, const std::string& title,
                          nxui::Texture* liveCover = nullptr);
     void showGameMods(std::uint64_t titleId, const std::string& title);
@@ -202,6 +208,10 @@ private:
                                    GameGalleryClient::Category category);
     void startGameArtworkRestore(std::uint64_t titleId, GameGalleryClient::Category category);
     void syncGameArtworkSave();
+    // Shows a message on whichever artwork screen is on top (Gallery over Active artwork).
+    // The only place the grid icon pool is reloaded: it detaches the dossier's borrowed cover first.
+    void reloadGridIcons();
+    void artworkToast(const std::string& text, float hold = 2.5f);
     void refreshGameArtworkBackdrop(std::uint64_t titleId);
     void confirmDeleteSoftware(std::uint64_t titleId, const std::string& title);
     void buildUserAvatarBar(bool loadImmediately = true);
@@ -347,7 +357,7 @@ private:
     void renameFolder(std::uint32_t folderId);
     void showFolderContextMenu(std::uint32_t folderId);
     void showGamePortPlatformMenu(std::uint64_t titleId, const std::string& title);
-    void removeGamePort(std::uint64_t titleId);
+    void removeGamePort(std::uint64_t titleId, const std::string& title = {});
     bool saveFoldersOrReport(const char* operation);
     // Text entry is asynchronous: the on-screen keyboard runs for as many frames
     // as the player needs, so callers hand over what to do with the result
@@ -363,7 +373,7 @@ private:
     void startSteamGridDbKeyPairing();
     void updateSteamGridDbKeyPairing();
     void applySteamGridDbApiKey(const std::string& key);
-    void startSteamGridDbScrape();
+    void startSteamGridDbScrape(std::vector<AppEntry> targetApps = {}, SteamGridDbManager::ScrapeScope scope = SteamGridDbManager::ScrapeScope::GlobalIncremental);
     void openSteamGridDbPicker(GameOptionsScreen::ArtworkKind kind,
                                 const std::string& query = std::string());
     void openImagePinSteamGridDbPicker(int targetSlot, const nxui::Rect& anchor,
@@ -396,7 +406,8 @@ private:
     ThemePreset* findPresetPtr(const std::string& name);
     void deletePreset(const std::string& presetId);
     void startSoftwareDeletion(uint64_t titleId, const std::string& title,
-                               bool closeGameOptionsOnSuccess);
+                               bool closeGameOptionsOnSuccess,
+                               bool removeSdFiles = true);
     void syncSoftwareDeletion();
     void updateCursor();
     struct ActionHint {
@@ -532,6 +543,7 @@ private:
     void openSystemApplet(int tile);
     void launchHomebrewNro(const std::string& path, const std::string& title);
     void showHomebrewLaunchFailed();
+    void showSuspendedCloseDialog();
     void showHomebrewEntryOptions(const std::string& path, const std::string& title,
                                   const std::string& version);
     void startLauncherHomebrewScan();
@@ -718,12 +730,14 @@ private:
     std::shared_ptr<GameGalleryScreen> m_gameGallery;
     std::shared_ptr<GameDetailsScreen> m_gameDetails;
     std::shared_ptr<GameModsScreen>    m_gameMods;
+    std::shared_ptr<GameArtworkScreen> m_artworkScreen;
     std::shared_ptr<GameCheatsScreen>  m_gameCheats;
     std::shared_ptr<GameOptionsScreen> m_gameOptions;
     std::shared_ptr<SteamGridDbPickerScreen> m_steamGridDbPicker;
     std::shared_ptr<PlatformPickerScreen> m_platformPicker;
     std::uint64_t m_platformPickerTitleId = 0;
     std::string m_platformPickerTitle;
+    std::string m_platformPickerPendingSearchTitle;
     std::shared_ptr<FolderOptionsScreen> m_folderOptions;
     std::shared_ptr<AutoThemeScreen>   m_autoThemeScreen;
     std::shared_ptr<ControllerTestScreen> m_controllerTest;
@@ -740,6 +754,7 @@ private:
     nxui::Widget* m_mediaCenterReturnFocus = nullptr;
 
     nxui::Texture m_gameCardTex;
+    nxui::Texture m_usbBadgeTex;
     nxui::Texture m_arrowTexLeft;
     nxui::Texture m_arrowTexRight;
     nxui::Texture m_batteryConsoleTex;
@@ -955,7 +970,7 @@ private:
     // in early-frame work (deferred asset uploads, frame one) still reaches the
     // SD card. Kept short: each unbuffered line is a synchronous card write and
     // commit on the render thread, and 300 frames of them caused stutter.
-    static constexpr int kLogImmediateFrames = 30;
+    static constexpr int kLogImmediateFrames = 3;
     int m_logImmediateFrames = kLogImmediateFrames;
     float m_perfAccumDt = 0.f;
     int   m_perfFrames = 0;
@@ -999,6 +1014,7 @@ private:
     std::string m_loadedRegularFontPath;
     std::string m_loadedSmallFontPath;
     std::string m_loadedGameCardPath;
+    std::string m_loadedUsbBadgePath;
     std::string m_loadedBackgroundImagePath;
     bool m_backgroundImageLoaded      = false;
     std::string m_pendingBackgroundImagePath;
@@ -1013,6 +1029,7 @@ private:
     std::uint32_t m_folderOptionsId = 0;
     nxui::Widget* m_contextMenuReturnFocus = nullptr;
     nxui::Widget* m_dialogReturnFocus = nullptr;
+    std::uint64_t m_steamGridDbTargetTitleId = 0;
     // SteamGridDB key sent from a phone (QR pairing); polled in onUpdate.
     steamgriddb::KeyPairing m_sgdbPairing;
     steamgriddb::KeyPairing::Phase m_sgdbPairingShown = steamgriddb::KeyPairing::Phase::Idle;
@@ -1021,6 +1038,11 @@ private:
     // must outlive that dialog's own return-focus handoff.
     nxui::Widget* m_gameGalleryReturnFocus = nullptr;
     nxui::Widget* m_gameDetailsReturnFocus = nullptr;
+    dossier::ChildNavigation m_dossierNavigation;
+    std::uint64_t m_galleryDossierSession = 0;
+    std::uint64_t m_galleryDossierTitle = 0;
+    // True while Gallery was opened from Active artwork: closing it returns there.
+    bool m_galleryFromArtwork = false;
     nxui::Widget* m_settingsReturnFocus = nullptr;
     nxui::Widget* m_themeShopReturnFocus = nullptr;
     bool m_dialogWasActive            = false;
@@ -1093,6 +1115,7 @@ private:
     std::string m_softwareDeleteTitle;
     std::uint64_t m_softwareDeleteTitleId = 0;
     bool m_softwareDeleteClosesGameOptions = false;
+    bool m_softwareDeleteRemoveSd = true;
     // What the SD sweep did, alongside the ns result: a port that was never
     // registered fails the ns call and still has content to remove, and a
     // registered title can have both.
@@ -1114,6 +1137,8 @@ private:
     std::mutex m_summaryMutex;
     std::unordered_map<std::uint64_t, std::string> m_summaryCache;
     std::unordered_set<std::uint64_t> m_summaryPending;
+    std::unordered_map<std::uint64_t, std::uint64_t> m_summaryTickets;
+    std::uint64_t m_nextSummaryTicket = 0;
     std::unordered_map<std::uint64_t, float> m_summaryFailedCooldown;
     std::uint64_t m_settledTitleId = 0;
     float m_settleTimer = 0.f;

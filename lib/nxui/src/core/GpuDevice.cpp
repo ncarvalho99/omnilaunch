@@ -1,9 +1,16 @@
 #include <nxui/core/GpuDevice.hpp>
+#include <malloc.h>
+#include <nxui/core/GpuReadbackLifetime.hpp>
+#include <nxui/core/UploadLayout.hpp>
+#include <nxui/core/AllocationTelemetryReport.hpp>
 #include <cstdio>
 #include <cstring>
 #include <array>
 
 namespace nxui {
+
+static_assert(kGpuAlign == kUploadBlockAlignment,
+              "UploadLayout block alignment must match deko3d allocation alignment");
 
 namespace {
 
@@ -19,6 +26,8 @@ void deviceDebug(void* userData, const char* context, DkResult result, const cha
     svcOutputDebugString(buf, std::strlen(buf));
     if (GpuDevice::debugSink())
         GpuDevice::debugSink()(buf);
+    if (GpuDevice::flushSink())
+        GpuDevice::flushSink()();
 }
 
 // Written BEFORE the create call, through the sink that flushes to the SD card.
@@ -54,6 +63,29 @@ void traceAlloc(const char* what, uint32_t size, uint64_t imageUsed = 0,
     GpuDevice::debugSink()(buf);
 }
 
+// RC6-E allocation telemetry for the RETURNING paths. traceAlloc above stays the
+// only evidence for an allocation that never returns (release libdeko3d aborts
+// 0x367 inside create); this policy records what traceAlloc cannot: refusals and
+// null creates that return, and sampled attempts of every size (traceAlloc skips
+// anything under 1 MiB). Static storage, constant-initialised, trivially
+// destructible: no heap, no static-init order, nothing to throw. Producers make
+// one try-lock attempt and return; a lost lock is counted, never waited for. The
+// render thread drains it in GpuDevice::beginFrame -> drainAllocationTelemetry.
+namespace alloctel = allocation_telemetry;
+constinit alloctel::GpuPolicy g_allocTelemetry{alloctel::kGpuAttemptRate,
+                                               alloctel::kGpuFailureRate};
+constinit alloctel::DrainState g_allocDrain{};
+
+inline void noteAttempt(alloctel::Category cat, uint64_t size, uint64_t used, uint64_t budget,
+                        uint32_t align, uint32_t frame) noexcept {
+    (void)alloctel::recordAttempt(g_allocTelemetry, cat, size, used, budget, align, frame);
+}
+
+inline void noteFailure(alloctel::Category cat, alloctel::Cause cause, uint64_t size,
+                        uint64_t used, uint64_t budget, uint32_t align, uint32_t frame) noexcept {
+    (void)alloctel::recordFailure(g_allocTelemetry, cat, cause, size, used, budget, align, frame);
+}
+
 // C10: intermittent cold-boot 0x367 raised by dk::Queue::flush in
 // beginUploadBatch at frame 1-3. The queue was already in error from an earlier
 // submission, so the crash site does not name the cause. Record every queue
@@ -66,7 +98,7 @@ struct QueueTraceEntry {
     int slot;
     uint32_t a, b, c;
 };
-constexpr uint32_t kQueueTraceRing = 64;
+constexpr uint32_t kQueueTraceRing = 256;
 constexpr uint32_t kQueueTraceLiveFrames = 10;
 constexpr uint32_t kQueueTraceLiveMaxLines = 256;
 QueueTraceEntry g_queueTrace[kQueueTraceRing] {};
@@ -95,28 +127,83 @@ void GpuDevice::traceQueue(const char* site, int slot, uint32_t a, uint32_t b,
     }
 }
 
-void GpuDevice::checkQueue(const char* site) {
-    if (m_queueErrorReported || !m_queue || !m_queue.isInErrorState())
-        return;
+// Returns true when the queue is, or has just been found to be, in error. Every
+// caller must stop before its next deko3d call: submit, flush, acquire and
+// present all raise on a queue in error state, and a release libdeko3d turns
+// that into svcBreak (Atmosphere 0x367 in module 359). Recording the fault and
+// carrying on, as the first version of this guard did, only moved the abort one
+// line down.
+bool GpuDevice::checkQueue(const char* site) {
+    if (m_queueErrorReported)
+        return true;
+    if (!m_queue || !m_queue.isInErrorState())
+        return false;
     m_queueErrorReported = true;
     if (!debugSink())
-        return;
+        return true;
     char buf[160];
     std::snprintf(buf, sizeof(buf),
                   "[gpu-q] QUEUE IN ERROR before %s at frame %u; last %u ops follow (oldest first)",
                   site, m_traceFrame,
                   g_queueTraceNext < kQueueTraceRing ? g_queueTraceNext : kQueueTraceRing);
     debugSink()(buf);
+    u64 total = 0, used = 0;
+    const Result totalRc = svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    const Result usedRc = svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    char detail[320];
+    std::snprintf(detail, sizeof(detail),
+                  "[gpu-fault] observed=%s frame=%u frame_slot=%d upload_slot=%d open=%d "
+                  "image_bytes=%llu image_budget=%llu process_total=%llu total_rc=0x%X "
+                  "process_used=%llu used_rc=0x%X clock_tick=%llu",
+                  site, m_traceFrame, m_slot, m_uploadSlot, m_uploadBatchOpen ? 1 : 0,
+                  (unsigned long long)m_imageMemUsed, (unsigned long long)imageBudget(),
+                  (unsigned long long)total, totalRc, (unsigned long long)used, usedRc,
+                  (unsigned long long)armGetSystemTick());
+    debugSink()(detail);
+    for (int slot = 0; slot < UPLOAD_SLOT_COUNT; ++slot) {
+        std::snprintf(detail, sizeof(detail),
+                      "[gpu-fault] upload_slot=%d in_flight=%d copies=%u staging_used=%u staging_size=%u temp=%d",
+                      slot, m_uploadInFlight[slot] ? 1 : 0, m_uploadCopyCount[slot],
+                      m_uploadStagingPool[slot].used, m_uploadStagingPool[slot].size,
+                      m_uploadTempStaging[slot] ? 1 : 0);
+        debugSink()(detail);
+    }
+    debugSink()("[gpu-fault] hardware_error_detail=unavailable (release deko3d queue is opaque)");
     const uint32_t count = g_queueTraceNext < kQueueTraceRing ? g_queueTraceNext : kQueueTraceRing;
     for (uint32_t i = g_queueTraceNext - count; i != g_queueTraceNext; ++i)
         emitQueueTrace("[gpu-q] ring", g_queueTrace[i % kQueueTraceRing]);
+    if (s_flushSink)
+        s_flushSink();
+    return true;
 }
 
 bool GpuDevice::isQueueInError() const {
     return m_queueErrorReported;
 }
 
+bool GpuDevice::pollQueueFault(const char* site) {
+    return checkQueue(site);
+}
+
+bool GpuDevice::confirmLastFrame() {
+    if (m_slot < 0 || m_slot >= NUM_FB || checkQueue("confirm-first-frame"))
+        return false;
+    const DkResult rc = m_frameFences[m_slot].wait(1'000'000'000LL);
+    // A failed queue can release its fence waiters; fence success alone is not
+    // proof of GPU completion unless the queue remains healthy as well.
+    if (checkQueue("confirm-first-frame-after-wait"))
+        return false;
+    if (rc != DkResult_Success) {
+        m_queueErrorReported = true;
+        if (s_debugSink) s_debugSink("[gpu-q] first-frame fence wait failed or timed out");
+        if (s_flushSink) s_flushSink();
+        return false;
+    }
+    return true;
+}
+
 GpuDevice::DebugSink GpuDevice::s_debugSink = nullptr;
+GpuDevice::FlushSink GpuDevice::s_flushSink = nullptr;
 
 bool GpuDevice::initialize() {
     m_bulkTeardown = false;
@@ -311,6 +398,8 @@ void GpuDevice::createOffscreenTargets() {
 }
 
 void GpuDevice::ensureOverlayOffscreenTargets() {
+    if (checkQueue("overlay-targets"))
+        return;
     if (m_overlayOffscreenReady)
         return;
     createOffscreenGroup(/*overlay=*/true, m_overlayOffPool);
@@ -338,9 +427,13 @@ void GpuDevice::createOffscreenGroup(bool overlay, GpuPool& pool) {
         totalOff += layouts[i].getSize();
     }
     traceAlloc(overlay ? "offscreen-overlay-pool" : "offscreen-pool", totalOff);
+    noteAttempt(alloctel::Category::Offscreen, totalOff, m_imageMemUsed, imageBudget(), kGpuAlign,
+                m_traceFrame);
     if (!pool.create(m_dev, totalOff, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)) {
         std::fprintf(stderr, "[GpuDevice] offscreen pool creation failed (overlay=%d %u bytes)\n",
                      overlay ? 1 : 0, totalOff);
+        noteFailure(alloctel::Category::Offscreen, alloctel::Cause::DriverFailure, totalOff,
+                    m_imageMemUsed, imageBudget(), kGpuAlign, m_traceFrame);
         return;
     }
 
@@ -375,16 +468,26 @@ void GpuDevice::createOffscreenGroup(bool overlay, GpuPool& pool) {
         cmd.clearColor(0, DkColorMask_RGBA, 0.f, 0.f, 0.f, 0.f);
     }
     cmd.barrier(DkBarrier_Full, DkInvalidateFlags_Image);
-    checkQueue("offscreen-clear");
+    if (checkQueue("offscreen-clear"))
+        return;
     traceQueue("offscreen-clear", 0, overlay ? 1u : 0u, totalOff, 0, true);
     m_queue.submitCommands(cmd.finishList());
-    m_queue.waitIdle();
+    quiesce("offscreen-clear");
+}
+
+// Render thread, once per frame, before anything can return early so that a
+// queue-fault refusal is still reported. Bounded: at most kMaxEventsPerDrain
+// sink calls. noexcept: drainTo swallows a throwing sink (DebugLog builds a
+// std::string, so bad_alloc is possible) and counts it.
+void GpuDevice::drainAllocationTelemetry() noexcept {
+    (void)alloctel::drainTo(g_allocTelemetry, s_debugSink, g_allocDrain);
 }
 
 int GpuDevice::beginFrame() {
+    drainAllocationTelemetry();
     // If the queue is already in a fatal error state, do not touch it.
     // Returning -1 tells the caller rendering cannot proceed.
-    if (isQueueInError())
+    if (checkQueue("begin-frame-entry"))
         return -1;
 
     // Most texture work happens in Activity::onUpdate, before beginFrame. Send
@@ -406,11 +509,23 @@ int GpuDevice::beginFrame() {
     // something exceeded 16.67ms — not what, and not by how much. Four fixes
     // guessed from reading the render path all missed.
     const uint64_t tAcquire = armGetSystemTick();
-    checkQueue("acquire");
+    // submitUploadBatch() above may have been the call that faulted the queue.
+    if (checkQueue("acquire"))
+        return -1;
     m_slot = m_queue.acquireImage(m_swapchain);
+    if (checkQueue("after-acquire") || m_slot < 0 || m_slot >= NUM_FB)
+        return -1;
     traceQueue("acquire", m_slot, 0, 0, 0, true);
     const uint64_t tFence = armGetSystemTick();
-    m_frameFences[m_slot].wait();
+    const DkResult frameWait = m_frameFences[m_slot].wait();
+    if (checkQueue("after-frame-fence"))
+        return -1;
+    if (frameWait != DkResult_Success) {
+        m_queueErrorReported = true;
+        if (s_debugSink) s_debugSink("[gpu-q] frame fence wait failed; stopping GPU work");
+        if (s_flushSink) s_flushSink();
+        return -1;
+    }
     const uint64_t tDone = armGetSystemTick();
 
     m_lastAcquireNs = armTicksToNs(tFence - tAcquire);
@@ -430,15 +545,17 @@ int GpuDevice::beginFrame() {
     return m_slot;
 }
 
-void GpuDevice::endFrame() {
+bool GpuDevice::endFrame() {
     // A faulted queue must not receive further submissions.
-    if (isQueueInError())
-        return;
+    if (checkQueue("end-frame-entry"))
+        return false;
 
     // Upload lists must enter the queue before the frame that can sample their
     // destination images. Queue submission order supplies the GPU dependency;
     // no device-wide idle is needed here.
     submitUploadBatch();
+    if (checkQueue("after-frame-uploads"))
+        return false;
 
     if (m_frameDumpArmed && m_frameDumpBuffers[0] && m_frameDumpBuffers[1]) {
         auto& cmd = m_cmdbuf[m_slot];
@@ -466,12 +583,18 @@ void GpuDevice::endFrame() {
     m_cmdbuf[m_slot].signalFence(m_frameFences[m_slot]);
 
     auto cmdList = m_cmdbuf[m_slot].finishList();
-    checkQueue("frame-submit");
+    if (checkQueue("frame-submit"))
+        return false;
     traceQueue("frame-submit", m_slot, m_frameUploads, m_frameUploadBatches,
                m_frameDumpPending ? 1u : 0u, true);
     const uint64_t tSubmit = armGetSystemTick();
     m_queue.submitCommands(cmdList);
+    // The submit itself can be the call that finds the channel dead.
+    if (checkQueue("present"))
+        return false;
     m_queue.presentImage(m_swapchain, m_slot);
+    if (checkQueue("after-present"))
+        return false;
     traceQueue("present", m_slot, 0, 0, 0, true);
     const uint64_t tPresent = armGetSystemTick();
 
@@ -480,13 +603,18 @@ void GpuDevice::endFrame() {
     m_lastPresentIntervalNs =
         m_prevPresentTick ? armTicksToNs(tPresent - m_prevPresentTick) : 0;
     m_prevPresentTick = tPresent;
+    return true;
 }
 
 bool GpuDevice::requestFrameDump() {
+    if (checkQueue("request-frame-dump"))
+        return false;
     if (!m_frameDumpBuffers[0] || !m_frameDumpBuffers[1]) {
         const uint32_t frameDumpSize = (uint32_t)(physicalWidth() * physicalHeight() * 4);
         for (int i = 0; i < 2; ++i) {
             traceAlloc("frame-dump", frameDumpSize);
+            noteAttempt(alloctel::Category::FrameDump, frameDumpSize, m_imageMemUsed,
+                        imageBudget(), kGpuAlign, m_traceFrame);
             m_frameDumpBuffers[i] = dk::MemBlockMaker{m_dev, frameDumpSize}
                 .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
                 .create();
@@ -494,6 +622,9 @@ bool GpuDevice::requestFrameDump() {
                 std::fprintf(stderr,
                              "[GpuDevice] lazy frame-dump buffer %d allocation failed (%u bytes)\n",
                              i, frameDumpSize);
+                noteFailure(alloctel::Category::FrameDump, alloctel::Cause::DriverFailure,
+                            frameDumpSize, m_imageMemUsed, imageBudget(), kGpuAlign,
+                            m_traceFrame);
                 return false;
             }
         }
@@ -505,12 +636,14 @@ bool GpuDevice::requestFrameDump() {
 }
 
 bool GpuDevice::takeFrameDump(std::vector<std::uint8_t>& rgba) {
-    if (!m_frameDumpPending || !m_frameDumpBuffers[0] || !m_frameDumpBuffers[1])
+    if (!m_frameDumpPending || !m_frameDumpBuffers[0] || !m_frameDumpBuffers[1] ||
+        checkQueue("frame-dump"))
         return false;
 
     // endFrame submitted the copy before present. A dump is diagnostic and
     // deliberately trades one visible hitch for an exact, fully-composed frame.
-    m_queue.waitIdle();
+    if (!quiesce("frame-dump") || checkQueue("frame-dump-after-wait"))
+        return false;
     const uint32_t kBytes = (uint32_t)(physicalWidth() * physicalHeight() * 4);
     const auto* a = static_cast<const std::uint8_t*>(m_frameDumpBuffers[0].getCpuAddr());
     const auto* b = static_cast<const std::uint8_t*>(m_frameDumpBuffers[1].getCpuAddr());
@@ -539,7 +672,7 @@ bool GpuDevice::takeFrameDump(std::vector<std::uint8_t>& rgba) {
 void GpuDevice::beginUploadBatch() {
     if (m_uploadBatchOpen)
         return;
-    if (isQueueInError())
+    if (checkQueue("upload-batch-entry"))
         return;
 
     const int slot = m_uploadSlot;
@@ -548,11 +681,24 @@ void GpuDevice::beginUploadBatch() {
         // the flush threshold or present. A same-frame upload burst can wrap
         // all slots before either occurs, so kick their fence signals before
         // waiting. Without this, Theme Shop's first glyph burst deadlocks.
-        checkQueue("upload-wait-flush");
+        // On a faulted queue neither the flush nor the fence is safe: flush
+        // raises, and the fence may belong to work the dead channel never ran.
+        if (checkQueue("upload-wait-flush"))
+            return;
         traceQueue("upload-wait-flush", slot, m_uploadCopyCount[slot], 0, 0, true);
         m_queue.flush();
+        if (checkQueue("upload-wait-after-flush"))
+            return;
         const uint64_t waitStart = armGetSystemTick();
-        m_uploadFences[slot].wait();
+        const DkResult uploadWait = m_uploadFences[slot].wait();
+        if (checkQueue("upload-wait-after-fence"))
+            return;
+        if (uploadWait != DkResult_Success) {
+            m_queueErrorReported = true;
+            if (s_debugSink) s_debugSink("[gpu-q] upload fence wait failed; stopping GPU work");
+            if (s_flushSink) s_flushSink();
+            return;
+        }
         const uint64_t waitEnd = armGetSystemTick();
         m_frameUploadWaitNs += armTicksToNs(waitEnd - waitStart);
         m_uploadInFlight[slot] = false;
@@ -572,7 +718,7 @@ void GpuDevice::beginUploadBatch() {
 void GpuDevice::submitUploadBatch() {
     if (!m_uploadBatchOpen)
         return;
-    if (isQueueInError()) {
+    if (checkQueue("upload-submit-entry")) {
         m_uploadBatchOpen = false;
         return;
     }
@@ -587,13 +733,20 @@ void GpuDevice::submitUploadBatch() {
     // later texture sampling before signalling that this slot may be reused.
     m_uploadCmdbuf[slot].barrier(DkBarrier_Full, DkInvalidateFlags_Image);
     m_uploadCmdbuf[slot].signalFence(m_uploadFences[slot]);
-    checkQueue("upload-submit");
+    if (checkQueue("upload-submit")) {
+        m_uploadBatchOpen = false;
+        return;
+    }
     traceQueue("upload-submit", slot, m_uploadCopyCount[slot],
                m_uploadStagingPool[slot].used, m_uploadTempStaging[slot] ? 1u : 0u, true);
     m_queue.submitCommands(m_uploadCmdbuf[slot].finishList());
+    m_uploadBatchOpen = false;
+    // Appending the gpfifo entries is where a dead channel is first noticed;
+    // flushing after that would raise.
+    if (checkQueue("upload-flush"))
+        return;
     m_uploadInFlight[slot] = true;
     ++m_frameUploadBatches;
-    m_uploadBatchOpen = false;
     m_uploadSlot = (slot + 1) % UPLOAD_SLOT_COUNT;
     m_queue.flush();
 }
@@ -618,6 +771,8 @@ bool GpuDevice::downloadFramebufferRgba(std::vector<uint8_t>& outRgba,
     // Submits any open upload batch, waits for the queue and retires every
     // upload slot, so slot 0's command buffer is free to borrow below.
     waitIdle();
+    if (checkQueue("fb-download-after-idle"))
+        return false;
 
     const int fullW = FB_WIDTH;
     const int fullH = FB_HEIGHT;
@@ -631,16 +786,32 @@ bool GpuDevice::downloadFramebufferRgba(std::vector<uint8_t>& outRgba,
 
     const uint32_t byteSize = static_cast<uint32_t>(outW) * static_cast<uint32_t>(outH) * 4u;
     const uint32_t stagingSize = (byteSize + kGpuAlign - 1) & ~(kGpuAlign - 1);
-    auto staging = dk::MemBlockMaker{m_dev, stagingSize}
-        .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
-        .create();
-    if (!staging || !staging.getCpuAddr())
+    // Both blocks are owned explicitly (UniqueMemBlock) and covered by one
+    // lifetime guard declared after them: once the copy has been handed to the
+    // queue, any exit that does not carry PROVEN completion abandons them
+    // instead of destroying memory the GPU may still write or read. Exits
+    // before the submission release them normally.
+    BackingStatus bsStaging = BackingStatus::Ok;
+    DkBackedBlock staging = DkBackedBlock::create(
+        stagingSize, kGpuAlign,
+        [this](void* storage, uint32_t sz) {
+            return dk::UniqueMemBlock(dk::MemBlockMaker{m_dev, sz}
+                .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
+                .setStorage(storage)
+                .create());
+        },
+        bsStaging);
+    if (!staging || bsStaging != BackingStatus::Ok || !staging.block().getCpuAddr())
         return false;
 
     // Full-res path needs an uncompressed blit target: swapchain images use
     // HwCompression, and copyImageToBuffer from those is unreliable / soft.
     dk::Image tempImage;
-    dk::UniqueMemBlock tempImageMem;
+    DkBackedBlock tempImageMem;
+    ReadbackLifetimeGuard readbackGuard([&] {
+        staging.leak();
+        tempImageMem.leak();
+    });
     if (!useHalf) {
         dk::ImageLayout layout;
         dk::ImageLayoutMaker{m_dev}
@@ -650,12 +821,19 @@ bool GpuDevice::downloadFramebufferRgba(std::vector<uint8_t>& outRgba,
             .initialize(layout);
         const uint32_t imgSize =
             (static_cast<uint32_t>(layout.getSize()) + kGpuAlign - 1) & ~(kGpuAlign - 1);
-        tempImageMem = dk::MemBlockMaker{m_dev, imgSize}
-            .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
-            .create();
-        if (!tempImageMem)
+        BackingStatus bsImg = BackingStatus::Ok;
+        tempImageMem = DkBackedBlock::create(
+            imgSize, kGpuAlign,
+            [this](void* storage, uint32_t sz) {
+                return dk::UniqueMemBlock(dk::MemBlockMaker{m_dev, sz}
+                    .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
+                    .setStorage(storage)
+                    .create());
+            },
+            bsImg);
+        if (!tempImageMem || bsImg != BackingStatus::Ok)
             return false;
-        tempImage.initialize(layout, tempImageMem, 0);
+        tempImage.initialize(layout, tempImageMem.block(), 0);
     }
 
     // PoloNX's upload path has one command buffer; this fork's has a ring of
@@ -692,7 +870,7 @@ bool GpuDevice::downloadFramebufferRgba(std::vector<uint8_t>& outRgba,
                                static_cast<uint32_t>(outH), 1};
     cmd.copyImageToBuffer(
         srcView, copyRect,
-        DkCopyBuf{staging.getGpuAddr(), 0, 0});
+        DkCopyBuf{staging.block().getGpuAddr(), 0, 0});
 
     // Force a 3D-engine sync so the copy finishes before CPU reads.
     // See deko3d notes on copyImageToBuffer + L2 invalidation.
@@ -700,24 +878,115 @@ bool GpuDevice::downloadFramebufferRgba(std::vector<uint8_t>& outRgba,
     cmd.replayCmds({threedNop});
     cmd.barrier(DkBarrier_None, DkInvalidateFlags_L2Cache);
 
-    checkQueue("fb-download");
+    if (checkQueue("fb-download"))
+        return false;
     traceQueue("fb-download", 0, (uint32_t)outW, (uint32_t)outH, 0, true);
+    // From here the GPU may reference both blocks, including when the submit
+    // itself is the call that finds the channel dead.
+    readbackGuard.markSubmitted();
     m_queue.submitCommands(cmd.finishList());
-    m_queue.waitIdle();
+    // A local queue-error flag is "stop issuing work", never completion: leave
+    // without a proven quiesce and the guard abandons both blocks.
+    if (checkQueue("fb-download-after-submit"))
+        return false;
+    if (!quiesce("fb-download"))
+        return false;  // timeout / failed wait / faulted queue: guard abandons
+    readbackGuard.markCompletionProven();
+    if (checkQueue("fb-download-after-wait"))
+        return false;
 
-    outRgba.resize(byteSize);
-    std::memcpy(outRgba.data(), staging.getCpuAddr(), byteSize);
+    try {
+        outRgba.resize(byteSize);
+    } catch (...) {
+        return false;
+    }
+    std::memcpy(outRgba.data(), staging.block().getCpuAddr(), byteSize);
     return true;
+}
+
+// Waits for the queue and proves it. Returns true only when every submitted
+// command has completed on a queue that is still healthy. On any other outcome
+// the process-wide pin is set and nothing submitted is retired, recycled or
+// destroyed by this process from then on (see GpuQuiesce.hpp).
+bool GpuDevice::quiesce(const char* site) {
+    if (gpuMemoryPinned()) {
+        // A new device can inherit the process-wide pin after reinitialization.
+        // Keep the local stop flag consistent: callers must not reuse command
+        // memory when this quiesce did not retire outstanding submissions.
+        m_queueErrorReported = true;
+        return false;
+    }
+    // Diagnostics only (first discovery dumps the ring); the verdict below uses
+    // the library's own error state, not the local stop flag.
+    checkQueue(site);
+    const bool exists = static_cast<bool>(m_queue);
+    const bool errBefore = exists && m_queue.isInErrorState();
+    FenceOutcome outcome = FenceOutcome::Failed;
+    bool errAfter = errBefore;
+    if (exists && !errBefore) {
+        traceQueue(site, -1, 0, 0, 0, true);
+        dk::Fence fence;
+        m_queue.signalFence(fence, true);
+        m_queue.flush();
+        const DkResult rc = fence.wait(kQuiesceTimeoutNs);
+        outcome = rc == DkResult_Success ? FenceOutcome::Success
+                : rc == DkResult_Timeout ? FenceOutcome::Timeout : FenceOutcome::Failed;
+        errAfter = m_queue.isInErrorState();
+    }
+    const bool proven = quiesceProven(exists, errBefore, outcome, errAfter);
+    if (!proven) {
+        pinGpuMemory();
+        m_queueErrorReported = true;
+        if (s_debugSink) {
+            char buf[200];
+            std::snprintf(buf, sizeof(buf),
+                          "[gpu-q] quiesce at %s NOT proven (queue_error_before=%d outcome=%d "
+                          "queue_error_after=%d): GPU memory pinned, nothing will be released",
+                          site, errBefore ? 1 : 0, static_cast<int>(outcome), errAfter ? 1 : 0);
+            s_debugSink(buf);
+        }
+        if (s_flushSink) s_flushSink();
+    }
+    return proven;
 }
 
 void GpuDevice::waitIdle() {
     if (!m_queue)
         return;
     submitUploadBatch();
-    checkQueue("waitIdle");
-    traceQueue("waitIdle", -1, 0, 0, 0, true);
-    m_queue.waitIdle();
-    retireSubmittedUploads();
+    // Retire the upload slots only when completion was actually proven. A
+    // timeout, a failed wait or a failed channel is not completion.
+    if (quiesce("waitIdle"))
+        retireSubmittedUploads();
+}
+
+// Abandons every deko3d object that the GPU may still be using. Only called
+// after a quiesce failed. The objects stay allocated until process exit; this
+// code makes no claim about how the platform reclaims them.
+void GpuDevice::leakAllGpuObjects() {
+    leakHandle(m_swapchain);
+    for (int i = 0; i < NUM_FB; ++i)
+        leakHandle(m_cmdbuf[i]);
+    for (int i = 0; i < UPLOAD_SLOT_COUNT; ++i) {
+        leakHandle(m_uploadCmdbuf[i]);
+        leakHandle(m_uploadTempStaging[i]);
+    }
+    for (int i = 0; i < 2; ++i)
+        leakHandle(m_frameDumpBuffers[i]);
+    for (auto& chunk : m_imageChunks)
+        leakHandle(chunk.block);
+    GpuPool* pools[] = {&m_fbPool, &m_dsPool, &m_codePool, &m_dataPool, &m_imagePool,
+                        &m_offPool, &m_overlayOffPool};
+    for (GpuPool* pool : pools)
+        leakHandle(pool->block);
+    for (int i = 0; i < NUM_FB; ++i)
+        leakHandle(m_cmdPool[i].block);
+    for (int i = 0; i < UPLOAD_SLOT_COUNT; ++i) {
+        leakHandle(m_uploadCmdPool[i].block);
+        leakHandle(m_uploadStagingPool[i].block);
+    }
+    leakHandle(m_queue);
+    leakHandle(m_dev);
 }
 
 void GpuDevice::beginBulkTeardown() {
@@ -731,11 +1000,18 @@ uint64_t GpuDevice::s_imageBudget = GpuDevice::kDefaultImageBudget;
 
 
 dk::UniqueMemBlock GpuDevice::allocImageMemory(uint32_t size) {
+    if (checkQueue("alloc-image")) {
+        noteFailure(alloctel::Category::Image, alloctel::Cause::QueueFault, size,
+                    m_imageMemUsed, imageBudget(), kGpuAlign, m_traceFrame);
+        return {};
+    }
     size = (size + kGpuAlign - 1) & ~(kGpuAlign - 1);
     if (m_imageMemUsed + size > imageBudget()) {
         std::fprintf(stderr, "[GpuDevice] image budget exceeded (%llu + %u > %llu), skipping\n",
                      (unsigned long long)m_imageMemUsed, size,
                      (unsigned long long)imageBudget());
+        noteFailure(alloctel::Category::Image, alloctel::Cause::BudgetRefused, size,
+                    m_imageMemUsed, imageBudget(), kGpuAlign, m_traceFrame);
         return {};  // return empty MemBlock — caller should check validity
     }
     // Do not treat TotalMemorySize - UsedMemorySize as malloc headroom here.
@@ -746,6 +1022,8 @@ dk::UniqueMemBlock GpuDevice::allocImageMemory(uint32_t size) {
 
     if (size >= kTraceMinBytes)
         traceAlloc("image", size, m_imageMemUsed, imageBudget(), m_imageChunks.size());
+    noteAttempt(alloctel::Category::Image, size, m_imageMemUsed, imageBudget(), kGpuAlign,
+                m_traceFrame);
     auto blk = dk::MemBlockMaker{m_dev, size}
         .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
         .create();
@@ -755,6 +1033,8 @@ dk::UniqueMemBlock GpuDevice::allocImageMemory(uint32_t size) {
     // deko3d image with an invalid block.
     if (!blk) {
         std::fprintf(stderr, "[GpuDevice] image allocation failed (%u bytes)\n", size);
+        noteFailure(alloctel::Category::Image, alloctel::Cause::DriverFailure, size,
+                    m_imageMemUsed, imageBudget(), kGpuAlign, m_traceFrame);
         return {};
     }
 
@@ -770,15 +1050,71 @@ void GpuDevice::freeImageMemory(uint32_t size) {
         m_imageMemUsed = 0;
 }
 
+DkBackedBlock GpuDevice::allocOptionalImageMemory(uint64_t size, LoadStatus& status) {
+    status = LoadStatus::Ok;
+    if (checkQueue("alloc-image")) {
+        status = LoadStatus::QueueError;
+        return {};
+    }
+    if (GpuDevice::resourcesPinned()) {
+        status = LoadStatus::Pinned;
+        return {};
+    }
+    uint32_t rounded = 0;
+    if (roundUpBacking(size, kGpuAlign, rounded) != BackingStatus::Ok) {
+        status = LoadStatus::Refused;
+        return {};
+    }
+    if (m_imageMemUsed + rounded > imageBudget()) {
+        status = LoadStatus::BudgetRefused;
+        return {};
+    }
+
+    BackingStatus bs = BackingStatus::Ok;
+    DkBackedBlock blk = DkBackedBlock::create(
+        rounded, kGpuAlign,
+        [this](void* storage, uint32_t sz) {
+            return dk::UniqueMemBlock(dk::MemBlockMaker{m_dev, sz}
+                .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
+                .setStorage(storage)
+                .create());
+        },
+        bs);
+    if (bs != BackingStatus::Ok) {
+        status = LoadStatus::AllocUnavailable;
+        struct mallinfo mi = mallinfo();
+        std::fprintf(stderr,
+            "[GpuDevice] optional image backing refused (%u bytes) — heap arena=%zu used=%zu free=%zu chunks=%zu\n",
+            rounded, mi.arena, mi.uordblks, mi.fordblks, mi.ordblks);
+        return {};
+    }
+    m_imageMemUsed += rounded;
+    return blk;
+}
+
+DkBackedBlock GpuDevice::allocOptionalImageMemory(uint64_t size) {
+    LoadStatus s = LoadStatus::Ok;
+    return allocOptionalImageMemory(size, s);
+}
+
 GpuDevice::ImageAlloc GpuDevice::allocImageFromPool(uint32_t size, uint32_t alignment) {
+    if (checkQueue("alloc-image-pool")) {
+        noteFailure(alloctel::Category::PoolImage, alloctel::Cause::QueueFault, size,
+                    m_imageMemUsed, imageBudget(), alignment, m_traceFrame);
+        return {};
+    }
     if (alignment < kGpuAlign) alignment = kGpuAlign;
     size = (size + kGpuAlign - 1) & ~(kGpuAlign - 1);
     if (m_imageMemUsed + size > imageBudget()) {
         std::fprintf(stderr, "[GpuDevice] pool budget exceeded (%llu + %u > %llu)\n",
                      (unsigned long long)m_imageMemUsed, size,
                      (unsigned long long)imageBudget());
+        noteFailure(alloctel::Category::PoolImage, alloctel::Cause::BudgetRefused, size,
+                    m_imageMemUsed, imageBudget(), alignment, m_traceFrame);
         return {};
     }
+    noteAttempt(alloctel::Category::PoolImage, size, m_imageMemUsed, imageBudget(), alignment,
+                m_traceFrame);
     // Try to fit in an existing chunk
     for (auto& chunk : m_imageChunks) {
         uint32_t aligned = (chunk.used + alignment - 1) & ~(alignment - 1);
@@ -793,11 +1129,16 @@ GpuDevice::ImageAlloc GpuDevice::allocImageFromPool(uint32_t size, uint32_t alig
     uint32_t chunkSize = std::max(kImageChunkSize, size);
     chunkSize = (chunkSize + kGpuAlign - 1) & ~(kGpuAlign - 1);
     traceAlloc("pool-chunk", chunkSize, m_imageMemUsed, imageBudget(), m_imageChunks.size());
+    noteAttempt(alloctel::Category::PoolChunk, chunkSize, m_imageMemUsed, imageBudget(),
+                kGpuAlign, m_traceFrame);
     auto blk = dk::MemBlockMaker{m_dev, chunkSize}
         .setFlags(DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image)
         .create();
-    if (!blk)
+    if (!blk) {
+        noteFailure(alloctel::Category::PoolChunk, alloctel::Cause::DriverFailure, chunkSize,
+                    m_imageMemUsed, imageBudget(), kGpuAlign, m_traceFrame);
         return {};   // callers already treat an invalid ImageAlloc as "no memory"
+    }
     m_imageChunks.push_back({std::move(blk), chunkSize, size});
     m_imageMemUsed += size;
     m_poolMemUsed  += size;
@@ -811,6 +1152,10 @@ void GpuDevice::resetImagePool() {
     // list being recorded, so call this only at a frame boundary, when no
     // recorded draw references a pool image. (No caller exists today.)
     waitIdle();
+    if (gpuMemoryPinned()) {
+        for (auto& chunk : m_imageChunks)
+            leakHandle(chunk.block);
+    }
     m_imageChunks.clear();
     // Only subtract pool memory; individual allocations remain tracked.
     if (m_poolMemUsed <= m_imageMemUsed)
@@ -822,7 +1167,8 @@ void GpuDevice::resetImagePool() {
 
 bool GpuDevice::uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
                               uint32_t w, uint32_t h, uint64_t expectedBytes,
-                              bool reuploadsLiveImage)
+                              bool reuploadsLiveImage, uint32_t blockWidth,
+                              uint32_t blockHeight, uint32_t blockBytes)
 {
     // deko3d does not report a bad upload, it calls svcBreak: a crash report
     // resolving to dk::detail::RaiseError under ImageLayout::calcLevelOffset is
@@ -844,18 +1190,23 @@ bool GpuDevice::uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
         return false;
     }
 
-    // Maxwell 2D copy engine (LAUNCH_DMA) requires source pitch to be a multiple
-    // of 32 bytes. When w * 4 is not 32-byte aligned (e.g. 1276px video frames),
-    // copy rows with an aligned pitch to prevent hardware copy engine fault (0x367).
-    const uint32_t srcPitch = (size >= static_cast<uint64_t>(w) * h * 4u)
-        ? static_cast<uint32_t>(w) * 4u
-        : (static_cast<uint32_t>(size) / static_cast<uint32_t>(h));
-    const uint32_t dstPitch = (srcPitch + 31u) & ~31u;
-    const uint32_t uploadBytes = (dstPitch != srcPitch)
-        ? (dstPitch * static_cast<uint32_t>(h))
-        : size;
-
+    UploadLayout layout;
+    if (!makeUploadLayout(w, h, blockWidth, blockHeight, blockBytes, size, layout)) {
+        std::fprintf(stderr, "[GpuDevice] invalid upload layout %ux%u size=%u\n", w, h, size);
+        return false;
+    }
+    const uint32_t srcPitch = layout.sourcePitch;
+    const uint32_t dstPitch = layout.stagingPitch;
+    const uint32_t uploadBytes = layout.stagingBytes;
+    // A faulted queue accepts no more work, and beginUploadBatch() then leaves
+    // no batch open: recording a copy would write into a command buffer that
+    // is not armed. The caller treats this as a failed upload and drops the
+    // texture, which is all a dying menu needs.
+    if (checkQueue("upload-entry"))
+        return false;
     beginUploadBatch();
+    if (!m_uploadBatchOpen)
+        return false;
 
     const auto& currentStaging = m_uploadStagingPool[m_uploadSlot];
     const bool oversized = uploadBytes > currentStaging.size;
@@ -875,6 +1226,11 @@ bool GpuDevice::uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
         beginUploadBatch();
     }
 
+    // A submission or slot wait above can discover a dead queue. Never record
+    // into an unarmed command buffer or allocate staging after that failure.
+    if (!m_uploadBatchOpen || checkQueue("upload-reopen"))
+        return false;
+
     const int slot = m_uploadSlot;
     void* srcCpu = nullptr;
     DkGpuAddr srcGpu = 0;
@@ -885,6 +1241,8 @@ bool GpuDevice::uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
             std::fprintf(stderr,
                          "[GpuDevice] upload staging allocation failed for texture (%u bytes)\n",
                          uploadBytes);
+            noteFailure(alloctel::Category::UploadStaging, alloctel::Cause::PoolExhausted,
+                        uploadBytes, m_imageMemUsed, imageBudget(), 256u, m_traceFrame);
             return false;
         }
         srcCpu = m_uploadStagingPool[slot].cpuAddr(offset);
@@ -892,6 +1250,8 @@ bool GpuDevice::uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
     } else {
         const uint32_t allocSize = (uploadBytes + kGpuAlign - 1) & ~(kGpuAlign - 1);
         traceAlloc("upload-staging", allocSize, m_imageMemUsed, imageBudget(), m_imageChunks.size());
+        noteAttempt(alloctel::Category::UploadStaging, allocSize, m_imageMemUsed, imageBudget(),
+                    kGpuAlign, m_traceFrame);
         m_uploadTempStaging[slot] = dk::MemBlockMaker{m_dev, allocSize}
             .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
             .create();
@@ -902,16 +1262,18 @@ bool GpuDevice::uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
             std::fprintf(stderr,
                          "[GpuDevice] failed temp staging allocation for texture (%u bytes)\n",
                          uploadBytes);
+            noteFailure(alloctel::Category::UploadStaging, alloctel::Cause::DriverFailure,
+                        allocSize, m_imageMemUsed, imageBudget(), kGpuAlign, m_traceFrame);
             return false;
         }
     }
 
     if (dstPitch == srcPitch) {
-        std::memcpy(srcCpu, pixels, size);
+        std::memcpy(srcCpu, pixels, uploadBytes);
     } else {
         const uint8_t* srcRow = static_cast<const uint8_t*>(pixels);
         uint8_t* dstRow = static_cast<uint8_t*>(srcCpu);
-        for (int y = 0; y < h; ++y) {
+        for (uint32_t y = 0; y < layout.rows; ++y) {
             std::memcpy(dstRow, srcRow, srcPitch);
             srcRow += srcPitch;
             dstRow += dstPitch;
@@ -941,7 +1303,7 @@ bool GpuDevice::uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
     // now; normal batches flush at capacity or immediately before endFrame.
     if (oversized || m_uploadCopyCount[slot] >= UPLOAD_COPIES_PER_BATCH)
         submitUploadBatch();
-    return true;
+    return !checkQueue("upload-result");
 }
 
 void GpuDevice::shutdown() {
@@ -953,6 +1315,12 @@ void GpuDevice::shutdown() {
     // boundary if anything managed to enqueue after that one-time drain.
     if (m_queue && (!m_bulkTeardown || uploadWorkOutstanding))
         waitIdle();
+    if (gpuMemoryPinned()) {
+        // Completion was never proven. Destroying the queue would wait forever
+        // (healthy) or close the channel, and destroying the device or any
+        // block would unmap memory a command may still use. Abandon them.
+        leakAllGpuObjects();
+    }
     m_swapchain    = {};
     for (int i = 0; i < NUM_FB; ++i)
         m_cmdbuf[i] = {};
@@ -991,14 +1359,23 @@ void GpuDevice::shutdown() {
 }
 
 GpuDevice::ImageAlloc GpuDevice::allocFromArena(ImageArena& arena, uint32_t size, uint32_t alignment) {
+    if (checkQueue("alloc-image-arena")) {
+        noteFailure(alloctel::Category::ArenaImage, alloctel::Cause::QueueFault, size,
+                    m_imageMemUsed, imageBudget(), alignment, m_traceFrame);
+        return {};
+    }
     if (alignment < kGpuAlign) alignment = kGpuAlign;
     size = (size + kGpuAlign - 1) & ~(kGpuAlign - 1);
     if (m_imageMemUsed + size > imageBudget()) {
         std::fprintf(stderr, "[GpuDevice] arena budget exceeded (%llu + %u > %llu)\n",
                      (unsigned long long)m_imageMemUsed, size,
                      (unsigned long long)imageBudget());
+        noteFailure(alloctel::Category::ArenaImage, alloctel::Cause::BudgetRefused, size,
+                    m_imageMemUsed, imageBudget(), alignment, m_traceFrame);
         return {};
     }
+    noteAttempt(alloctel::Category::ArenaImage, size, m_imageMemUsed, imageBudget(), alignment,
+                m_traceFrame);
     if (!arena.chunks.empty()) {
         auto& chunk = arena.chunks.back();
         const uint32_t aligned = (arena.lastUsed + alignment - 1) & ~(alignment - 1);
@@ -1012,10 +1389,14 @@ GpuDevice::ImageAlloc GpuDevice::allocFromArena(ImageArena& arena, uint32_t size
     uint32_t chunkSize = std::max(kArenaChunkSize, size);
     chunkSize = (chunkSize + kGpuAlign - 1) & ~(kGpuAlign - 1);
     traceAlloc("arena-chunk", chunkSize, m_imageMemUsed, imageBudget(), arena.chunks.size());
+    noteAttempt(alloctel::Category::ArenaChunk, chunkSize, m_imageMemUsed, imageBudget(),
+                kGpuAlign, m_traceFrame);
     GpuPool pool;
     pool.create(m_dev, chunkSize, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
     if (!pool.block) {
         std::fprintf(stderr, "[GpuDevice] arena chunk allocation failed (%u bytes)\n", chunkSize);
+        noteFailure(alloctel::Category::ArenaChunk, alloctel::Cause::DriverFailure, chunkSize,
+                    m_imageMemUsed, imageBudget(), kGpuAlign, m_traceFrame);
         return {};
     }
     arena.chunks.push_back(std::move(pool));
@@ -1035,6 +1416,10 @@ void GpuDevice::releaseImageArena(ImageArena& arena) {
     // the same moments it was already allowed to destroy the Textures that view
     // them, and the wait covers the queue exactly as the Texture path does.
     waitIdle();
+    if (gpuMemoryPinned()) {
+        for (auto& chunk : arena.chunks)
+            leakHandle(chunk.block);
+    }
     arena.chunks.clear();
     if (arena.totalBytes <= m_imageMemUsed)
         m_imageMemUsed -= arena.totalBytes;

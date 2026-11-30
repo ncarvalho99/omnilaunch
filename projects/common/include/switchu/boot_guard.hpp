@@ -2,7 +2,7 @@
 // Menu start-up crash-loop guard: pure state machine and on-disk format.
 //
 // No libnx or filesystem calls here, so the transitions are unit-tested on the
-// host (tests/boot_guard_test.cpp). The daemon owns persistence and the
+// host (unit tests). The daemon owns persistence and the
 // reboot/override side effects; the menu only reads the stage.
 //
 // Evidence the thresholds come from (daemon.log of a real crash loop): the menu

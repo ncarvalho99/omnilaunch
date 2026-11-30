@@ -2,6 +2,9 @@
 
 #include "GameCheatManager.hpp"
 #include "settings/TabbedOverlayScreen.hpp"
+#include "details/DossierLogic.hpp"
+
+#include <nxui/core/Texture.hpp>
 
 #include <functional>
 #include <string>
@@ -15,6 +18,9 @@ public:
 
     using ToggleOffCb = std::function<void()>;
     void onToggleOffSfx(ToggleOffCb cb) { m_toggleOffSfxCb = std::move(cb); }
+    // Backdrop lent by the dossier below; resolved per frame, never retained.
+    using BackdropProvider = std::function<const nxui::Texture*()>;
+    void setBackdropProvider(BackdropProvider cb) { m_backdrop = std::move(cb); }
 
 protected:
     void buildTabs() override;
@@ -22,6 +28,7 @@ protected:
     bool customContentUsesPanel() const override { return true; }
     bool drawsCustomContentPanel() const override { return false; }
     bool hidesTabRail() const override { return true; }
+    bool ownsFullScreen() const override { return true; }
     void drawCustomContent(nxui::Renderer& ren, const nxui::Rect& panel,
                            const nxui::Rect& content, float opacity) override;
     bool handleCustomPressA() override;
@@ -31,6 +38,8 @@ protected:
     bool handleCustomNavDown() override;
     bool handleCustomNavLeft() override;
     bool handleCustomNavRight() override;
+    bool handleCustomTouch(nxui::Input& input, const nxui::Rect& panel, const nxui::Rect& tabs,
+                           const nxui::Rect& content) override;
     std::string currentAccessibilitySummary() const override;
 
 private:
@@ -48,4 +57,8 @@ private:
     int m_currentBuild = 0;
     int m_selected = 0;
     ToggleOffCb m_toggleOffSfxCb;
+    BackdropProvider m_backdrop;
+    dossier::TouchGesture m_gesture;
+    std::vector<std::pair<int, nxui::Rect>> m_hitRows;
+    nxui::Rect m_hitToggleAll{0.f, 0.f, 0.f, 0.f};
 };

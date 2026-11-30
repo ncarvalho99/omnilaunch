@@ -5,8 +5,10 @@
 #include <cstdint>
 #include <future>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
+#include <switchu/service_endpoints.hpp>
 
 namespace nxui {
 class ThreadPool;
@@ -14,6 +16,30 @@ class ThreadPool;
 
 class ThemeCatalogClient {
 public:
+    struct IconPreview {
+        std::string id;
+        std::string fileName;
+        std::string labelKey;
+        std::string url;
+    };
+
+    struct CardAtlas {
+        std::string url;
+        int width = 0;
+        int height = 0;
+        int cellWidth = 64;
+        int cellHeight = 64;
+        struct IconCell {
+            std::string file;
+            float x = 0.f;
+            float y = 0.f;
+            float width = 0.f;
+            float height = 0.f;
+        };
+        std::vector<IconCell> icons;
+        bool valid() const { return !url.empty() && width > 0 && height > 0 && !icons.empty(); }
+    };
+
     struct Entry {
         std::string id;
         std::string name;
@@ -26,6 +52,12 @@ public:
         // instalador voltar a baixar arquivo por arquivo, que e o que todo
         // catalogo publicado antes deste campo continua servindo.
         std::string package;
+        std::string description;
+        std::vector<IconPreview> iconPreviews;
+        std::optional<CardAtlas> cardAtlas;
+        std::optional<std::uint64_t> downloads7d;
+        std::optional<std::uint64_t> publishedAt;
+        std::optional<std::uint64_t> updatedAt;
         std::uint64_t packageBytes = 0;
         // O que o tema ocupa depois de descompactado. Os dois numeros ficam
         // longe um do outro num tema -- os quadros comprimem muito -- e quem
@@ -74,8 +106,8 @@ public:
     //
     // Every path in the catalog resolves against the directory this URL sits
     // in, so the tree works the same served from a domain root or a subfolder.
-    static constexpr const char* kDefaultCatalogUrl = "https://themes.nclabs.dev/omnilaunch.json";
-    static constexpr const char* kFallbackCatalogUrl = "https://themes.nclabs.dev/index.json";
+    static constexpr const char* kDefaultCatalogUrl = switchu::endpoints::kThemeCatalogDefaultUrl;
+    static constexpr const char* kFallbackCatalogUrl = switchu::endpoints::kThemeCatalogFallbackUrl;
 
     // PoloNX's catalogue is read alongside ours rather than replaced by it: his
     // themes work here, and there is no reason to offer fewer of them. Ours is

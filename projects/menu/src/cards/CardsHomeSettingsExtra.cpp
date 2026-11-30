@@ -118,6 +118,10 @@ void CardsHomeActivity::waitWallpaper() {
 }
 
 void CardsHomeActivity::startWallpaper(bool shuffle) {
+    // Recovery avoids optional GPU artwork even if a preference is changed;
+    // the player's selected wallpaper remains saved for normal startup.
+    if (m_core.config().safeMode())
+        return;
     waitWallpaper();
     auto& c = m_core.config().cards;
     const std::string chosen = c.wallpaper;

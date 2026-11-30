@@ -198,11 +198,13 @@ public:
         std::string              name;
         // Optional stable id (names are translated). Never shown.
         std::string              key;
+        std::string              iconPath;
         std::vector<SettingItem> items;
         std::function<void(Tab&, TabbedOverlayScreen&)> onUpdate;
     };
 
 protected:
+    virtual void onHide() {}
     virtual void buildTabs() = 0;
     // Lazy screens build a tab's items on first view (off the UI thread);
     // called before a tab's widgets are built. Default: tabs are eager.
@@ -218,6 +220,8 @@ protected:
     // border visible through translucent artwork.
     virtual bool drawsCustomContentPanel() const { return true; }
     virtual bool hidesTabRail() const { return false; }
+    // A custom screen may own the entire framebuffer instead of the glass panel.
+    virtual bool ownsFullScreen() const { return false; }
     // A derived screen may arm a short render trace for a focused performance
     // investigation. The base consumes it once per rendered frame so a custom
     // layout cannot accidentally leave the trace armed when its tab changes.
@@ -347,6 +351,9 @@ protected:
     mutable std::mutex m_toastMutex;
     std::string m_toastText;
     float m_uiTime = 0.f;
+
+    nxui::Texture m_themeShopLogoTex;
+    bool m_themeShopLogoTexAttempted = false;
 
     int   m_tabSwitchDir    = 0;
     nxui::AnimatedFloat m_contentSlideAnim;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "details/DossierLogic.hpp"
 #include <nxui/widgets/GlassWidget.hpp>
 #include <nxui/core/Animation.hpp>
 #include <nxui/core/Font.hpp>
@@ -51,6 +52,11 @@ public:
     const std::string& text() const { return m_text; }
 
     void handleTouch(nxui::Input& input);
+    void cancelTouchGesture() { m_touchGesture.cancel(); }
+
+    nxui::Rect currentCursorRect() const;
+    int currentRow() const { return m_row; }
+    int currentColumn() const { return m_column; }
 
 protected:
     void onUpdate(float dt) override;
@@ -102,11 +108,18 @@ private:
     int m_row = 0;
     int m_column = 0;
     float m_caretTime = 0.f;
-    int m_touchRow = -1;
-    int m_touchColumn = -1;
+    dossier::TouchGesture m_touchGesture;
 
     std::vector<std::vector<Key>> m_letters;
     std::vector<std::vector<Key>> m_symbols;
+
+    void updateCursorTarget(bool immediate);
+
+    bool m_cursorInitialized = false;
+    nxui::AnimatedFloat m_cursorX;
+    nxui::AnimatedFloat m_cursorY;
+    nxui::AnimatedFloat m_cursorW;
+    nxui::AnimatedFloat m_cursorH;
 
     AcceptCallback m_acceptCb;
     VoidCallback m_cancelCb;
@@ -116,8 +129,8 @@ private:
     StringCallback m_accessibilityCb;
 
     static constexpr int kColumns = 10;
-    static constexpr float kPanelX = 96.f;
-    static constexpr float kPanelY = 84.f;
-    static constexpr float kPanelW = 1088.f;
-    static constexpr float kPanelH = 552.f;
+    static constexpr float kPanelX = 140.f;
+    static constexpr float kPanelY = 100.f;
+    static constexpr float kPanelW = 1000.f;
+    static constexpr float kPanelH = 520.f;
 };

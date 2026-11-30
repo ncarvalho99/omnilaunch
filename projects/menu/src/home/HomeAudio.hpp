@@ -32,13 +32,21 @@ public:
     bool reloadMusicTracks(const AppConfig& config, const std::vector<ThemePreset>& themes);
     std::vector<std::string> scanAvailablePresets();
 
-    // The music player (Classic and Cards share one) has two lists: the HOME
-    // playlist (downloaded songs plus the active theme's music) and the music
-    // of every installed theme. Playing from the second one makes it the
-    // queue until a song of the first is chosen again.
-    enum class Queue { Home, Themes };
-    void playHomeTrack(int index, const AppConfig& config);
+    // Automatic HOME BGM, explicitly selected downloads and explicitly selected
+    // installed-theme music are separate playback queues on the same mixer.
+    enum class Queue { Home, User, Themes };
+    bool playHomeTrack(int index, const AppConfig& config);
     void playThemeTrack(const std::vector<TrackInfo>& themes, int index);
+    void finishUserSession(const AppConfig& config, const std::vector<ThemePreset>& themes);
+    void update(const AppConfig& config, const std::vector<ThemePreset>& themes);
+    // Unlock/wake restoration: resume what lock suspended, or restart only the
+    // automatic theme queue. A stopped user session is never restarted here.
+    void resumeAfterLock(const AppConfig& config);
+    // The "background music" switch. Off silences the mixer and ends any user
+    // session (no theme restart while off); On starts only the automatic queue.
+    // It never resumes or restarts a downloaded song.
+    void setMusicEnabled(AppConfig& config, bool enabled,
+                         const std::vector<ThemePreset>& themes);
     // Removes a downloaded song (and its cover) from the SD music folder;
     // refuses anything outside it. The caller reloads the playlist.
     static bool deleteCustomTrack(const std::string& path);
@@ -59,7 +67,7 @@ public:
     std::vector<std::string> themeMusicTracks;
     std::string themeMusicName;       // name of the theme themeMusicTracks belong to
     std::vector<TrackInfo> customBgmTracks;
-    std::vector<TrackInfo> homeTracks; // the HOME playlist as last built
+    std::vector<TrackInfo> homeTracks; // downloaded library, independent of active queue
     Queue queue = Queue::Home;
 
 private:

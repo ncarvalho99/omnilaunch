@@ -390,7 +390,7 @@ std::shared_ptr<const I18n::Map> I18n::loadJsonMapFromFile(const std::string& pa
     // for, not repeated. A missing or broken file is not cached.
     using Entry = std::shared_future<std::shared_ptr<const Map>>;
     static std::mutex cacheMutex;
-    static std::unordered_map<std::string, Entry> cache;
+    static auto& cache = *new std::unordered_map<std::string, Entry>();
     std::promise<std::shared_ptr<const Map>> promise;
     Entry existing;
     {

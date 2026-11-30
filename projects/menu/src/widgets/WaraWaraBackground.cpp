@@ -512,10 +512,8 @@ void WaraWaraBackground::pumpImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
     if (m_pendingStill && m_pendingStill->done.load(std::memory_order_acquire)) {
         auto job = std::move(m_pendingStill);
         m_pendingStill.reset();
-        const bool videoShowing = m_videoPlayer.isOpened() && m_videoPlayer.texture() &&
-                                  m_videoPlayer.texture()->valid();
-        // Not needed once the video draws, and never over a sequence.
-        if (!videoShowing && m_frames.empty() && job->image.valid()) {
+        // Always preserve the still background as a stable fallback in case video fails or stops
+        if (m_frames.empty() && job->image.valid()) {
             nxui::Texture still;
             if (still.loadFromDecoded(gpu, ren, job->image))
                 m_backgroundImage = std::move(still);
@@ -523,8 +521,16 @@ void WaraWaraBackground::pumpImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
     }
     if (m_videoPlayer.isOpened()) {
         m_videoPlayer.tick(gpu, ren);
-        if (m_backgroundImage.valid() && m_videoPlayer.texture() && m_videoPlayer.texture()->valid()) {
-            m_backgroundImage = nxui::Texture{};
+        if (!m_videoPlayer.failedPath().empty())
+            m_persistedFailedVideoPath = m_videoPlayer.failedPath();
+    } else if (!m_activeVideoPath.empty() && m_videoRetryCount < 3) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= m_videoRetryDeadline) {
+            ++m_videoRetryCount;
+            m_videoRetryDeadline = now + std::chrono::seconds(5);
+            DebugLog::log("[background] attempting video recovery (attempt %d/3) path=%s",
+                          m_videoRetryCount, m_activeVideoPath.c_str());
+            m_videoPlayer.open(m_activeVideoPath, true, false);
         }
     }
 
@@ -610,6 +616,8 @@ void WaraWaraBackground::clearImage() {
     // Primeiro o leitor: ele escreve numa fila deste objeto, e trocar de tema
     // enquanto ele corre deixaria quadros do tema anterior chegando no novo.
     stopFrameReader();
+    m_activeVideoPath.clear();
+    m_videoRetryCount = 0;
     m_videoPlayer.close();
     m_frameSequencePending = false;
     m_pendingStill.reset();
@@ -627,6 +635,9 @@ void WaraWaraBackground::clearImage() {
 bool WaraWaraBackground::loadVideo(const std::string& path, bool loop) {
     stopFrameReader();
     m_videoPlayer.close();
+    m_activeVideoPath = path;
+    m_videoRetryCount = 0;
+    m_videoRetryDeadline = std::chrono::steady_clock::now();
     m_frameSequencePending = false;
     m_frames.clear();
     if (m_arenaGpu)
@@ -634,7 +645,7 @@ bool WaraWaraBackground::loadVideo(const std::string& path, bool loop) {
     m_frameInterval = 0.f;
     m_frameTimer = 0.f;
     m_frameIndex = 0;
-    // Keep m_backgroundImage alive until video player produces its first valid texture
+    // Keep m_backgroundImage alive as the persistent poster/fallback
     if (path.empty()) {
         m_backgroundImage = nxui::Texture{};
         return false;
