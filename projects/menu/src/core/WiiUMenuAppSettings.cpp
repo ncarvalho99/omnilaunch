@@ -2907,6 +2907,9 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     // triggers reload/teardown even when m_backgroundImageLoaded is false.
     const bool previousThemeVideoExpected = m_themeVideoExpected;
     const std::string previousThemeVideoPath = m_themeVideoExpectedPath;
+    const bool previousThemeVideoPosterExpected = m_themeVideoPosterExpected;
+    const std::string previousThemeVideoPosterPath = m_themeVideoPosterPath;
+    const bool previousThemeVideoPosterOutcomeFailed = m_themeVideoPosterOutcomeFailed;
     // The video-theme frame-sequence fallback belongs to this apply only.
     m_themeSequenceFallbackPaths.clear();
     m_themeSequenceFallbackFps = 0.f;
@@ -2915,6 +2918,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     m_themeVideoExpected = false;
     m_themeVideoExpectedPath.clear();
     m_themeVideoPosterExpected = false;
+    m_themeVideoPosterPath.clear();
     m_themeVideoPosterOutcomeFailed = false;
     m_themeVideoOutcomeFailed = false;
     // Any video scheduled by the previous theme must not launch after a
@@ -3031,6 +3035,17 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
         desiredBackgroundImagePath = backgroundImagePath;
     }
 
+    const bool desiredPosterIsStill = !desiredBackgroundImagePath.empty() &&
+        !switchu::video::isVideoPath(desiredBackgroundImagePath);
+    // A completed poster failure for this same video/poster is a real
+    // outcome, not a missing initial load: reapply must not restart video
+    // playback/retry budget just because loaded state is false.
+    const bool sameVideoPosterFailure = desiredPosterIsStill &&
+        previousThemeVideoPosterExpected && previousThemeVideoPosterOutcomeFailed &&
+        previousThemeVideoPosterPath == desiredBackgroundImagePath &&
+        previousThemeVideoExpected && previousThemeVideoPath == backgroundVideoPath &&
+        wantsVideo;
+
     // A frames-only theme has no imagePath, so both sides of the path check are
     // empty and this decided nothing needed loading -- the frames never loaded
     // and the wallpaper came up blank. The gate has to know about the sequence
@@ -3051,11 +3066,12 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     const bool videoResourceChanged = wantsVideo && backgroundVideoPath != previousThemeVideoPath;
     const bool videoWorkNeeded = switchu::startup::videoWorkNeededForApply(
         wantsVideo, isVideoLoaded, videoResourceChanged, videoTeardown);
-    const bool backgroundImageNeedsReload = forceResourceReload
-        || m_loadedBackgroundImagePath != desiredBackgroundImagePath
-        || m_backgroundImageLoaded != wantsBackgroundImage
-        || framesWorkNeeded
-        || videoWorkNeeded;
+    const bool backgroundImageNeedsReload =
+        switchu::startup::themeBackgroundNeedsReload(
+            forceResourceReload,
+            m_loadedBackgroundImagePath != desiredBackgroundImagePath,
+            m_backgroundImageLoaded != wantsBackgroundImage,
+            framesWorkNeeded, videoWorkNeeded, sameVideoPosterFailure);
 
     // Reconcile an in-flight deferred still on every apply, including a new
     // theme with no background (which needs no reload at all). Same desired
@@ -3282,6 +3298,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 const bool posterIsStill = !posterPath.empty() &&
                                            !switchu::video::isVideoPath(posterPath);
                 m_themeVideoPosterExpected = posterIsStill;
+                m_themeVideoPosterPath = posterIsStill ? posterPath : std::string();
                 if (!posterIsStill) {
                     m_themeVideoPosterOutcomeFailed = true;
                 } else if (m_themeStartupGate.pending() || preservePendingStill ||
@@ -3408,6 +3425,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 const bool posterIsStill = !desiredBackgroundImagePath.empty() &&
                     !switchu::video::isVideoPath(desiredBackgroundImagePath);
                 m_themeVideoPosterExpected = posterIsStill;
+                m_themeVideoPosterPath = posterIsStill ? desiredBackgroundImagePath : std::string();
                 if (!posterIsStill) {
                     m_themeVideoPosterOutcomeFailed = true;
                 } else if (preservePendingStill ||

@@ -1142,6 +1142,7 @@ private:
     bool m_themeVideoExpected = false;
     std::string m_themeVideoExpectedPath;
     bool m_themeVideoPosterExpected = false;
+    std::string m_themeVideoPosterPath;
     bool m_themeVideoPosterOutcomeFailed = false;
     bool m_themeVideoOutcomeFailed = false;
     void maybeTryThemeSequenceFallback();

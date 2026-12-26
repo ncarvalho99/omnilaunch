@@ -244,6 +244,19 @@ inline bool backgroundLoadedStateMayUpdate(bool imageLoaded, bool preservePendin
     return imageLoaded && !preservePendingStill && !posterRequestPending;
 }
 
+// Theme-apply reload decision. A poster that already completed with a
+// recorded failure for the same video/poster is a stable outcome, not an
+// initial missing load: re-applying the same theme must not force a reload
+// that restarts the video/retry budget. Forced reload and real frame/video
+// work still decide reload.
+inline bool themeBackgroundNeedsReload(bool forceReload, bool stillPathMismatch,
+                                       bool stillLoadedFlagMismatch, bool framesNeedWork,
+                                       bool videoNeedsWork, bool knownSamePosterFailure) {
+    return forceReload ||
+           ((stillPathMismatch || stillLoadedFlagMismatch) && !knownSamePosterFailure) ||
+           framesNeedWork || videoNeedsWork;
+}
+
 // Whether a video failure is terminal under the widget's retry budget: no
 // active path to retry, or all three recovery attempts are used. Used for both
 // asynchronous worker failures and synchronous open() failures.
