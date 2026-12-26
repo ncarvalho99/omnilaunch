@@ -134,7 +134,8 @@ static_assert(kBoundaryPlanCount <= 8, "the journal records the plan as one byte
 // journal written under v1 is never reinterpreted against a different order.
 inline constexpr const char* kBoundaryPlanVersion = "v1";
 
-// Standard canonical sdmc: absolute pathsinline constexpr const char* kDirectory = "sdmc:/config/OmniLaunch/uninstall";
+// Standard canonical sdmc: absolute paths
+inline constexpr const char* kDirectory = "sdmc:/config/OmniLaunch/uninstall";
 inline constexpr const char* kRequest = "sdmc:/config/OmniLaunch/uninstall/request";
 inline constexpr const char* kRequestTemporary = "sdmc:/config/OmniLaunch/uninstall/request.tmp";
 inline constexpr const char* kJournal = "sdmc:/atmosphere/contents/0100000000001000/uninstall.journal";
