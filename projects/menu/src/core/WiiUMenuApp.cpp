@@ -4089,10 +4089,23 @@ void WiiUMenuApp::ensureGameArtwork(std::uint64_t titleId) {
             return;
         m_gameArtwork.erase(it);
     }
-    if ((m_gameArtworkDecode && m_gameArtworkDecode->titleId == titleId) ||
-        (m_gameArtworkReady && m_gameArtworkReady->titleId == titleId) ||
-        std::find(m_gameArtworkDecodeQueue.begin(), m_gameArtworkDecodeQueue.end(),
-                  titleId) != m_gameArtworkDecodeQueue.end())
+    // A decode that was cancelled (its title was invalidated) must not satisfy
+    // this request: the ledger remembers it and pollGameArtworkAssets() decodes
+    // the title again once the cancelled one has ended.
+    switchu::menu::game_art::EnsureState request;
+    if (m_gameArtworkDecode) {
+        request.decodeActive = true;
+        request.decodeTitle = m_gameArtworkDecode->titleId;
+        request.decodeCancelled = m_gameArtworkDecode->cancelled.load();
+    }
+    if (m_gameArtworkReady) {
+        request.readyActive = true;
+        request.readyTitle = m_gameArtworkReady->titleId;
+    }
+    request.queued = std::find(m_gameArtworkDecodeQueue.begin(), m_gameArtworkDecodeQueue.end(),
+                               titleId) != m_gameArtworkDecodeQueue.end();
+    if (m_gameArtworkRequests.ensure(titleId, request) !=
+        switchu::menu::game_art::EnsureAction::Queue)
         return;
     m_gameArtworkDecodeQueue.push_back(titleId);
     startNextGameArtworkDecode();
@@ -4179,7 +4192,20 @@ void WiiUMenuApp::pollGameArtworkAssets() {
         try {
             m_gameArtworkFuture.get();
             auto decoded = std::move(m_gameArtworkDecode);
-            if (decoded && !decoded->cancelled.load()) {
+            // The ledger decides the outcome: a cancelled decode never publishes,
+            // and a title requested again while it was cancelled is decoded again.
+            const auto completion = decoded
+                ? m_gameArtworkRequests.finish(decoded->titleId, decoded->cancelled.load())
+                : switchu::menu::game_art::RequestLedger::Completion{};
+            if (completion.requeue) {
+                DebugLog::log("[game-artwork] requeue tid=%016llX reason=cancelled-in-flight",
+                              static_cast<unsigned long long>(decoded->titleId));
+                if (std::find(m_gameArtworkDecodeQueue.begin(), m_gameArtworkDecodeQueue.end(),
+                              decoded->titleId) == m_gameArtworkDecodeQueue.end())
+                    m_gameArtworkDecodeQueue.insert(m_gameArtworkDecodeQueue.begin(),
+                                                    decoded->titleId);
+            }
+            if (completion.publish) {
                 DebugLog::log(
                     "[game-artwork] decoded title=0x%016lX hero=%zu logo=%zu icon=%zu in %ldms",
                     static_cast<unsigned long>(decoded->titleId),
@@ -4192,9 +4218,13 @@ void WiiUMenuApp::pollGameArtworkAssets() {
             }
         } catch (const std::exception& ex) {
             DebugLog::log("[game-artwork] decode failed: %s", ex.what());
+            if (m_gameArtworkDecode)
+                m_gameArtworkRequests.finish(m_gameArtworkDecode->titleId, true, true);
             m_gameArtworkDecode.reset();
         } catch (...) {
             DebugLog::log("[game-artwork] decode failed: unknown exception");
+            if (m_gameArtworkDecode)
+                m_gameArtworkRequests.finish(m_gameArtworkDecode->titleId, true, true);
             m_gameArtworkDecode.reset();
         }
     }
@@ -4810,6 +4840,10 @@ void WiiUMenuApp::syncWidgetPageAssets() {
         DebugLog::log("[game-artwork] cancelled tid=%016llX",
                       static_cast<unsigned long long>(m_gameArtworkDecode->titleId));
     }
+    // A title that left the page is no longer wanted: drop its deferred request.
+    m_gameArtworkRequests.retain([&currentGameArtwork](std::uint64_t titleId) {
+        return currentGameArtwork.count(titleId) != 0;
+    });
     if (m_gameArtworkReady &&
         !currentGameArtwork.count(m_gameArtworkReady->titleId)) {
         m_gameArtworkReady.reset();

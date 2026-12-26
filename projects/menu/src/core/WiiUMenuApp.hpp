@@ -9,6 +9,7 @@
 #include "widgets/IconGrid.hpp"
 #include "core/GridModel.hpp"
 #include "core/MetroArtworkTrigger.hpp"
+#include "core/GameArtworkRequests.hpp"
 #include "home/HomeCore.hpp"
 #include "widgets/SelectionCursor.hpp"
 #include "widgets/WaraWaraBackground.hpp"
@@ -950,6 +951,9 @@ private:
         std::int64_t elapsedMs = 0;
     };
     std::vector<std::uint64_t> m_gameArtworkDecodeQueue;
+    // Requests made while the title's decode was already cancelled: the
+    // title is decoded again once that decode ends.
+    switchu::menu::game_art::RequestLedger m_gameArtworkRequests;
     std::shared_ptr<GameArtworkDecodeState> m_gameArtworkDecode;
     std::shared_ptr<GameArtworkDecodeState> m_gameArtworkReady;
     std::future<void> m_gameArtworkFuture;
