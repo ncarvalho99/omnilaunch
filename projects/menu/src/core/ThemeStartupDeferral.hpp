@@ -108,8 +108,16 @@ inline bool pendingStillOnlyBackgroundWork(bool pendingStillKept, bool forceRelo
 // fallback still) is retired. A failed first frame leaves the pending fallback
 // intact so it can still publish.
 template <typename LoadFirstFrame, typename RetirePrevious>
-bool loadSequenceFirstFrame(LoadFirstFrame&& loadFirstFrame,
+bool loadSequenceFirstFrame(bool keepPreviousUntilLoaded,
+                            LoadFirstFrame&& loadFirstFrame,
                             RetirePrevious&& retirePrevious) {
+    if (!keepPreviousUntilLoaded) {
+        // Baseline order: retire the old sequence/arena first so its memory is
+        // available for the new first frame under a tight image budget.
+        retirePrevious();
+        return loadFirstFrame();
+    }
+    // Preserve a pending fallback still until the new first frame succeeds.
     if (!loadFirstFrame())
         return false;
     retirePrevious();

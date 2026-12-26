@@ -432,10 +432,12 @@ bool WaraWaraBackground::loadImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
     // what a frame really costs once tiled -- 640x360 of BC1 is 115200 bytes of
     // data and 163840 bytes of image.
     nxui::Texture first;
-    // Load the first frame before retiring the previous background or a
-    // pending fallback still: an invalid first frame must not discard the
-    // fallback that can still publish.
+    // Keep the old sequence/arena release-before-load order unless a pending
+    // still must survive a failed first-frame load. With a pending still, load
+    // the first frame first; only a successful load retires the fallback.
+    const bool preservePendingStillUntilLoaded = m_pendingStill != nullptr;
     if (!switchu::startup::loadSequenceFirstFrame(
+            preservePendingStillUntilLoaded,
             [&] { return first.loadFromFile(gpu, ren, paths[0], 0); },
             [&] { clearImage(); })) {
         DebugLog::log("[background] first frame failed to load (%s)", paths[0].c_str());
