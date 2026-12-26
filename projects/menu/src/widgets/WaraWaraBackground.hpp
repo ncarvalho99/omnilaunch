@@ -7,6 +7,7 @@
 #include <nxui/core/Types.hpp>
 #include <nxui/core/Font.hpp>
 #include "video/VideoPlayer.hpp"
+#include "WallpaperStillPolicy.hpp"
 #include <atomic>
 #include <cstdint>
 #include <deque>
