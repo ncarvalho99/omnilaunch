@@ -3078,10 +3078,11 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
         m_deferredStillRequestedPath.clear();
         preservePendingStill = false;
     }
-    const bool backgroundReloadNeeded = backgroundImageNeedsReload
-        && !switchu::startup::pendingStillOnlyBackgroundWork(
-               preservePendingStill, forceResourceReload,
-               wantsVideo != isVideoLoaded, framesWorkNeeded);
+    const bool videoWorkNeeded = wantsVideo != isVideoLoaded || videoResourceChanged;
+    const bool backgroundReloadNeeded =
+        switchu::startup::backgroundReloadWithPendingStill(
+            backgroundImageNeedsReload, preservePendingStill, forceResourceReload,
+            videoWorkNeeded, framesWorkNeeded);
 
     const bool needsGpuResourceReload = regularFontNeedsReload
         || smallFontNeedsReload

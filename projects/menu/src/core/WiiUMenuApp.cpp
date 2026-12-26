@@ -8653,7 +8653,8 @@ void WiiUMenuApp::onUpdate(float dt) {
         // stays so re-applying the same theme does not reopen a known-bad clip.
         const std::string failedVideo = m_background->takeFailedVideoNotification();
         if (!failedVideo.empty()) {
-            if (m_themeVideoExpected && failedVideo == m_themeVideoExpectedPath) {
+            if (switchu::startup::videoFailureMatchesTheme(
+                    m_themeVideoExpected, failedVideo, m_themeVideoExpectedPath)) {
                 m_themeVideoOutcomeFailed = true;
                 maybeTryThemeSequenceFallback();
             }

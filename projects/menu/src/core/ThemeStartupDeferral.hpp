@@ -103,6 +103,16 @@ inline bool pendingStillOnlyBackgroundWork(bool pendingStillKept, bool forceRelo
     return pendingStillKept && !forceReload && !videoNeedsWork && !framesNeedWork;
 }
 
+// Shared theme-apply reload decision: a pending still vetoes only reloads
+// whose sole work is that still.
+inline bool backgroundReloadWithPendingStill(bool backgroundImageNeedsReload,
+                                             bool preservePendingStill, bool forceReload,
+                                             bool videoNeedsWork, bool framesNeedWork) {
+    return backgroundImageNeedsReload &&
+           !pendingStillOnlyBackgroundWork(preservePendingStill, forceReload,
+                                           videoNeedsWork, framesNeedWork);
+}
+
 // A ready deferred still must be discarded before pumpImageSequence() runs if
 // an exit was requested on this tick; otherwise the pump could publish its
 // texture while the menu is shutting down.
@@ -176,6 +186,15 @@ inline bool themeVideoFallbackArmedForApply(bool backgroundReloadNeeded,
         return false;
     return armThemeSequenceFallback(true, true, backgroundReloadNeeded && sequenceAttempted,
                                     backgroundReloadNeeded && sequenceLoaded, hasFramesLoaded);
+}
+
+// Only a terminal failure for the current theme's expected video path may be
+// forwarded to the current theme; a failure for the previous clip must not
+// affect the newly selected clip even when the poster path is shared.
+inline bool videoFailureMatchesTheme(bool videoExpected,
+                                     const std::string& failedPath,
+                                     const std::string& expectedPath) {
+    return videoExpected && !expectedPath.empty() && failedPath == expectedPath;
 }
 
 // Frames declared by a video theme are a fallback; they are pending work only
