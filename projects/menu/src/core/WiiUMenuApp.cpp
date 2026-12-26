@@ -3094,7 +3094,7 @@ void WiiUMenuApp::invalidateGameArtworkTextures(const std::vector<std::uint64_t>
 // once, whoever started the run: it reloads an automatic run's titles, records
 // an early stop (service rejection or cancel) even when nothing is queued, and
 // only then submits the queued titles as one batch.
-void WiiUMenuApp::drainMetroArtwork(const SteamGridDbManager::Status& st) {
+void WiiUMenuApp::consumeMetroArtworkResult(const SteamGridDbManager::Status& st) {
     namespace art = switchu::menu::metro_art;
     if (m_steamGridDbWasRunning && m_metroArt.runActive()) {
         // A manual run took the scraper before our terminal result was consumed.
@@ -3120,6 +3120,21 @@ void WiiUMenuApp::drainMetroArtwork(const SteamGridDbManager::Status& st) {
                       terminal.ownedRun ? 1 : 0, terminal.stoppedEarly ? 1 : 0, st.completed,
                       st.total, m_metroArt.queued());
     }
+}
+
+// A manual scrape calls SteamGridDbManager::start() directly, and start()
+// replaces the status. Input runs before the frame update, so an automatic
+// run's terminal result (possibly an early stop) could be overwritten before
+// syncSteamGridDb() ever read it. Consume it here, before the manual start,
+// without draining the automatic queue: the manual request goes first.
+void WiiUMenuApp::settleMetroArtworkBeforeManualStart() {
+    if (m_steamGridDb.running()) return;
+    consumeMetroArtworkResult(m_steamGridDb.status());
+}
+
+void WiiUMenuApp::drainMetroArtwork(const SteamGridDbManager::Status& st) {
+    namespace art = switchu::menu::metro_art;
+    consumeMetroArtworkResult(st);
     if (st.running || m_steamGridDb.running()) return;
 
     std::vector<AppEntry> apps;

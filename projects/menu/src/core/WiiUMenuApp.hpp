@@ -331,6 +331,8 @@ private:
                               std::vector<AppEntry>& startBatch);
     void submitMetroArtwork(std::vector<AppEntry> apps);
     void drainMetroArtwork(const SteamGridDbManager::Status& state);
+    void consumeMetroArtworkResult(const SteamGridDbManager::Status& state);
+    void settleMetroArtworkBeforeManualStart();
     void invalidateGameArtworkTextures(const std::vector<std::uint64_t>& ids);
     void startNextGameArtworkDecode();
     void pollGameArtworkAssets();

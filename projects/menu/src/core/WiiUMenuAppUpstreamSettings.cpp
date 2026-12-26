@@ -344,6 +344,9 @@ void WiiUMenuApp::startSteamGridDbScrape(std::vector<AppEntry> targetApps,
             m_settings->requestToast(msg);
         return;
     }
+    // start() replaces the scraper status: first consume any terminal result an
+    // automatic Metro run left behind, so a service-rejection stop is not lost.
+    settleMetroArtworkBeforeManualStart();
     std::vector<AppEntry> appsToScrape;
     if (scope == SteamGridDbManager::ScrapeScope::SingleTitle ||
         scope == SteamGridDbManager::ScrapeScope::NewTitlesBatch) {
@@ -687,12 +690,15 @@ void WiiUMenuApp::syncSteamGridDb() {
         if (state.matched > 0) {
             m_recentWidgetAssetTitleId = 0;
             {
-                std::vector<std::uint64_t> resident;
-                resident.reserve(m_gameArtwork.size());
-                for (const auto& entry : m_gameArtwork) resident.push_back(entry.first);
-                invalidateGameArtworkTextures(resident);
+                // Resident textures, plus a decode or upload that may be holding
+                // pre-scan pixels for a title that has no cache entry yet.
+                std::vector<std::uint64_t> stale;
+                stale.reserve(m_gameArtwork.size() + 2);
+                for (const auto& entry : m_gameArtwork) stale.push_back(entry.first);
+                if (m_gameArtworkDecode) stale.push_back(m_gameArtworkDecode->titleId);
+                if (m_gameArtworkReady) stale.push_back(m_gameArtworkReady->titleId);
+                invalidateGameArtworkTextures(stale);
             }
-            m_gameArtwork.clear();
             if (m_grid) {
                 for (const auto& icon : m_grid->allIcons()) {
                     if (!icon || icon->entryKind() != GridEntryKind::Application) continue;
