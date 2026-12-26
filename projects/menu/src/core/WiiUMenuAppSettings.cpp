@@ -3029,7 +3029,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     const auto pendingDisposition = switchu::startup::pendingStillOnThemeApply(
         m_deferredStillRequestedPath, desiredBackgroundImagePath,
         m_background && m_background->hasPendingStillFor(m_deferredStillRequestedPath));
-    const bool preservePendingStill =
+    bool preservePendingStill =
         pendingDisposition == switchu::startup::PendingStillDisposition::Keep;
     if (pendingDisposition == switchu::startup::PendingStillDisposition::Cancel) {
         m_background->cancelPendingStill();
@@ -3041,7 +3041,17 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
         // The request completed/failed or the widget no longer holds it.
         m_deferredStillRequestedPath.clear();
     }
-    const bool backgroundReloadNeeded = backgroundImageNeedsReload && !preservePendingStill;
+    if (preservePendingStill && forceResourceReload) {
+        m_background->cancelPendingStill();
+        DebugLog::log("[theme-apply] pending background still cancelled for forced resource reload: %s",
+                      safeLogPath(m_deferredStillRequestedPath));
+        m_deferredStillRequestedPath.clear();
+        preservePendingStill = false;
+    }
+    const bool backgroundReloadNeeded = backgroundImageNeedsReload
+        && !switchu::startup::pendingStillOnlyBackgroundWork(
+               preservePendingStill, forceResourceReload,
+               wantsVideo != isVideoLoaded, wantsFrames != hasFramesLoaded);
 
     const bool needsGpuResourceReload = regularFontNeedsReload
         || smallFontNeedsReload
@@ -3193,6 +3203,11 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                         // and let the first-frame callback release this path.
                         DebugLog::log("[theme-apply] poster/still background deferred above suspended homebrew: %s",
                                       safeLogPath(posterPath));
+                    } else if (preservePendingStill) {
+                        // Same still is already in flight after confirmation;
+                        // do not start a second decode. Video work still runs.
+                        DebugLog::log("[theme-apply] poster/still background already pending: %s",
+                                      safeLogPath(posterPath));
                     } else if (m_fastReturnRequested) {
                         // The video waits a few frames on a return from a
                         // game; the still covers them, so it stays synchronous.
@@ -3231,8 +3246,10 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 }
             }
             const bool deferredStillPending = m_themeStartupGate.pending();
+            const bool stillPending = deferredStillPending || preservePendingStill;
+            bool sequenceLoaded = false;
             if (!imageLoaded && !preset.background.imageFrames.empty()
-                && !(wantsVideo && deferredStillPending)) {
+                && !(wantsVideo && stillPending)) {
                 std::vector<std::string> framePaths;
                 framePaths.reserve(preset.background.imageFrames.size());
                 for (const auto& rel : preset.background.imageFrames) {
@@ -3243,13 +3260,23 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 imageLoaded = !framePaths.empty() &&
                               m_background->loadImageSequence(gpu, ren, framePaths,
                                                               preset.background.imageFps);
+                sequenceLoaded = imageLoaded;
                 DebugLog::log("[theme-apply] background frames: listed=%zu found=%zu loaded=%d",
                               preset.background.imageFrames.size(),
                               framePaths.size(), imageLoaded ? 1 : 0);
             }
             if (m_themeStartupGate.pending() && !m_themeStartupGate.settleAfterSequence(imageLoaded))
                 DebugLog::log("[theme-apply] deferred poster/still background superseded by a loaded frame sequence");
-            if (!imageLoaded && !m_themeStartupGate.pending())
+            if (preservePendingStill && sequenceLoaded) {
+                // The frame sequence loaded on a re-apply: it takes priority
+                // over the still fallback that was pending.
+                if (m_background->hasPendingStillFor(m_deferredStillRequestedPath))
+                    m_background->cancelPendingStill();
+                m_deferredStillRequestedPath.clear();
+                preservePendingStill = false;
+                DebugLog::log("[theme-apply] pending background still superseded by a loaded frame sequence");
+            }
+            if (!imageLoaded && !m_themeStartupGate.pending() && !preservePendingStill)
                 imageLoaded = imageExists && m_background->loadImage(
                     gpu, ren, backgroundImagePath,
                     m_fastReturnRequested ? switchu::wallpaper::StillContext::PressuredStart
@@ -3259,13 +3286,13 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                           imageExists ? 1 : 0,
                           1,
                           imageLoaded ? 1 : 0);
-            if (!imageLoaded && !wantsVideo) {
+            if (!imageLoaded && !wantsVideo && !preservePendingStill) {
                 if (m_backgroundImageLoaded)
                     m_background->clearImage();
                 m_backgroundImageLoaded = false;
                 m_loadedBackgroundImagePath.clear();
                 DebugLog::log("[theme-apply] background image cleared");
-            } else if (imageLoaded) {
+            } else if (imageLoaded && !preservePendingStill) {
                 m_backgroundImageLoaded = true;
                 if (!posterPath.empty())
                     m_loadedBackgroundImagePath = posterPath;

@@ -95,4 +95,12 @@ inline PendingStillDisposition pendingStillOnThemeApply(const std::string& pendi
         : PendingStillDisposition::Cancel;
 }
 
+// Same-path pending still is kept to avoid a duplicate decode, but it may
+// suppress a background reload only when nothing else needs that reload:
+// video work, a frame sequence or a forced resource reload must still run.
+inline bool pendingStillOnlyBackgroundWork(bool pendingStillKept, bool forceReload,
+                                           bool videoNeedsWork, bool framesNeedWork) {
+    return pendingStillKept && !forceReload && !videoNeedsWork && !framesNeedWork;
+}
+
 } // namespace switchu::startup
