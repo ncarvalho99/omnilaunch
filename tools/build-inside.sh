@@ -233,21 +233,46 @@ else
         echo "pronto: $BUILD_ROOT/cross/aarch64/$XMAKE_MODE/SwitchU.nro"
     fi
     # Evidence for the romfs rule. A homebrew .nro embeds romfs at link time and
-    # the runner does not return the binary, so the staged tree the hook left
-    # (the exact bytes the link embedded) and the artifact digest are recorded
-    # here: that is what shows the Wii U recordings are absent and the compiled
-    # shaders were kept.
+    # the runner only returns artifacts/*.json, binaries and maps, so the staged
+    # tree the hook left (the exact bytes the link embedded) and every .nro it
+    # produced are recorded here: that is what shows the Wii U recordings are
+    # absent and the compiled shaders were kept.
     ROMFS_STAGE="$PWD/build/homebrew-romfs"
+    ROMFS_EVIDENCE="artifacts/OmniLaunch-homebrew-romfs.json"
     {
-        echo "variant=homebrew mode=$MODE"
-        echo "romfs_stage=$ROMFS_STAGE"
+        echo "{"
+        echo "  \"variant\": \"homebrew\","
+        echo "  \"mode\": \"$MODE\","
+        echo "  \"romfs_stage\": \"$ROMFS_STAGE\","
         if [ -d "$ROMFS_STAGE" ]; then
-            ( cd "$ROMFS_STAGE" && find . -type f -printf '%P %s\n' | LC_ALL=C sort )
+            echo "  \"entries\": ["
+            FIRST=1
+            while IFS= read -r LINE; do
+                [ -n "$LINE" ] || continue
+                SIZE="${LINE##* }"
+                NAME="${LINE% *}"
+                if [ "$FIRST" = "1" ]; then FIRST=0; else echo ","; fi
+                printf '    {"path": "%s", "bytes": %s}' "$NAME" "$SIZE"
+            done <<EOF
+$(cd "$ROMFS_STAGE" && find . -type f -printf '%P %s\n' | LC_ALL=C sort)
+EOF
+            echo ""
+            echo "  ],"
         else
-            echo "MISSING $ROMFS_STAGE"
+            echo "  \"entries\": null,"
         fi
-        echo "nro_sha256 $(sha256sum "$BUILD_ROOT/cross/aarch64/$XMAKE_MODE/SwitchU.nro" | cut -d' ' -f1)"
-    } > artifacts/OmniLaunch-homebrew-romfs.txt || exit $?
+        echo "  \"nro\": ["
+        FIRST=1
+        for NRO in $(find "$PWD/build" "$PWD/dist" -type f -name '*.nro' 2>/dev/null | LC_ALL=C sort); do
+            if [ "$FIRST" = "1" ]; then FIRST=0; else echo ","; fi
+            printf '    {"path": "%s", "bytes": %s, "sha256": "%s"}' \
+                "${NRO#$PWD/}" "$(stat -c %s "$NRO")" "$(sha256sum "$NRO" | cut -d' ' -f1)"
+        done
+        echo ""
+        echo "  ]"
+        echo "}"
+    } > "$ROMFS_EVIDENCE" || exit $?
+    echo "romfs evidence: $ROMFS_EVIDENCE"
 fi
 
 MANIFEST_PATH="artifacts/OmniLaunch-${VARIANT}-${MODE}.manifest.json"
