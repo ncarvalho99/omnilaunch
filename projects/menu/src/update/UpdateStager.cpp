@@ -6,6 +6,7 @@
 #include "themeshop/ZipReader.hpp"
 #include <switchu/install_txn.hpp>
 #include <switchu/sd_commit.hpp>
+#include <switchu/sha256.hpp>
 #ifdef __SWITCH__
 #include <switch.h>
 #endif
@@ -28,8 +29,9 @@ constexpr const char* kDaemonMarker = "sdmc:/config/OmniLaunch/update/daemon";
 // so the card root is the extraction target.
 constexpr const char* kCardRoot = "sdmc:/";
 
-// SHA-256 of a file, read in chunks. Empty when the file cannot be read (and on
-// hosts without libnx, where updates are not applied anyway).
+// SHA-256 of a file, read in chunks. Empty when the file cannot be read. On
+// hosts without libnx, the shared pure-C++ implementation lets the host
+// regression exercise the production staging order.
 std::string fileSha256Hex(const char* path) {
 #ifdef __SWITCH__
     std::FILE* f = std::fopen(path, "rb");
@@ -55,8 +57,10 @@ std::string fileSha256Hex(const char* path) {
     }
     return out;
 #else
-    (void)path;
-    return {};
+    std::string digest;
+    if (!switchu::sha256::fileDigest(path, &digest, nullptr))
+        return {};
+    return digest;
 #endif
 }
 
@@ -101,8 +105,6 @@ void stageVerified(const UpdateClient::Release& release,
         throw std::runtime_error("download did not match the published checksum");
     }
     DebugLog::log("[update] SHA-256 verified");
-    if (onApplying)
-        onApplying();
 
     // Not unpacked here: the running menu holds its own files open. The
     // daemon applies the update at the next boot, before the menu exists.
@@ -128,6 +130,12 @@ void stageVerified(const UpdateClient::Release& release,
     std::string profileReason;
     if (rules::stagedPackageRefused(kUpdateArchive, profileReason))
         throw std::runtime_error(profileReason);
+
+    // Size, digest, archive inspection and distributable-profile checks have all
+    // passed; only legitimate staging/apply work remains. Notify the UI here so a
+    // refused package never enters the Applying state.
+    if (onApplying)
+        onApplying();
 
     // Written once the archive is whole and inspected: the daemon treats this
     // marker as the only sign that an update is ready.

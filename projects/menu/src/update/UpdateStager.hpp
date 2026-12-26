@@ -15,11 +15,14 @@ namespace update {
 bool restartPending();
 
 /// Runs on a worker thread. Downloads the release ZIP, checks its size and
-/// published SHA-256, inspects every entry, writes the ready marker and puts
-/// the archive's daemon in place under the rollback journal. Throws
-/// std::runtime_error on any failure, after removing whatever it staged.
-/// `onProgress` receives (received, total); `onApplying` is called once the
-/// download is verified and the archive is being checked.
+/// published SHA-256, inspects every entry, checks the embedded distributable
+/// profile, writes the ready marker and puts the archive's daemon in place under
+/// the rollback journal. Throws std::runtime_error on any failure, after
+/// removing whatever it staged.
+/// `onProgress` receives (received, total). `onApplying` is called at most once:
+/// only after the size/SHA-256, archive inspection and distributable-profile
+/// checks pass, before any ready marker or daemon staging work starts. A refused
+/// or invalid package never calls it.
 void stageRelease(const UpdateClient::Release& release,
                   const std::function<void(std::uint64_t, std::uint64_t)>& onProgress,
                   const std::function<void()>& onApplying);
