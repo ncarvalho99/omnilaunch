@@ -508,14 +508,14 @@ target("SwitchU")
             for _, entry in ipairs(os.dirs(path.join(romfs_src, "*"))) do
                 local name = path.basename(entry)
                 if name ~= "sounds" and name ~= "shaders" then
-                    os.cp(path.join(entry, "*"), path.join(romfs_dst, name))
+                    os.cp(entry, romfs_dst)
                 end
             end
             os.mkdir(path.join(romfs_dst, "sounds"))
             for _, entry in ipairs(os.dirs(path.join(romfs_src, "sounds", "*"))) do
                 local name = path.basename(entry)
                 if name ~= "wiiu" then
-                    os.cp(path.join(entry, "*"), path.join(romfs_dst, "sounds", name))
+                    os.cp(entry, path.join(romfs_dst, "sounds"))
                 end
             end
             for _, entry in ipairs(os.files(path.join(romfs_src, "*"))) do

@@ -7,6 +7,10 @@
 
 #include <switchu/sha256.hpp>
 
+#if defined(__SWITCH__)
+#include <switch.h>
+#endif
+
 namespace switchu::self_uninstall {
 
 inline constexpr const char* kDefaultRoot = "sdmc:";
@@ -179,8 +183,10 @@ inline bool fileTimestamp(const std::string& path, std::int64_t& out) {
 #if defined(__SWITCH__)
     const std::string relative =
         path.rfind("sdmc:/", 0) == 0 ? path.substr(6) : path;
+    FsFileSystem* filesystem = fsdevGetDeviceFileSystem("sdmc");
+    if (!filesystem) return false;
     FsTimeStampRaw raw{};
-    if (R_FAILED(fsFsGetFileTimeStampRaw("sdmc", relative.c_str(), &raw))) return false;
+    if (R_FAILED(fsFsGetFileTimeStampRaw(filesystem, relative.c_str(), &raw))) return false;
     out = static_cast<std::int64_t>(raw.modified);
     return true;
 #else
