@@ -7,10 +7,6 @@
 
 #include <switchu/sha256.hpp>
 
-#if defined(__SWITCH__)
-#include <switch.h>
-#endif
-
 namespace switchu::self_uninstall {
 
 inline constexpr const char* kDefaultRoot = "sdmc:";
@@ -140,9 +136,13 @@ struct Identity {
     std::uint64_t size = 0;
     std::string sha256;
     std::int64_t mtime = 0;
-    bool valid() const { return size != 0 && sha256.size() == 64 && mtime != 0; }
+    // Identity is the exact bytes. The timestamp is carried for diagnostics only:
+    // it must never decide equality, because the menu and the daemon can read it
+    // through different services (fsdev derives st_mtime from the time service
+    // the daemon closes), and a genuine request would then look foreign.
+    bool valid() const { return size != 0 && sha256.size() == 64; }
     bool operator==(const Identity& other) const {
-        return size == other.size && sha256 == other.sha256 && mtime == other.mtime;
+        return size == other.size && sha256 == other.sha256;
     }
     std::string text() const { return std::to_string(size) + " " + sha256 + " " + std::to_string(mtime); }
 };
@@ -172,29 +172,10 @@ inline bool parseIdentity(const std::string& text, Identity& out) {
     return true;
 }
 
-// Modification time as the console stores it.
-//
-// fsdev derives `stat().st_mtime` through the time services, which the daemon
-// closes before it runs the boot path; the same file then reports a different
-// value to the menu that staged the request and to the daemon judging it, and a
-// genuine request would be classified as another installation. The raw fs
-// timestamp does not depend on that service. The host keeps st_mtime.
-inline bool fileTimestamp(const std::string& path, std::int64_t& out) {
-#if defined(__SWITCH__)
-    const std::string relative =
-        path.rfind("sdmc:/", 0) == 0 ? path.substr(6) : path;
-    FsFileSystem* filesystem = fsdevGetDeviceFileSystem("sdmc");
-    if (!filesystem) return false;
-    FsTimeStampRaw raw{};
-    if (R_FAILED(fsFsGetFileTimeStampRaw(filesystem, relative.c_str(), &raw))) return false;
-    out = static_cast<std::int64_t>(raw.modified);
-    return true;
-#else
+// Diagnostic only: a missing or unreadable timestamp never invalidates identity.
+inline void fileTimestamp(const std::string& path, std::int64_t& out) {
     struct stat info {};
-    if (stat(path.c_str(), &info) != 0) return false;
-    out = static_cast<std::int64_t>(info.st_mtime);
-    return true;
-#endif
+    out = (stat(path.c_str(), &info) == 0) ? static_cast<std::int64_t>(info.st_mtime) : 0;
 }
 
 // Reads the identity of the file at `path`, or fails when it is missing, not a
@@ -206,7 +187,7 @@ inline bool readIdentity(const std::string& path, Identity& out) {
     std::uint64_t size = 0;
     if (!switchu::sha256::fileDigest(path, &digest, &size)) return false;
     std::int64_t stamp = 0;
-    if (!fileTimestamp(path, stamp)) return false;
+    fileTimestamp(path, stamp);
     Identity read{};
     read.size = size;
     read.sha256 = digest;

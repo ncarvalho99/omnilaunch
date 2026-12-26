@@ -153,6 +153,20 @@ bool recoverInterruptedUpdate() {
 bool applyStagedUpdate() {
     if (!exists(kReadyMarker))
         return false;
+    // A journal that still ends in A, or an accepted backup left behind, must
+    // never receive a new pass: Txn::begin would append B, prepareReplace would
+    // keep the older backup and a later rollback would restore two versions at
+    // once. Finish that cleanup first; if it still cannot be finished, do not
+    // touch the installed files.
+    if (switchu::install_txn::accepted(switchu::install_txn::kUpdateBackupRoot)) {
+        installSyncHook();
+        if (switchu::install_txn::accepted(switchu::install_txn::kUpdateBackupRoot)) {
+            if (!switchu::install_txn::resumeCleanup(switchu::install_txn::kUpdateBackupRoot)) {
+                switchu::FileLog::log("[update] previous acceptance cleanup pending; refusing a new pass");
+                return false;
+            }
+        }
+    }
     if (!exists(kStagedArchive)) {
         switchu::FileLog::log("[update] marker without an archive; clearing");
         clearStaging();

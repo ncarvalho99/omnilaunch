@@ -98,6 +98,8 @@ struct JournalState {
     std::string id;
     std::string lastPhase;
     std::string lastPath;
+    // Where it was read from: the journal itself or the surviving .tmp.
+    std::string source;
 };
 
 std::string journalId(const std::string& brk, const std::string& wk) {
@@ -126,6 +128,7 @@ JournalState readJournal(const std::string& journalPath) {
         if (!f) return state;
     }
     state.exists = true;
+    state.source = source;
 
     std::string text;
     char buffer[512];
@@ -455,6 +458,7 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
 
     ExecutionStats scratch{};
     if (!stats) stats = &scratch;
+    struct stat tmpStat {};
 
     bool requestExists = false;
     const bool requestRegular = inspectRegularFile(requestFile.c_str(), requestExists);
@@ -486,11 +490,29 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     const bool requestIsAuthority = kind == RequestKind::V2 && installedKnown && requested == installed;
 
     JournalState journal{};
-    if (journalExists) journal = readJournal(journalFile);
+    if (journalExists) {
+        journal = readJournal(journalFile);
+        if (journal.valid && !journal.source.empty() && journal.source != journalFile) {
+            // Only the temporary copy survived: make it the journal before
+            // anything rewrites it, or the sole record would be overwritten.
+            if (!replaceFile(journal.source, journalFile)) {
+                switchu::FileLog::log("[uninstall] could not promote the surviving journal copy");
+                stats->phase = "journal-promote";
+                return StagedRequestResult::Blocked;
+            }
+            journal.source = journalFile;
+        }
+    }
 
     const auto neutralise = [&](const char* reason) {
         std::string failed;
         if (journalExists && !renameAside(journalFile, staleJournalFile)) failed = journalFile;
+        // A cut can leave only the temporary copy; it is ambiguous state too and
+        // must not survive as a replayable record.
+        if (failed.empty() && stat((journalFile + ".tmp").c_str(), &tmpStat) == 0 &&
+            !renameAside(journalFile + ".tmp", staleJournalFile + ".tmp")) {
+            failed = journalFile + ".tmp";
+        }
         if (requestExists && !renameAside(requestFile, unresolvedRequestFile) && failed.empty())
             failed = requestFile;
         switchu::FileLog::log("[uninstall] %s; no destructive work performed", reason);

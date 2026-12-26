@@ -49,9 +49,13 @@ inline bool cleanObsoleteRuntimeAssets(const std::string& cardRoot = "sdmc:/") {
 // its own product marker, so it runs each boot until it completes.
 inline bool resumeAcceptedCleanup(const std::string& backupRoot = switchu::install_txn::kUpdateBackupRoot,
                                   const std::string& cardRoot = "sdmc:/") {
+    bool backupSettled = true;
     if (switchu::install_txn::accepted(backupRoot))
-        switchu::install_txn::resumeCleanup(backupRoot);
-    return cleanObsoleteRuntimeAssets(cardRoot);
+        backupSettled = switchu::install_txn::resumeCleanup(backupRoot);
+    const bool sweepDone = cleanObsoleteRuntimeAssets(cardRoot);
+    if (!backupSettled)
+        switchu::FileLog::log("[update] accepted backup could not be removed; no new pass may start");
+    return backupSettled && sweepDone;
 }
 
 // The new menu keeps failing: put the previous files back. True when every

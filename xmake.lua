@@ -476,6 +476,16 @@ target("SwitchU")
             local romfs_src = path.join(os.projectdir(), "romfs")
             local romfs_dst = path.join(os.projectdir(), "build", "homebrew-romfs")
             os.mkdir(romfs_dst)
+            -- A file removed from romfs/ must stop being embedded: clear every
+            -- staged entry except the shaders the rule writes here itself.
+            for _, entry in ipairs(os.dirs(romfs_dst)) do
+                if path.basename(entry) ~= "shaders" then
+                    os.rmdir(entry)
+                end
+            end
+            for _, entry in ipairs(os.files(romfs_dst)) do
+                os.rm(entry)
+            end
             for _, entry in ipairs(os.dirs(path.join(romfs_src, "*"))) do
                 local name = path.basename(entry)
                 if name ~= "sounds" and name ~= "shaders" then

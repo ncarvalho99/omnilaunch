@@ -23,6 +23,7 @@
 // run again. A path is backed up once: if a second pass replaces a file the
 // first pass already replaced, the original backup is kept, so rolling back
 // always returns to the state before the FIRST pass.
+#include <cerrno>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -144,16 +145,20 @@ inline bool accept(const std::string& backupRoot) {
 // Finish a leftover cleanup (an accepted update whose backup directory removal
 // was not completed). Safe to call unconditionally at boot: no-op when there
 // is nothing to clean.
-inline void resumeCleanup(const std::string& backupRoot) {
+// Returns false when the cleanup could not complete; the caller must then keep
+// the acceptance record in a state no later pass can append to, and retry at the
+// next boot instead of treating the update as fully settled.
+inline bool resumeCleanup(const std::string& backupRoot) {
     std::vector<Record> recs;
     if (!readJournal(backupRoot, recs))
-        return;
-    if (!recs.empty() && recs.back().kind == 'A') {
-        if (switchu::removeRecursive(backupRoot + "/files")) {
-            std::remove(journalPath(backupRoot).c_str());
-            switchu::removeRecursive(backupRoot);
-        }
-    }
+        return true;
+    if (recs.empty() || recs.back().kind != 'A')
+        return true;
+    if (!switchu::removeRecursive(backupRoot + "/files"))
+        return false;
+    if (std::remove(journalPath(backupRoot).c_str()) != 0 && errno != ENOENT)
+        return false;
+    return switchu::removeRecursive(backupRoot);
 }
 
 class Txn {
