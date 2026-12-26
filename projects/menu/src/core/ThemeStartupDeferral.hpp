@@ -117,6 +117,39 @@ inline bool videoRequestAllowed(bool videoExists, bool videoKnownBad) {
     return videoExists && !videoKnownBad;
 }
 
+// Shared production state for a rejected video clip and its one-shot worker
+// failure notification. Consuming the notification must not clear the
+// rejected-clip record; only an explicit theme-switch forget clears both.
+class VideoFailureState {
+public:
+    void recordFailure(const std::string& path) {
+        if (path.empty())
+            return;
+        rejectedPath_ = path;
+        notification_ = path;
+    }
+    const std::string& rejectedPath() const { return rejectedPath_; }
+    bool isKnownBad(const std::string& path) const {
+        return !path.empty() && rejectedPath_ == path;
+    }
+    std::string takeNotification() {
+        std::string path = std::move(notification_);
+        notification_.clear();
+        return path;
+    }
+    void forgetRejected() {
+        rejectedPath_.clear();
+        notification_.clear();
+    }
+    bool requestAllowed(bool videoExists, const std::string& path) const {
+        return videoExists && !isKnownBad(path);
+    }
+
+private:
+    std::string rejectedPath_;
+    std::string notification_;
+};
+
 // A video theme's frame sequence may be attempted only once, while running,
 // after both its poster and its video failed, and with neither outcome still
 // pending (or the theme changed and cleared the fallback state).

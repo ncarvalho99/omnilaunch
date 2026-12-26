@@ -8,6 +8,7 @@
 #include <nxui/core/Font.hpp>
 #include "video/VideoPlayer.hpp"
 #include "WallpaperStillPolicy.hpp"
+#include "../core/ThemeStartupDeferral.hpp"
 #include <atomic>
 #include <cstdint>
 #include <deque>
@@ -135,18 +136,17 @@ public:
     bool isVideoOpened() const;
     // The video that was refused or abandoned by the decoder; empty if none.
     const std::string& failedVideoPath() const {
-        return m_videoPlayer.failedPath().empty() ? m_persistedFailedVideoPath : m_videoPlayer.failedPath();
+        if (!m_videoPlayer.failedPath().empty())
+            return m_videoPlayer.failedPath();
+        return m_videoFailureState.rejectedPath();
     }
     // One-shot notification that a terminal video failure happened; consuming
     // it must not erase the rejected-clip record used by theme apply policy.
     std::string takeFailedVideoNotification() {
-        std::string path = std::move(m_failedVideoNotification);
-        m_failedVideoNotification.clear();
-        return path;
+        return m_videoFailureState.takeNotification();
     }
     void forgetFailedVideo() {
-        m_persistedFailedVideoPath.clear();
-        m_failedVideoNotification.clear();
+        m_videoFailureState.forgetRejected();
         m_videoPlayer.clearFailedPath();
     }
     bool hasAnimatedBackground() const { return m_frames.size() > 1 || isVideoActive(); }
@@ -232,8 +232,7 @@ private:
     bool m_completedStillPublished = false;
     switchu::video::VideoPlayer m_videoPlayer;
     std::string m_activeVideoPath;
-    std::string m_persistedFailedVideoPath;
-    std::string m_failedVideoNotification;
+    switchu::startup::VideoFailureState m_videoFailureState;
     std::chrono::steady_clock::time_point m_videoRetryDeadline{};
     int m_videoRetryCount = 0;
 
