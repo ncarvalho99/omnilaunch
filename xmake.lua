@@ -204,7 +204,7 @@ local function resolve_lto_flag()
     if lto_jobs and lto_jobs >= 1 then
         return "-flto=" .. tostring(math.floor(lto_jobs))
     end
-    return resolve_lto_flag()
+    return "-flto=auto"
 end
 
 local function resolve_admitted_jobs(option_jobs)
