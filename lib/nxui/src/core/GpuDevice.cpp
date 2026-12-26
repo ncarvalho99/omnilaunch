@@ -150,7 +150,7 @@ bool GpuDevice::checkQueue(const char* site) {
     u64 total = 0, used = 0;
     const Result totalRc = svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
     const Result usedRc = svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
-    char detail[320];
+    char detail[kDiagLineMax];
     std::snprintf(detail, sizeof(detail),
                   "[gpu-fault] observed=%s frame=%u frame_slot=%d upload_slot=%d open=%d "
                   "image_bytes=%llu image_budget=%llu process_total=%llu total_rc=0x%X "
@@ -169,6 +169,21 @@ bool GpuDevice::checkQueue(const char* site) {
         debugSink()(detail);
     }
     debugSink()("[gpu-fault] hardware_error_detail=unavailable (release deko3d queue is opaque)");
+    // The most recent large uploads and image layouts, oldest first. Only
+    // retained values are printed; nothing is measured here.
+    std::snprintf(detail, sizeof(detail),
+                  "[gpu-fault] diag large_uploads_seen=%u retained_uploads=%u retained_images=%u",
+                  m_uploadDiag.largeUploadsSeen, m_uploadDiag.uploads.count(),
+                  m_uploadDiag.images.count());
+    debugSink()(detail);
+    for (uint32_t i = 0; i < m_uploadDiag.images.count(); ++i) {
+        formatImageDiag(detail, sizeof(detail), m_uploadDiag.images.at(i));
+        debugSink()(detail);
+    }
+    for (uint32_t i = 0; i < m_uploadDiag.uploads.count(); ++i) {
+        formatUploadDiag(detail, sizeof(detail), m_uploadDiag.uploads.at(i));
+        debugSink()(detail);
+    }
     const uint32_t count = g_queueTraceNext < kQueueTraceRing ? g_queueTraceNext : kQueueTraceRing;
     for (uint32_t i = g_queueTraceNext - count; i != g_queueTraceNext; ++i)
         emitQueueTrace("[gpu-q] ring", g_queueTrace[i % kQueueTraceRing]);
@@ -676,7 +691,9 @@ void GpuDevice::beginUploadBatch() {
         return;
 
     const int slot = m_uploadSlot;
+    m_lastBeginWaitedInFlight = false;
     if (m_uploadInFlight[slot]) {
+        m_lastBeginWaitedInFlight = true;
         // submitCommands may keep small lists in deko3d's queue buffer until
         // the flush threshold or present. A same-frame upload burst can wrap
         // all slots before either occurs, so kick their fence signals before
@@ -1165,6 +1182,18 @@ void GpuDevice::resetImagePool() {
     m_poolMemUsed = 0;
 }
 
+void GpuDevice::noteImageLayout(uint32_t w, uint32_t h, uint32_t layoutBytes,
+                                uint32_t layoutAlign, uint32_t allocBytes) {
+    const uint64_t logical = (uint64_t)w * h * 4u;
+    if (logical < kDiagMinUploadBytes)
+        return;  // small images are not interesting and must not evict large ones
+    ImageDiagRecord r;
+    r.frame = m_traceFrame; r.width = w; r.height = h;
+    r.layoutBytes = layoutBytes; r.layoutAlign = layoutAlign;
+    r.allocBytes = allocBytes; r.logicalBytes = logical;
+    m_uploadDiag.images.push(r);
+}
+
 bool GpuDevice::uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
                               uint32_t w, uint32_t h, uint64_t expectedBytes,
                               bool reuploadsLiveImage, uint32_t blockWidth,
@@ -1298,6 +1327,26 @@ bool GpuDevice::uploadTexture(dk::Image& dst, const void* pixels, uint32_t size,
     traceQueue("upload-copy", slot, w, h,
                dstPitch | (reuploadsLiveImage ? 0x80000000u : 0u) | (oversized ? 0x40000000u : 0u),
                reuploadsLiveImage || oversized || uploadBytes >= kTraceMinBytes);
+    // Live (video) re-uploads happen every frame and would evict the records that
+    // matter, so only first-time large uploads are retained.
+    if (!reuploadsLiveImage && (oversized || uploadBytes >= kDiagMinUploadBytes)) {
+        ++m_uploadDiag.largeUploadsSeen;
+        UploadDiagRecord r;
+        r.frame = m_traceFrame; r.width = w; r.height = h;
+        r.srcPitch = srcPitch; r.dstPitch = dstPitch; r.uploadBytes = uploadBytes;
+        r.stagingSize = m_uploadStagingPool[slot].size;
+        if (!oversized) {
+            r.stagingOffset = m_uploadStagingPool[slot].used >= uploadBytes
+                                  ? m_uploadStagingPool[slot].used - uploadBytes : 0;
+            r.stagingRemainingAfter = m_uploadStagingPool[slot].size - m_uploadStagingPool[slot].used;
+        }
+        r.slot = slot; r.copiesInBatch = m_uploadCopyCount[slot];
+        r.oversized = oversized ? 1 : 0;
+        r.slotWasInFlight = m_lastBeginWaitedInFlight ? 1 : 0;
+        for (int i = 0; i < UPLOAD_SLOT_COUNT; ++i)
+            if (i != slot && m_uploadInFlight[i]) r.otherSlotsInFlight |= (uint8_t)(1u << i);
+        m_uploadDiag.uploads.push(r);
+    }
 
     // A large upload owns the slot's only temporary source block. Submit it
     // now; normal batches flush at capacity or immediately before endFrame.

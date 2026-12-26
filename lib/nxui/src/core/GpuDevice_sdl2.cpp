@@ -53,6 +53,7 @@ bool GpuDevice::endFrame() {
 }
 
 bool GpuDevice::pollQueueFault(const char*) { return false; }
+void GpuDevice::noteImageLayout(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
 bool GpuDevice::confirmLastFrame() { return true; }
 
 void GpuDevice::waitIdle() {

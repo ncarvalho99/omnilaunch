@@ -172,6 +172,7 @@ bool Texture::loadImageData(GpuDevice& gpu, Renderer& ren,
         }
         m_allocSize = 0;
         m_image.initialize(layout, alloc.block, alloc.offset);
+        gpu.noteImageLayout((uint32_t)w, (uint32_t)h, needed, (uint32_t)layout.getAlignment(), needed);
         if (!gpu.uploadTexture(m_image, data, (uint32_t)dataSize, w, h, dataSize, false,
                                blockWidth, blockHeight, blockBytes)) {
             std::printf("[Texture] uploadTexture FAILED (%dx%d)\n", w, h);
@@ -228,6 +229,8 @@ bool Texture::loadImageData(GpuDevice& gpu, Renderer& ren,
 
     m_image.initialize(layout, m_mem.block(), 0);
 
+    gpu.noteImageLayout((uint32_t)w, (uint32_t)h, needed, (uint32_t)layout.getAlignment(),
+                        (needed + kGpuAlign - 1) & ~(kGpuAlign - 1));
     if (!gpu.uploadTexture(m_image, data, (uint32_t)dataSize, w, h, dataSize, false,
                                blockWidth, blockHeight, blockBytes)) {
         std::printf("[Texture] uploadTexture FAILED (%dx%d)\n", w, h);

@@ -7,6 +7,7 @@
 #include <nxui/core/GpuQuiesce.hpp>
 #include <nxui/core/BackingStore.hpp>
 #include <nxui/core/ResourcePolicy.hpp>
+#include <nxui/core/UploadDiagnostics.hpp>
 
 #ifdef NXUI_BACKEND_DEKO3D
 #include <deko3d.hpp>
@@ -157,6 +158,10 @@ public:
     bool endFrame();
     void waitIdle();
     bool pollQueueFault(const char* site);
+    // Geometry of the image about to be uploaded for upload diagnostics. Cheap and
+    // bounded: it only fills a small ring that is printed on the first queue fault.
+    void noteImageLayout(uint32_t w, uint32_t h, uint32_t layoutBytes,
+                         uint32_t layoutAlign, uint32_t allocBytes);
     // Wait for the last accepted frame only when first-frame readiness matters.
     // This confirms GPU completion, not display scanout.
     bool confirmLastFrame();
@@ -494,6 +499,8 @@ private:
     bool checkQueue(const char* site);
     uint32_t m_traceFrame = 0;
     bool m_queueErrorReported = false;
+    UploadDiagnostics m_uploadDiag;
+    bool m_lastBeginWaitedInFlight = false;
 
     dk::UniqueDevice    m_dev;
     dk::UniqueQueue     m_queue;
