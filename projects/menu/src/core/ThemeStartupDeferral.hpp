@@ -236,6 +236,14 @@ inline bool backgroundResourcesNeedTeardown(bool replacementLoaded, bool wantsVi
     return !replacementLoaded && !wantsVideo && !preservePendingStill;
 }
 
+// Final loaded-state publication is allowed only when this apply actually
+// loaded a still/frame background and no async poster request is still pending
+// publication. A video open request is not a published poster.
+inline bool backgroundLoadedStateMayUpdate(bool imageLoaded, bool preservePendingStill,
+                                           bool posterRequestPending) {
+    return imageLoaded && !preservePendingStill && !posterRequestPending;
+}
+
 // Whether a video failure is terminal under the widget's retry budget: no
 // active path to retry, or all three recovery attempts are used. Used for both
 // asynchronous worker failures and synchronous open() failures.

@@ -8646,6 +8646,10 @@ void WiiUMenuApp::onUpdate(float dt) {
                                   completedStillPath.c_str());
                 } else {
                     m_themeVideoPosterOutcomeFailed = true;
+                    if (m_loadedBackgroundImagePath == completedStillPath) {
+                        m_backgroundImageLoaded = false;
+                        m_loadedBackgroundImagePath.clear();
+                    }
                     DebugLog::log("[theme-apply] async poster/still background failed: %s",
                                   completedStillPath.c_str());
                 }

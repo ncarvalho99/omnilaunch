@@ -3232,6 +3232,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             // the same way its single image is.
             bool imageLoaded = false;
             bool posterRequestPending = false;
+            bool videoRequestHandled = false;
             std::string posterPath = desiredBackgroundImagePath;
             if (wantsVideo) {
                 m_themeVideoExpected = true;
@@ -3302,13 +3303,16 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                     DebugLog::log("[theme-apply] fast-return: deferring video wallpaper: %s",
                                   safeLogPath(backgroundVideoPath));
                 } else {
-                    const bool videoLoaded = m_background->loadVideo(backgroundVideoPath, true);
-                    imageLoaded = videoLoaded;
+                    // The widget's return only reports whether the open/retry
+                    // path was entered (it also returns true for a synchronous
+                    // failure entering recovery); it is not a loaded poster.
+                    const bool videoOpened = m_background->loadVideo(backgroundVideoPath, true);
+                    videoRequestHandled = true;
                     // Failure is reported only by the widget's terminal
                     // notification after synchronous or worker recovery
                     // attempts are exhausted; do not signal it here.
                     DebugLog::log("[theme-apply] background hardware video wallpaper: path=%s loaded=%d",
-                                  safeLogPath(backgroundVideoPath), videoLoaded ? 1 : 0);
+                                  safeLogPath(backgroundVideoPath), videoOpened ? 1 : 0);
                 }
             }
             const bool deferredStillPending = m_themeStartupGate.pending();
@@ -3316,8 +3320,9 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                                       posterRequestPending;
             bool sequenceLoaded = false;
             bool sequenceAttempted = false;
-            if (!imageLoaded && !preset.background.imageFrames.empty()
-                && !(wantsVideo && stillPending)) {
+            if (!imageLoaded && !videoRequestHandled &&
+                !preset.background.imageFrames.empty() &&
+                !(wantsVideo && stillPending)) {
                 sequenceAttempted = true;
                 imageLoaded = !resolvedFramePaths.empty() &&
                               m_background->loadImageSequence(gpu, ren, resolvedFramePaths,
@@ -3355,7 +3360,8 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                         true, wantsVideo, true, sequenceAttempted, sequenceLoaded,
                         framesLoadedAfterReload);
             }
-            if (!imageLoaded && !m_themeStartupGate.pending() && !preservePendingStill &&
+            if (!imageLoaded && !videoRequestHandled &&
+                !m_themeStartupGate.pending() && !preservePendingStill &&
                 !posterRequestPending)
                 imageLoaded = imageExists && m_background->loadImage(
                     gpu, ren, backgroundImagePath,
@@ -3384,7 +3390,8 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                     m_loadedBackgroundImagePath.clear();
                     DebugLog::log("[theme-apply] stale background resources retired while preserving pending still");
                 }
-            } else if (imageLoaded && !preservePendingStill) {
+            } else if (switchu::startup::backgroundLoadedStateMayUpdate(
+                           imageLoaded, preservePendingStill, posterRequestPending)) {
                 m_backgroundImageLoaded = true;
                 if (!posterPath.empty())
                     m_loadedBackgroundImagePath = posterPath;
