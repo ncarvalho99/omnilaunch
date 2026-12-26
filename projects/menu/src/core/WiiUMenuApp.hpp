@@ -1132,6 +1132,17 @@ private:
     // Path requested after confirmation; loaded-state is published only when
     // the background widget reports this exact still's texture publication.
     std::string m_deferredStillRequestedPath;
+    // Frame-sequence fallback for the current video theme, used only when its
+    // deferred poster and video both fail; cleared on every theme apply.
+    std::vector<std::string> m_themeSequenceFallbackPaths;
+    float m_themeSequenceFallbackFps = 0.f;
+    std::string m_themeSequenceFallbackStatePath;
+    bool m_themeSequenceFallbackPending = false;
+    bool m_themeVideoExpected = false;
+    bool m_themeVideoPosterExpected = false;
+    bool m_themeVideoPosterOutcomeFailed = false;
+    bool m_themeVideoOutcomeFailed = false;
+    void maybeTryThemeSequenceFallback();
     bool m_mtpStarted = false;
     bool m_deferredStaticTextures = false;
     int m_deferredProfileFrames = 0;

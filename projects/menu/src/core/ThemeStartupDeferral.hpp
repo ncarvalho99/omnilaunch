@@ -103,6 +103,24 @@ inline bool pendingStillOnlyBackgroundWork(bool pendingStillKept, bool forceRelo
     return pendingStillKept && !forceReload && !videoNeedsWork && !framesNeedWork;
 }
 
+// A ready deferred still must be discarded before pumpImageSequence() runs if
+// an exit was requested on this tick; otherwise the pump could publish its
+// texture while the menu is shutting down.
+inline bool discardPendingStillBeforePump(bool applicationRunning) {
+    return !applicationRunning;
+}
+
+// A video theme's frame sequence may be attempted only once, while running,
+// after both its poster and its video failed, and with neither outcome still
+// pending (or the theme changed and cleared the fallback state).
+inline bool sequenceFallbackMayRun(bool fallbackPending, bool running,
+                                   bool videoExpected, bool posterFailed,
+                                   bool videoFailed, bool posterStillPending,
+                                   bool videoStillPending) {
+    return fallbackPending && running && videoExpected && posterFailed &&
+           videoFailed && !posterStillPending && !videoStillPending;
+}
+
 // Shared ordering point for WaraWaraBackground::loadImageSequence: the first
 // frame must load before the previous background (including any pending
 // fallback still) is retired. A failed first frame leaves the pending fallback

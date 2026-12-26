@@ -875,9 +875,17 @@ bool WiiUMenuApp::onCreate() {
         } else if (!deferredStill.empty() && m_background) {
             m_background->requestStillAsync(m_threadPool, deferredStill,
                                              switchu::wallpaper::StillContext::PressuredStart);
-            m_deferredStillRequestedPath = deferredStill;
-            DebugLog::log("[theme-apply] deferred poster/still background requested after first-frame confirmation: %s",
-                          deferredStill.c_str());
+            if (!m_background->hasPendingStillFor(deferredStill)) {
+                DebugLog::log("[theme-apply] deferred poster/still background request not accepted: %s",
+                              deferredStill.c_str());
+                m_themeVideoPosterOutcomeFailed = true;
+                if (app().isRunning())
+                    maybeTryThemeSequenceFallback();
+            } else {
+                m_deferredStillRequestedPath = deferredStill;
+                DebugLog::log("[theme-apply] deferred poster/still background requested after first-frame confirmation: %s",
+                              deferredStill.c_str());
+            }
         }
         switchu::smi::MenuFirstFrameArgs first{};
         first.transition_origin_tick = m_transitionOriginTick;
@@ -970,6 +978,29 @@ void WiiUMenuApp::quiesceWritersForPowerAction() {
     DebugLog::log("[menu] writers quiesced and card committed for power action");
 }
 
+
+void WiiUMenuApp::maybeTryThemeSequenceFallback() {
+    if (!m_background || m_themeSequenceFallbackPaths.empty())
+        return;
+    const bool posterStillPending = !m_deferredStillRequestedPath.empty() &&
+        m_background->hasPendingStillFor(m_deferredStillRequestedPath);
+    const bool videoStillPending =
+        m_deferredVideoWallpaperFrames > 0 && !m_deferredVideoWallpaperPath.empty();
+    if (!switchu::startup::sequenceFallbackMayRun(
+            m_themeSequenceFallbackPending, app().isRunning(), m_themeVideoExpected,
+            m_themeVideoPosterOutcomeFailed, m_themeVideoOutcomeFailed,
+            posterStillPending, videoStillPending))
+        return;
+    m_themeSequenceFallbackPending = false;
+    const bool loaded = m_background->loadImageSequence(
+        app().gpu(), app().renderer(), m_themeSequenceFallbackPaths,
+        m_themeSequenceFallbackFps);
+    DebugLog::log("[theme-apply] background frame sequence fallback loaded=%d", loaded ? 1 : 0);
+    if (loaded) {
+        m_backgroundImageLoaded = true;
+        m_loadedBackgroundImagePath = m_themeSequenceFallbackStatePath;
+    }
+}
 
 void WiiUMenuApp::onDestroy() {
     // Teardown/early exit cancels any first-frame-deferred poster/still.
@@ -8256,11 +8287,20 @@ void WiiUMenuApp::onUpdate(float dt) {
     if (m_deferredVideoWallpaperFrames > 0) {
         --m_deferredVideoWallpaperFrames;
         if (m_deferredVideoWallpaperFrames == 0 && !m_deferredVideoWallpaperPath.empty()) {
-            if (m_background) {
-                bool loaded = m_background->loadVideo(m_deferredVideoWallpaperPath, true);
-                DebugLog::log("[video] deferred video wallpaper loaded: %d", loaded ? 1 : 0);
+            if (!app().isRunning()) {
+                m_deferredVideoWallpaperPath.clear();
+                DebugLog::log("[video] deferred video wallpaper skipped on requested exit");
+            } else {
+                bool loaded = false;
+                if (m_background) {
+                    loaded = m_background->loadVideo(m_deferredVideoWallpaperPath, true);
+                    DebugLog::log("[video] deferred video wallpaper loaded: %d", loaded ? 1 : 0);
+                }
+                m_themeVideoOutcomeFailed = !loaded;
+                m_deferredVideoWallpaperPath.clear();
+                if (!loaded)
+                    maybeTryThemeSequenceFallback();
             }
-            m_deferredVideoWallpaperPath.clear();
         }
     }
     switchu::menu::frame_probe::mark("video-deferred");
@@ -8569,6 +8609,15 @@ void WiiUMenuApp::onUpdate(float dt) {
     // retorno de um jogo; agora o menu abre no primeiro quadro e o resto chega
     // enquanto ele ja esta na mao de quem usa.
     if (m_background) {
+        // Exit can be requested on this tick while a decoded poster is ready.
+        // Discard it before the pump so it cannot publish during shutdown.
+        if (switchu::startup::discardPendingStillBeforePump(app().isRunning())) {
+            if (!m_deferredStillRequestedPath.empty() || m_themeStartupGate.pending())
+                DebugLog::log("[theme-apply] pending background still cancelled on requested exit");
+            m_background->cancelPendingStill();
+            m_deferredStillRequestedPath.clear();
+            m_themeStartupGate.cancel();
+        }
         m_background->pumpImageSequence(app().gpu(), app().renderer());
         // Update loaded-state only from the completion of the still requested
         // after confirmation, and only if that path is still the current
@@ -8581,13 +8630,17 @@ void WiiUMenuApp::onUpdate(float dt) {
                 if (completedStillPublished) {
                     m_backgroundImageLoaded = true;
                     m_loadedBackgroundImagePath = completedStillPath;
+                    m_themeVideoPosterOutcomeFailed = false;
                     DebugLog::log("[theme-apply] deferred poster/still background published: %s",
                                   completedStillPath.c_str());
                 } else {
+                    m_themeVideoPosterOutcomeFailed = true;
                     DebugLog::log("[theme-apply] deferred poster/still background failed: %s",
                                   completedStillPath.c_str());
                 }
                 m_deferredStillRequestedPath.clear();
+                if (!completedStillPublished)
+                    maybeTryThemeSequenceFallback();
             }
         }
     }

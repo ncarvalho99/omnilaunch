@@ -2901,6 +2901,15 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     // An already-confirmed in-flight still is reconciled below by path so a
     // re-apply of the same background does not decode it a second time.
     m_themeStartupGate.cancel();
+    // The video-theme frame-sequence fallback belongs to this apply only.
+    m_themeSequenceFallbackPaths.clear();
+    m_themeSequenceFallbackFps = 0.f;
+    m_themeSequenceFallbackStatePath.clear();
+    m_themeSequenceFallbackPending = false;
+    m_themeVideoExpected = false;
+    m_themeVideoPosterExpected = false;
+    m_themeVideoPosterOutcomeFailed = false;
+    m_themeVideoOutcomeFailed = false;
     // A trilha do tema decidida aqui, e nao no caminho de aplicar manualmente.
     // Este e o unico ponto por onde os dois passam: no boot o tema e carregado
     // direto por aqui, entao a musica so trocava quando alguem aplicava a mao,
@@ -3196,7 +3205,17 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             // the same way its single image is.
             bool imageLoaded = false;
             std::string posterPath = desiredBackgroundImagePath;
+            std::vector<std::string> resolvedFramePaths;
+            if (!preset.background.imageFrames.empty()) {
+                resolvedFramePaths.reserve(preset.background.imageFrames.size());
+                for (const auto& rel : preset.background.imageFrames) {
+                    std::string abs = resolveThemeAssetPath(preset, rel);
+                    if (!abs.empty() && pathExists(abs))
+                        resolvedFramePaths.push_back(std::move(abs));
+                }
+            }
             if (wantsVideo) {
+                m_themeVideoExpected = true;
                 if (!posterPath.empty()) {
                     if (m_themeStartupGate.pending()) {
                         // Deferred by the startup gate: keep the theme fallback
@@ -3229,6 +3248,20 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                         m_loadedBackgroundImagePath = posterPath;
                     }
                 }
+                // Track the poster outcome for the frame-sequence fallback. A
+                // deferred poster's real outcome arrives via its completion.
+                const bool posterIsStill = !posterPath.empty() &&
+                                           !switchu::video::isVideoPath(posterPath);
+                m_themeVideoPosterExpected = posterIsStill;
+                if (!posterIsStill) {
+                    m_themeVideoPosterOutcomeFailed = true;
+                } else if (m_themeStartupGate.pending() || preservePendingStill) {
+                    m_themeVideoPosterOutcomeFailed = false;
+                } else if (imageLoaded) {
+                    m_themeVideoPosterOutcomeFailed = false;
+                } else {
+                    m_themeVideoPosterOutcomeFailed = true;
+                }
 
                 if (m_fastReturnRequested) {
                     m_deferredVideoWallpaperPath = backgroundVideoPath;
@@ -3240,30 +3273,27 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                     DebugLog::log("[theme-apply] fast-return: deferring video wallpaper: %s",
                                   safeLogPath(backgroundVideoPath));
                 } else {
-                    imageLoaded = m_background->loadVideo(backgroundVideoPath, true);
+                    const bool videoLoaded = m_background->loadVideo(backgroundVideoPath, true);
+                    imageLoaded = videoLoaded;
+                    m_themeVideoOutcomeFailed = !videoLoaded;
                     DebugLog::log("[theme-apply] background hardware video wallpaper: path=%s loaded=%d",
-                                  safeLogPath(backgroundVideoPath), imageLoaded ? 1 : 0);
+                                  safeLogPath(backgroundVideoPath), videoLoaded ? 1 : 0);
                 }
             }
             const bool deferredStillPending = m_themeStartupGate.pending();
             const bool stillPending = deferredStillPending || preservePendingStill;
             bool sequenceLoaded = false;
+            bool sequenceAttempted = false;
             if (!imageLoaded && !preset.background.imageFrames.empty()
                 && !(wantsVideo && stillPending)) {
-                std::vector<std::string> framePaths;
-                framePaths.reserve(preset.background.imageFrames.size());
-                for (const auto& rel : preset.background.imageFrames) {
-                    std::string abs = resolveThemeAssetPath(preset, rel);
-                    if (!abs.empty() && pathExists(abs))
-                        framePaths.push_back(std::move(abs));
-                }
-                imageLoaded = !framePaths.empty() &&
-                              m_background->loadImageSequence(gpu, ren, framePaths,
+                sequenceAttempted = true;
+                imageLoaded = !resolvedFramePaths.empty() &&
+                              m_background->loadImageSequence(gpu, ren, resolvedFramePaths,
                                                               preset.background.imageFps);
                 sequenceLoaded = imageLoaded;
                 DebugLog::log("[theme-apply] background frames: listed=%zu found=%zu loaded=%d",
                               preset.background.imageFrames.size(),
-                              framePaths.size(), imageLoaded ? 1 : 0);
+                              resolvedFramePaths.size(), imageLoaded ? 1 : 0);
             }
             if (m_themeStartupGate.pending() && !m_themeStartupGate.settleAfterSequence(imageLoaded))
                 DebugLog::log("[theme-apply] deferred poster/still background superseded by a loaded frame sequence");
@@ -3275,6 +3305,16 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 m_deferredStillRequestedPath.clear();
                 preservePendingStill = false;
                 DebugLog::log("[theme-apply] pending background still superseded by a loaded frame sequence");
+            }
+            if (wantsVideo && !resolvedFramePaths.empty()) {
+                // Keep the resolved sequence as the current theme's fallback
+                // if the deferred poster and video both fail later.
+                m_themeSequenceFallbackPaths = resolvedFramePaths;
+                m_themeSequenceFallbackFps = preset.background.imageFps;
+                m_themeSequenceFallbackStatePath = !posterPath.empty() ? posterPath
+                                                                       : backgroundImagePath;
+                m_themeSequenceFallbackPending = !sequenceAttempted && !sequenceLoaded &&
+                                                 !hasFramesLoaded;
             }
             if (!imageLoaded && !m_themeStartupGate.pending() && !preservePendingStill)
                 imageLoaded = imageExists && m_background->loadImage(
