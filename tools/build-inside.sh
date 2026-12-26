@@ -13,7 +13,7 @@ RESUME_FAILURE_TEST="${6:-off}"
 BOOT_GUARD_TEST="${7:-off}"
 cd /src || exit 1
 
-case "$MODE" in release|debug) ;; *) echo "modo invalido: $MODE"; exit 2;; esac
+case "$MODE" in release|debug|dev-fast) ;; *) echo "modo invalido: $MODE"; exit 2;; esac
 case "$VARIANT" in sysmodule|homebrew) ;; *) echo "variante invalida: $VARIANT"; exit 2;; esac
 case "$TERMINATION_QUEUE_TEST" in on|off) ;; *) echo "teste de fila invalido: $TERMINATION_QUEUE_TEST"; exit 2;; esac
 case "$PREFLIGHT_MATRIX_TEST" in on|off) ;; *) echo "teste de preflight invalido: $PREFLIGHT_MATRIX_TEST"; exit 2;; esac
@@ -35,6 +35,16 @@ fi
 if [ "$VARIANT" != sysmodule ] && [ "$DIAGNOSTIC_TEST_COUNT" -gt 0 ]; then
     echo "modos de diagnostico sao validos apenas para sysmodule"
     exit 2
+fi
+
+if [ "$MODE" = dev-fast ]; then
+    XMAKE_MODE=release
+    DEV_FAST_ARG=--dev_fast=y
+    ZIP_TAG="1.4.0-dev-fast"
+else
+    XMAKE_MODE="$MODE"
+    DEV_FAST_ARG=--dev_fast=n
+    ZIP_TAG="1.4.1"
 fi
 
 # CMake records the source directory. A cache produced outside Docker cannot
@@ -95,26 +105,29 @@ case "$JOBS" in
 esac
 if [ "$JOBS" -lt 1 ]; then JOBS=1; fi
 
-if [ "${CCACHE_DISABLE:-0}" != "1" ] && [ -n "${CCACHE_DIR:-}" ]; then
-    export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-pch_defines,time_macros}"
-fi
+# Never set CCACHE_SLOPPINESS=pch_defines globally: Atmosphere uses #include <stratosphere.hpp>
+# without -fpch-preprocess, so pch_defines causes stale .gch preprocessed hits when a PCH header changes.
+unset CCACHE_SLOPPINESS || true
 
 mkdir -p build/maps
-xmake f --yes -p cross -m "$MODE" -a aarch64 --toolchain=devkita64 "$HOMEBREW" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --ccache=n --root || exit $?
+xmake f --yes -p cross -m "$XMAKE_MODE" -a aarch64 --toolchain=devkita64 "$HOMEBREW" "$DEV_FAST_ARG" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --ccache=n --root || exit $?
 export OMNILAUNCH_ADMITTED_CPUS="$JOBS"
 if [ "$VARIANT" = sysmodule ] && [ "$JOBS" -ge 4 ]; then
     MAKE_JOBS=$(( (JOBS * 8 + 7) / 14 ))
     if [ "$MAKE_JOBS" -ge "$JOBS" ]; then MAKE_JOBS=$((JOBS - 1)); fi
     if [ "$MAKE_JOBS" -lt 1 ]; then MAKE_JOBS=1; fi
     XMAKE_JOBS=$((JOBS - MAKE_JOBS + 1))
-    LTO_JOBS=$((JOBS - MAKE_JOBS))
+    LTO_JOBS="$JOBS"
+    if [ "$LTO_JOBS" -gt 10 ]; then LTO_JOBS=10; fi
     if [ "$LTO_JOBS" -lt 1 ]; then LTO_JOBS=1; fi
-    OMNILAUNCH_MAKE_JOBS="$MAKE_JOBS" OMNILAUNCH_LTO_JOBS="$LTO_JOBS" xmake --root -j"$XMAKE_JOBS" || exit $?
+    OMNILAUNCH_MAKE_JOBS="$MAKE_JOBS" OMNILAUNCH_LTO_JOBS="$LTO_JOBS" xmake --root -j"$XMAKE_JOBS" --linkjobs=1 || exit $?
 elif [ "$VARIANT" = sysmodule ]; then
     OMNILAUNCH_MAKE_JOBS="$JOBS" OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" atmosphere-stratosphere || exit $?
-    OMNILAUNCH_SKIP_STRATOSPHERE=1 OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" || exit $?
+    OMNILAUNCH_SKIP_STRATOSPHERE=1 OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" --linkjobs=1 || exit $?
 else
-    OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" || exit $?
+    LTO_JOBS="$JOBS"
+    if [ "$LTO_JOBS" -gt 10 ]; then LTO_JOBS=10; fi
+    OMNILAUNCH_LTO_JOBS="$LTO_JOBS" xmake --root -j"$JOBS" --linkjobs=1 || exit $?
 fi
 
 DIST="dist/$VARIANT/$MODE"
@@ -126,8 +139,8 @@ if [ "$VARIANT" = sysmodule ]; then
     [ -d "$DIST/switch" ] || { echo "faltou $DIST/switch"; exit 1; }
     if [ -f "$DIST/bin/OmniLaunch-Loader.nro" ]; then
         cp -f "$DIST/bin/OmniLaunch-Loader.nro" "$DIST/switch/OmniLaunch/bin/loader.nro"
-    elif [ -f "build/cross/aarch64/$MODE/OmniLaunch-Loader.nro" ]; then
-        cp -f "build/cross/aarch64/$MODE/OmniLaunch-Loader.nro" "$DIST/switch/OmniLaunch/bin/loader.nro"
+    elif [ -f "build/cross/aarch64/$XMAKE_MODE/OmniLaunch-Loader.nro" ]; then
+        cp -f "build/cross/aarch64/$XMAKE_MODE/OmniLaunch-Loader.nro" "$DIST/switch/OmniLaunch/bin/loader.nro"
     fi
     # BrowseNX is not shipped: the Cards Browser tile downloads it from the
     # author's release on first use. Never leave a stale copy in the package.
@@ -135,14 +148,14 @@ if [ "$VARIANT" = sysmodule ]; then
     # Proprietary Wii U audio recordings are legally excluded from all release distributions
     rm -rf "$DIST/switch/OmniLaunch/sounds/wiiu"
     mkdir -p artifacts
-    ZIP="$PWD/artifacts/OmniLaunch-1.4.1.zip"
+    ZIP="$PWD/artifacts/OmniLaunch-${ZIP_TAG}.zip"
     rm -f "$ZIP" "$PWD/artifacts/OmniLaunch-sysmodule-$MODE.zip"
     ( cd "$DIST" && zip -qr "$ZIP" atmosphere switch ) || exit $?
     cp -f "$ZIP" "$PWD/artifacts/OmniLaunch-sysmodule-$MODE.zip"
-    echo "pronto: artifacts/OmniLaunch-1.4.1.zip ($(du -h "$ZIP" | cut -f1))"
+    echo "pronto: artifacts/OmniLaunch-${ZIP_TAG}.zip ($(du -h "$ZIP" | cut -f1))"
     echo "copie atmosphere/ e switch/ do zip para a raiz do cartao SD"
 else
-    echo "pronto: build/cross/aarch64/$MODE/SwitchU.nro"
+    echo "pronto: build/cross/aarch64/$XMAKE_MODE/SwitchU.nro"
 fi
 
-echo "simbolos para ns_debug.sh: build/cross/aarch64/$MODE/{SwitchU,switchu-daemon}"
+echo "simbolos para ns_debug.sh: build/cross/aarch64/$XMAKE_MODE/{SwitchU,switchu-daemon}"

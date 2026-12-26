@@ -22,7 +22,38 @@ package("libsdl")
         local devkitpro = os.getenv("DEVKITPRO") or "/opt/devkitpro"
         local nm = path.join(devkitpro, "devkitA64", "bin", "aarch64-none-elf-nm")
 
+        local cache_disabled = (os.getenv("OMNILAUNCH_PKG_CACHE_DISABLE") == "1")
+        local cached_pkg = nil
+        if not cache_disabled then
+            local cache_base = os.getenv("OMNILAUNCH_PKG_CACHE_DIR")
+            if not cache_base or cache_base == "" then
+                local xg = os.getenv("XMAKE_GLOBALDIR")
+                if not xg or xg == "" then
+                    local home = os.getenv("HOME") or os.getenv("USERPROFILE") or ""
+                    if home ~= "" then
+                        xg = path.join(home, ".xmake")
+                    end
+                end
+                if xg and xg ~= "" then
+                    cache_base = path.join(xg, "omnilaunch-pkg-cache")
+                end
+            end
+            if cache_base and cache_base ~= "" then
+                cached_pkg = path.join(cache_base, package_sha256, package_name)
+            end
+        end
+
         os.mkdir(root)
+        if not os.isfile(package_path) and cached_pkg and os.isfile(cached_pkg) then
+            if hash.sha256(cached_pkg) == package_sha256 then
+                cprint("${color.build.target}using cached${clear} SDL2 audout (sha256 verified)")
+                os.cp(cached_pkg, package_path)
+            else
+                cprint("${color.warning}discarding corrupt cached SDL2 audout (%s)", cached_pkg)
+                try { function () os.tryrm(cached_pkg) end }
+            end
+        end
+
         if not os.isfile(package_path) then
             cprint("${color.build.target}downloading${clear} SDL2 audout")
             local downloaded = false
@@ -40,7 +71,21 @@ package("libsdl")
             end
         end
         if hash.sha256(package_path) ~= package_sha256 then
+            os.tryrm(package_path)
             raise("unexpected checksum for " .. package_name)
+        end
+        if cached_pkg and not os.isfile(cached_pkg) then
+            try { function ()
+                local cdir = path.directory(cached_pkg)
+                os.mkdir(cdir)
+                local tmp_cache = cached_pkg .. ".tmp." .. tostring(math.floor(os.mclock and os.mclock() or 0))
+                os.cp(package_path, tmp_cache)
+                if hash.sha256(tmp_cache) == package_sha256 then
+                    os.mv(tmp_cache, cached_pkg)
+                else
+                    os.tryrm(tmp_cache)
+                end
+            end }
         end
         if not os.isfile(archive) then
             cprint("${color.build.target}extracting${clear} SDL2 audout")

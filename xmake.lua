@@ -17,13 +17,17 @@ rule("ensure_maps_dir")
 rule_end()
 add_rules("ensure_maps_dir")
 
-local function resolve_lto_flag()
+local function resolve_lto_flag(cap_jobs)
     local lto_jobs = tonumber(os.getenv("OMNILAUNCH_LTO_JOBS"))
     if not lto_jobs or lto_jobs < 1 then
         lto_jobs = tonumber(os.getenv("OMNILAUNCH_ADMITTED_CPUS"))
     end
     if lto_jobs and lto_jobs >= 1 then
-        return "-flto=" .. tostring(math.floor(lto_jobs))
+        local jobs = math.floor(lto_jobs)
+        if cap_jobs and cap_jobs >= 1 and jobs > cap_jobs then
+            jobs = math.floor(cap_jobs)
+        end
+        return "-flto=" .. tostring(jobs)
     end
     return "-flto=auto"
 end
@@ -48,6 +52,12 @@ option("homebrew")
     set_default(false)
     set_showmenu(true)
     set_description("Build a standalone .nro homebrew for testing")
+option_end()
+
+option("dev_fast")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Experimental non-LTO -O2 dev build for Menu/Manager (not for distribution)")
 option_end()
 
 option("allow_no_client_key")
@@ -136,7 +146,11 @@ target("nxui")
     end
 
     if is_mode("release") then
-        add_cxflags("-O3", resolve_lto_flag(), "-ffast-math", {force = true})
+        if has_config("dev_fast") then
+            add_cxflags("-O2", "-ffast-math", {force = true})
+        else
+            add_cxflags("-O3", resolve_lto_flag(), "-ffast-math", {force = true})
+        end
     end
 target_end()
 
@@ -303,7 +317,11 @@ target("haze")
     add_files("lib/haze/source/*.cpp")
     add_cxxflags("-frtti", "-fexceptions", {force = true})
     if is_mode("release") then
-        add_cxflags("-O3", resolve_lto_flag(), {force = true})
+        if has_config("dev_fast") then
+            add_cxflags("-O2", {force = true})
+        else
+            add_cxflags("-O3", resolve_lto_flag(), {force = true})
+        end
     end
 target_end()
 
@@ -458,8 +476,12 @@ target("SwitchU")
     add_syslinks("nx", "mbedtls", "mbedcrypto")
 
     if is_mode("release") then
-        add_cxflags("-O3", resolve_lto_flag(), "-ffast-math", {force = true})
-        add_ldflags(resolve_lto_flag(), {force = true})
+        if has_config("dev_fast") then
+            add_cxflags("-O2", "-ffast-math", {force = true})
+        else
+            add_cxflags("-O3", resolve_lto_flag(), "-ffast-math", {force = true})
+            add_ldflags(resolve_lto_flag(), {force = true})
+        end
         -- Keep the linked ELF symbolizable so ns_debug.sh can resolve
         -- addresses from atmosphere/crash_reports. mode.release would strip
         -- it, and it only applies its defaults when the target hasn't set
@@ -571,8 +593,12 @@ target("SwitchU-Manager")
     add_defines(version_define)
 
     if is_mode("release") then
-        add_cxflags("-O3", resolve_lto_flag(), "-ffast-math", {force = true})
-        add_ldflags(resolve_lto_flag(), {force = true})
+        if has_config("dev_fast") then
+            add_cxflags("-O2", "-ffast-math", {force = true})
+        else
+            add_cxflags("-O3", resolve_lto_flag(2), "-ffast-math", {force = true})
+            add_ldflags(resolve_lto_flag(2), {force = true})
+        end
     end
 
     before_build(function(target)
