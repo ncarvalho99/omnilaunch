@@ -3071,6 +3071,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             forceResourceReload,
             m_loadedBackgroundImagePath != desiredBackgroundImagePath,
             m_backgroundImageLoaded != wantsBackgroundImage,
+            !desiredBackgroundImagePath.empty(),
             framesWorkNeeded, videoWorkNeeded, sameVideoPosterFailure);
 
     // Reconcile an in-flight deferred still on every apply, including a new

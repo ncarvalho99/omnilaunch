@@ -250,10 +250,13 @@ inline bool backgroundLoadedStateMayUpdate(bool imageLoaded, bool preservePendin
 // that restarts the video/retry budget. Forced reload and real frame/video
 // work still decide reload.
 inline bool themeBackgroundNeedsReload(bool forceReload, bool stillPathMismatch,
-                                       bool stillLoadedFlagMismatch, bool framesNeedWork,
-                                       bool videoNeedsWork, bool knownSamePosterFailure) {
+                                       bool stillLoadedFlagMismatch, bool stillExpected,
+                                       bool framesNeedWork, bool videoNeedsWork,
+                                       bool knownSamePosterFailure) {
+    const bool stillMismatch = stillExpected &&
+        (stillPathMismatch || stillLoadedFlagMismatch);
     return forceReload ||
-           ((stillPathMismatch || stillLoadedFlagMismatch) && !knownSamePosterFailure) ||
+           (stillMismatch && !knownSamePosterFailure) ||
            framesNeedWork || videoNeedsWork;
 }
 
