@@ -7,7 +7,18 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#if defined(__SWITCH__)
 #include <switch.h>
+#else
+#include <cstdint>
+using u64 = std::uint64_t;
+inline u64 armGetSystemTick() {
+    using namespace std::chrono;
+    return static_cast<u64>(duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count());
+}
+inline u64 armTicksToNs(u64 ticks) { return ticks; }
+#include <switchu/sd_commit.hpp>
+#endif
 #include <switchu/log_utils.hpp>
 
 namespace switchu {

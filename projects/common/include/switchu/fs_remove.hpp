@@ -11,6 +11,9 @@
 
 namespace switchu {
 
+// Fault injection hook for regression testing failure conditions
+inline bool (*g_fsRemoveFaultHook)(const std::string& path) = nullptr;
+
 // Delete a file or a whole directory tree from the SD card.
 //
 // Written against POSIX rather than std::filesystem::remove_all, which is what
@@ -21,41 +24,44 @@ namespace switchu {
 // only in the list, never on the card. Reported after several themes had
 // accumulated that way.
 //
-// A working copy of this already lived inside ThemePackageInstaller.cpp while
-// the deletion path used the broken one, under the same name. It lives here now
-// so there is one of it.
-//
 // failedPath, when given, receives the first path that could not be removed --
 // the caller has the logger, this does not.
 // removedCount, when given, is incremented once per file and once per directory
 // actually removed, so a caller can drive a progress bar from another thread.
 inline bool removeRecursive(const std::string& path, std::string* failedPath = nullptr,
                             std::atomic<std::uint64_t>* removedCount = nullptr) {
+    if (g_fsRemoveFaultHook && g_fsRemoveFaultHook(path)) {
+        if (failedPath && failedPath->empty()) *failedPath = path;
+        return false;
+    }
+
     struct stat st {};
     if (stat(path.c_str(), &st) != 0) {
         // Already gone is the outcome asked for.
         if (errno == ENOENT)
             return true;
-        if (failedPath) *failedPath = path;
+        if (failedPath && failedPath->empty()) *failedPath = path;
         return false;
     }
 
     if (!S_ISDIR(st.st_mode)) {
+        // Clear read-only attribute on FAT32 if present
+        chmod(path.c_str(), 0666);
         if (std::remove(path.c_str()) == 0 || errno == ENOENT) {
             if (removedCount) removedCount->fetch_add(1, std::memory_order_relaxed);
             return true;
         }
-        if (failedPath) *failedPath = path;
+        if (failedPath && failedPath->empty()) *failedPath = path;
         return false;
     }
 
     DIR* dir = opendir(path.c_str());
     if (!dir) {
-        if (failedPath) *failedPath = path;
+        if (failedPath && failedPath->empty()) *failedPath = path;
         return false;
     }
 
-    bool ok = true;
+    bool allChildrenRemoved = true;
     while (const dirent* entry = readdir(dir)) {
         const char* name = entry->d_name;
         if (std::strcmp(name, ".") == 0 || std::strcmp(name, "..") == 0)
@@ -65,20 +71,22 @@ inline bool removeRecursive(const std::string& path, std::string* failedPath = n
             child.push_back('/');
         child += name;
         if (!removeRecursive(child, failedPath, removedCount)) {
-            ok = false;
-            break;
+            allChildrenRemoved = false;
+            // Robust cleanup: continue processing siblings even after one child deletion fails
         }
     }
     closedir(dir);
 
-    if (!ok)
+    if (!allChildrenRemoved)
         return false;
+
+    chmod(path.c_str(), 0777);
     if (rmdir(path.c_str()) == 0 || errno == ENOENT) {
         if (removedCount) removedCount->fetch_add(1, std::memory_order_relaxed);
         return true;
     }
 
-    if (failedPath) *failedPath = path;
+    if (failedPath && failedPath->empty()) *failedPath = path;
     return false;
 }
 

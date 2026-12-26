@@ -3250,17 +3250,22 @@ int main(int argc, char* argv[]) {
     // request that cannot be applied blocks staged updates so they cannot
     // restore its qlaunch override behind the player's back.
     const auto uninstallResult = switchu::daemon::self_uninstall::applyStagedRequest();
-    if (uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Applied) {
+    if (uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Applied ||
+        uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::AppliedWithResiduals) {
         switchu::FileLog::flush();
         requestPowerStateChange("self-uninstall applied", true);
         while (true)
             svcSleepThread(100'000'000ULL);
         return 0;
     }
-    const bool uninstallPending =
-        uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Pending;
-    if (uninstallPending)
-        switchu::FileLog::log("[uninstall] pending request blocks update apply");
+    if (uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Pending) {
+        switchu::FileLog::log("[uninstall] retry pending; rebooting to complete purge");
+        switchu::FileLog::flush();
+        requestPowerStateChange("self-uninstall retry", true);
+        while (true)
+            svcSleepThread(100'000'000ULL);
+        return 0;
+    }
 
     // Before the menu exists, so nothing it would replace is open. Never apply
     // an archive while an uninstall marker remains unresolved.

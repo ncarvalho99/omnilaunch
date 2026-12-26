@@ -1494,6 +1494,7 @@ void WiiUMenuApp::createThemeShop() {
                             {i18n.tr("themeshop.uninstall_confirm_action", "Uninstall and delete everything"),
                              [this]() {
                                 auto& i18n = nxui::I18n::instance();
+                                m_audio.stopAll();
                                 if (m_progressDialog) {
                                     m_progressDialog->setTheme(&m_theme);
                                     raiseOverlay(m_progressDialog);
