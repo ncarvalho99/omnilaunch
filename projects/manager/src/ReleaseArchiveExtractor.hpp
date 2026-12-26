@@ -87,17 +87,19 @@ std::vector<std::string> extractReleaseArchive(Archive& archive,
                 if (extract)
                     output.write(buffer.data(), read);
                 if (profileManifest) {
-                    if (profileData.size() + static_cast<std::size_t>(read) > kMaxProfileBytes)
+                    if (profileData.size() + static_cast<std::size_t>(read) > kMaxProfileBytes) {
                         profileTooLarge = true;
-                    else
-                        profileData.append(buffer.data(), static_cast<std::size_t>(read));
+                        break;
+                    }
+                    profileData.append(buffer.data(), static_cast<std::size_t>(read));
                 }
             }
             const int closeRc = archive.closeCurrentEntry();
-            if ((extract && (!output || read < 0)) || closeRc != 0)
+            if (profileManifest && profileTooLarge)
+                throw std::runtime_error("Refusing non-distributable dev-fast build archive");
+            if (read < 0 || closeRc != 0 || (extract && !output))
                 throw std::runtime_error("ZIP entry extraction failed");
-            if (profileManifest && (profileTooLarge ||
-                    isNonDistributableProfileManifest(raw, profileData)))
+            if (profileManifest && isNonDistributableProfileManifest(raw, profileData))
                 throw std::runtime_error("Refusing non-distributable dev-fast build archive");
             if (extract) {
                 files.push_back(relative);
