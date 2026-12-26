@@ -113,19 +113,22 @@ inline constexpr const char* kRelStandaloneLoaderNro = "switch/OmniLaunch-Loader
 // what a reinstall of the same archive looks like -- the zip carries a fixed
 // timestamp, so bytes and mtime match as well.
 //
-// Deliberately absent from the plan: config/OmniLaunch and backup/OmniLaunch (the
+// Only paths the archive really carries are listed: the 1.4.1 zip holds
+// atmosphere/contents/0100000000001E00 (notifier), switch/OmniLaunch,
+// switch/OmniLaunch-Loader and switch/OmniLaunch-Manager. switch/OmniLaunch.nro,
+// switch/OmniLaunch-Loader.nro, switch/OmniLaunch-Manager.nro and
+// switch/.packages/OmniLaunch are deleted too, but no archive restores them, so
+// their reappearance proves nothing.
+//
+// Deliberately absent as well: config/OmniLaunch and backup/OmniLaunch (the
 // daemon's own log and the config preflight recreate them on the next boot),
 // manager_boot.txt (the Manager rewrites it whenever it runs) and the legacy
-// SwitchU paths (not in a 1.4.1 archive, so their reappearance proves nothing).
-// All of them are still deleted; they just do not decide the boundary.
+// SwitchU paths (not in a 1.4.1 archive). All of them are still deleted; they
+// just do not decide the boundary.
 inline constexpr const char* kBoundaryPlan[] = {
     kRelNotifierDirectory,
-    kRelMenuNro,
     kRelLoaderDirectory,
-    kRelLoaderStandaloneNro,
     kRelManagerDirectory,
-    kRelManagerNro,
-    kRelUltrahandPackageDirectory,
     kRelMenuDirectory,
 };
 inline constexpr std::size_t kBoundaryPlanCount = sizeof(kBoundaryPlan) / sizeof(kBoundaryPlan[0]);

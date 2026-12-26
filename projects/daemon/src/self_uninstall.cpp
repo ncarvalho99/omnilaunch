@@ -793,6 +793,10 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     // 3. The rest of the product's paths: removed in the same attempt, but not
     //    part of the boundary (see kBoundaryPlan for why each one is excluded).
     const std::string remainingPaths[] = {
+        joinRoot(root, kRelMenuNro),
+        joinRoot(root, kRelLoaderStandaloneNro),
+        joinRoot(root, kRelManagerNro),
+        joinRoot(root, kRelUltrahandPackageDirectory),
         joinRoot(root, kRelManagerBootLog),
         joinRoot(root, kRelLegacyMenuDirectory),
         joinRoot(root, kRelLegacyMenuNro),
