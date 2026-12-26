@@ -465,18 +465,28 @@ bool restorePlayerHbmenu(const std::string& root) {
     return true;
 }
 
-bool writeResidualReport(const std::string& path, const JournalState& journal, const std::string& failedPath) {
+bool writeResidualReport(const std::string& path, const JournalState& journal, const std::string& failedPath,
+                         bool superseded = false) {
 #if !defined(__SWITCH__) || defined(SWITCHU_TEST)
     if (g_residualWriteFaultHook && g_residualWriteFaultHook(path)) return false;
 #endif
     // Rewritten, not appended: a boot that keeps retrying must not grow the file.
     std::ofstream out(path, std::ios::trunc);
     if (!out.is_open()) return false;
-    out << "OmniLaunch self-uninstall did not complete; nothing else will be deleted automatically.\n";
+    if (superseded) {
+        // The player reinstalled; telling them to remove OmniLaunch "again" would
+        // describe the opposite of what just happened. Nothing was destroyed and
+        // nothing will be, so the recovery line is about the cancelled request.
+        out << "The earlier removal was cancelled because this installation replaced it; "
+               "nothing else will be deleted automatically.\n";
+    } else {
+        out << "OmniLaunch self-uninstall did not complete; nothing else will be deleted automatically.\n";
+    }
     out << "Attempts: " << journal.attempts << "\n";
     if (!journal.lastPhase.empty()) out << "Phase: " << journal.lastPhase << "\n";
     if (!failedPath.empty()) out << "First failed path: " << failedPath << "\n";
-    out << "Recovery: remove OmniLaunch from the SD card manually, or ask it to remove itself again.\n";
+    if (!superseded)
+        out << "Recovery: remove OmniLaunch from the SD card manually, or ask it to remove itself again.\n";
     out.flush();
     const bool ok = out.good();
     out.close();
@@ -618,7 +628,7 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         JournalState report = journal;
         report.lastPhase = phase;
         report.lastPath = evidencePath;
-        stats->residualReportWritten = writeResidualReport(residualFile, report, evidencePath);
+        stats->residualReportWritten = writeResidualReport(residualFile, report, evidencePath, true);
         if (!stats->residualReportWritten)
             switchu::FileLog::log("[uninstall] CRITICAL: could not write the residual report");
         stats->phase = phase;
@@ -662,8 +672,13 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         //    proves a reinstall. A timestamp that could not be read (0) is not
         //    evidence: libnx derives it from the time service, which is not up at
         //    every point of the boot, so only two real values that disagree count.
+        //    It only speaks while nothing has been deleted yet: once a deletion is
+        //    recorded and no recorded path came back, the boundary itself proves
+        //    the installation was not restored, and a timestamp that drifts must
+        //    not stop a removal whose menu may already be gone.
         const bool mtimeKnown = journal.identity.mtime != 0 && installed.mtime != 0;
-        const bool rewritten = mtimeKnown && installed.mtime != journal.identity.mtime;
+        const bool rewritten = journal.gone == 0 && mtimeKnown &&
+                               installed.mtime != journal.identity.mtime;
 
         if (reappeared >= 0 || rewritten) {
             const std::string evidence = reappeared >= 0
@@ -692,6 +707,25 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
                 switchu::FileLog::log("[uninstall] leftover request still cannot be consumed; the journal records it");
             else
                 requestExists = false;
+        } else if (requestIsAuthority) {
+            // A new confirmation for the same installation, staged while the card
+            // still holds it. Adopt it here, before the attempt budget is read: a
+            // confirmation that is left dangling on the card is exactly what would
+            // re-authorise a purge once a reinstall restores the recorded paths.
+            // Its own budget starts now; the deletions already recorded stay
+            // recorded, because they are still gone.
+            switchu::FileLog::log("[uninstall] new confirmation for this transaction; adopting it");
+            journal.adopted = requestNonce;
+            journal.attempts = 0;
+            if (!writeJournal(journalFile, journal)) {
+                switchu::FileLog::log("[uninstall] CRITICAL: could not adopt the request: %s; not purging",
+                                       strerror(errno));
+                stats->journalPersistenceFailed = true;
+                stats->phase = "journal-adopt";
+                stats->firstFailedPath = journalFile;
+                return StagedRequestResult::Blocked;
+            }
+            if (!consumeRequest()) return StagedRequestResult::Blocked;
         }
     }
 
@@ -742,6 +776,19 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     if (!hbOk) { failedPhase = "hbmenu"; }
 
     std::atomic<uint64_t> count{0};
+
+    // The start-up legacy migration renames switch/SwitchU into switch/OmniLaunch.
+    // It runs before this function, and the source is only removed in phase 3, so a
+    // leftover it could not move would be renamed into the boundary path on the
+    // next boot and read as a reinstall. The source goes first, while nothing is
+    // recorded yet; a failure here is retried in phase 3 with the other legacy
+    // paths.
+    {
+        std::string legacyFailed;
+        if (!switchu::removeRecursive(joinRoot(root, kRelLegacyMenuDirectory), &legacyFailed, &count)) {
+            switchu::FileLog::log("[uninstall] legacy menu directory not removed yet: %s", legacyFailed.c_str());
+        }
+    }
 
     // 2. Boundary phase: the archive-owned paths, each deletion recorded in the
     //    journal before the next one starts. This is what makes a reinstall of the
@@ -809,27 +856,40 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         joinRoot(root, kRelLegacyConfigDirectory),
         joinRoot(root, kRelBackupDirectory),
     };
-    for (const auto& p : remainingPaths) {
-        std::string itemFailed;
-        if (!switchu::removeRecursive(p, &itemFailed, &count)) {
-            allRemoved = false;
-            switchu::FileLog::log("[uninstall] failed to remove path: %s", itemFailed.c_str());
-            if (stats->firstFailedPath.empty()) stats->firstFailedPath = itemFailed;
-            if (failedPath.empty()) { failedPath = itemFailed; failedPhase = "inventory"; }
-        }
-    }
-
-    // 4. Configuration, themes, artwork, cache and the log directory.
-    switchu::FileLog::close();
     const std::string configDir = joinRoot(root, kRelConfigDirectory);
-    std::string configFailed;
-    if (!switchu::removeRecursive(configDir, &configFailed, &count)) {
+
+    // Nothing else is destroyed until at least one boundary deletion is recorded.
+    // An attempt that deleted nothing archive-owned has not proven which
+    // installation it is working on, and every further path it removed would widen
+    // the window in which a re-extraction cannot be told from the interrupted
+    // removal. The attempt then ends Pending (or Abandoned) with its authority
+    // intact, and the next one retries the boundary.
+    if (journal.gone == 0) {
+        switchu::FileLog::log("[uninstall] no archive-owned path deleted; keeping the rest for the next attempt");
         allRemoved = false;
-        if (stats->firstFailedPath.empty()) stats->firstFailedPath = configFailed;
-        if (failedPath.empty()) { failedPath = configFailed; failedPhase = "config"; }
-        #if defined(__SWITCH__)
-        svcOutputDebugString("[OmniLaunch-daemon] config purge incomplete", 43);
-        #endif
+        if (failedPath.empty()) { failedPath = joinRoot(root, kBoundaryPlan[0]); failedPhase = "inventory"; }
+    } else {
+        for (const auto& p : remainingPaths) {
+            std::string itemFailed;
+            if (!switchu::removeRecursive(p, &itemFailed, &count)) {
+                allRemoved = false;
+                switchu::FileLog::log("[uninstall] failed to remove path: %s", itemFailed.c_str());
+                if (stats->firstFailedPath.empty()) stats->firstFailedPath = itemFailed;
+                if (failedPath.empty()) { failedPath = itemFailed; failedPhase = "inventory"; }
+            }
+        }
+
+        // 4. Configuration, themes, artwork, cache and the log directory.
+        switchu::FileLog::close();
+        std::string configFailed;
+        if (!switchu::removeRecursive(configDir, &configFailed, &count)) {
+            allRemoved = false;
+            if (stats->firstFailedPath.empty()) stats->firstFailedPath = configFailed;
+            if (failedPath.empty()) { failedPath = configFailed; failedPhase = "config"; }
+            #if defined(__SWITCH__)
+            svcOutputDebugString("[OmniLaunch-daemon] config purge incomplete", 43);
+            #endif
+        }
     }
     stats->removedItems = static_cast<uint32_t>(count.load());
 
