@@ -1,6 +1,7 @@
 #include "WiiUMenuApp.hpp"
 
 #include <switchu/control_cache.hpp>
+#include <switchu/sd_commit.hpp>
 #include <switchu/title_footprint.hpp>
 #include "themeshop/ThemePackageInstaller.hpp"
 #include "themeshop/ThemeHttp.hpp"
@@ -333,19 +334,38 @@ void WiiUMenuApp::applySteamGridDbApiKey(const std::string& typed) {
     }
 }
 
-// The one place that tells the scraper which titles are marked ports and what
-// to search for. The manual scan and the Metro automatic trigger both use it:
-// without the predicate the scraper counts every non-native title as an unmarked
-// homebrew and skips it.
-std::function<bool(std::uint64_t)> WiiUMenuApp::steamGridDbPortPredicate() const {
-    return [this](std::uint64_t titleId) { return m_config.isGamePort(titleId); };
+// The one place that tells the scraper which titles are marked ports
+// and what to search for. The manual scan and the Metro automatic trigger both
+// submit through it, and the same live predicate that prepares the inputs is
+// handed to start(), so the two preparation steps cannot drift apart.
+bool WiiUMenuApp::startSteamGridDbScrapeWithInputs(
+    std::vector<AppEntry>& apps, SteamGridDbManager::ScrapeScope scope) {
+    const std::function<bool(std::uint64_t)> isPort =
+        [this](std::uint64_t titleId) { return m_config.isGamePort(titleId); };
+    switchu::menu::game_art::applyPortScrapeInputs(
+        apps, isPort,
+        [this](std::uint64_t titleId) { return m_config.gamePortSearchTitle(titleId, ""); });
+    return m_steamGridDb.start(m_config.steamGridDbApiKey, apps, m_config.steamGridDbLanguage,
+                               scope, isPort);
 }
 
-void WiiUMenuApp::prepareSteamGridDbScrapeApps(std::vector<AppEntry>& apps) const {
-    switchu::menu::game_art::applyPortScrapeInputs(
-        apps,
-        [this](std::uint64_t titleId) { return m_config.isGamePort(titleId); },
-        [this](std::uint64_t titleId) { return m_config.gamePortSearchTitle(titleId, ""); });
+// Every scrape-input edit goes through here. The
+// mutation and the generation bump run under the title's publication guard, so a
+// job that started before the edit either observes the new generation before it
+// publishes or fails its final guard; the scheduler forget only drops this
+// title's automatic attempt, and the config is saved last.
+void WiiUMenuApp::applyScrapeInputEdit(std::uint64_t titleId, const char* sdCommitReason,
+                                       const std::function<void()>& updateInput) {
+    if (titleId == 0 || !updateInput) return;
+    {
+        SteamGridDbManager::TitleGuard titleGuard(titleId);
+        switchu::menu::game_art::applyScrapeInputEdit(
+            updateInput,
+            [titleId]() { SteamGridDbManager::advanceBindingGeneration(titleId); },
+            [this, titleId]() { m_metroArt.forgetAttempt(titleId); },
+            [this]() { m_config.save(); });
+    }
+    if (sdCommitReason) switchu::commitSdCard(sdCommitReason);
 }
 
 void WiiUMenuApp::startSteamGridDbScrape(std::vector<AppEntry> targetApps,
@@ -372,9 +392,7 @@ void WiiUMenuApp::startSteamGridDbScrape(std::vector<AppEntry> targetApps,
     m_steamGridDbTargetTitleId = (scope == SteamGridDbManager::ScrapeScope::SingleTitle && appsToScrape.size() == 1)
         ? appsToScrape[0].titleId
         : 0;
-    prepareSteamGridDbScrapeApps(appsToScrape);
-    if (!m_steamGridDb.start(m_config.steamGridDbApiKey, appsToScrape,
-                             m_config.steamGridDbLanguage, scope, steamGridDbPortPredicate())) {
+    if (!startSteamGridDbScrapeWithInputs(appsToScrape, scope)) {
         if (m_progressDialog) m_progressDialog->hide();
         if (m_steamGridDbTargetTitleId != 0) {
             if (!focusTitle(m_steamGridDbTargetTitleId)) focusGridSelection();
@@ -390,6 +408,7 @@ void WiiUMenuApp::startSteamGridDbScrape(std::vector<AppEntry> targetApps,
             m_settings->requestToast(msg);
         return;
     }
+    m_artworkRun.beginRun();
     m_steamGridDbWasRunning = true;
     if (m_progressDialog) {
         m_progressDialog->setTheme(&m_theme);
@@ -622,6 +641,9 @@ void WiiUMenuApp::syncSteamGridDb() {
             app().renderer().reclaimReleasedTextureSlotsAfterIdle();
 #endif
             m_gameArtwork.erase(result.titleId);
+            // The source changed: a title that kept a fallback after repeated
+            // decode failures gets a fresh attempt.
+            m_gameArtworkBackoff.reset(result.titleId);
             if (m_recentWidgetAssetTitleId == result.titleId) {
                 m_recentWidgetAssetTitleId = 0;
                 m_recentWidgetHero.reset();
@@ -674,6 +696,9 @@ void WiiUMenuApp::syncSteamGridDb() {
             invalidateGameArtworkTextures({state.lastCompletedTitleId});
             ensureGameArtwork(state.lastCompletedTitleId);
             syncGameArtworkTextures(state.lastCompletedTitleId);
+            // This title is handled for the rest of the run, so the
+            // batch-end sweep does not erase its fresh texture or decode it again.
+            m_artworkRun.handled(state.lastCompletedTitleId);
             if (m_grid && m_grid->focusManager().current()) {
                 auto* focused = m_grid->focusManager().current();
                 if (focused->tag() == "glossy_icon"
@@ -699,13 +724,14 @@ void WiiUMenuApp::syncSteamGridDb() {
             m_recentWidgetAssetTitleId = 0;
             {
                 // Resident textures, plus a decode or upload that may be holding
-                // pre-scan pixels for a title that has no cache entry yet.
-                std::vector<std::uint64_t> stale;
-                stale.reserve(m_gameArtwork.size() + 2);
-                for (const auto& entry : m_gameArtwork) stale.push_back(entry.first);
-                if (m_gameArtworkDecode) stale.push_back(m_gameArtworkDecode->titleId);
-                if (m_gameArtworkReady) stale.push_back(m_gameArtworkReady->titleId);
-                invalidateGameArtworkTextures(stale);
+                // pre-scan pixels for a title that has no cache entry yet. Titles
+                // this run already handled are fresh and stay.
+                std::vector<std::uint64_t> candidates;
+                candidates.reserve(m_gameArtwork.size() + 2);
+                for (const auto& entry : m_gameArtwork) candidates.push_back(entry.first);
+                if (m_gameArtworkDecode) candidates.push_back(m_gameArtworkDecode->titleId);
+                if (m_gameArtworkReady) candidates.push_back(m_gameArtworkReady->titleId);
+                invalidateGameArtworkTextures(m_artworkRun.unhandled(candidates));
             }
             if (m_grid) {
                 for (const auto& icon : m_grid->allIcons()) {

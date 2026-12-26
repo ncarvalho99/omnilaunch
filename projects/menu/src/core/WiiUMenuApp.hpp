@@ -331,9 +331,16 @@ private:
                               switchu::menu::metro_art::Origin origin,
                               std::vector<AppEntry>& startBatch);
     void submitMetroArtwork(std::vector<AppEntry> apps);
-    // Shared by the manual scan and the Metro trigger.
-    std::function<bool(std::uint64_t)> steamGridDbPortPredicate() const;
-    void prepareSteamGridDbScrapeApps(std::vector<AppEntry>& apps) const;
+    // The one submission path. Applies the marked-port scrape inputs
+    // and hands the scraper the same live predicate, so the manual scan and the
+    // Metro trigger cannot drift apart.
+    bool startSteamGridDbScrapeWithInputs(std::vector<AppEntry>& apps,
+                                          SteamGridDbManager::ScrapeScope scope);
+    // The one path for every scrape-input edit. Runs
+    // the mutation and the binding-generation bump under TitleGuard, forgets the
+    // title's automatic attempt, then saves the config.
+    void applyScrapeInputEdit(std::uint64_t titleId, const char* sdCommitReason,
+                              const std::function<void()>& updateInput);
     void drainMetroArtwork(const SteamGridDbManager::Status& state);
     void consumeMetroArtworkResult(const SteamGridDbManager::Status& state);
     void settleMetroArtworkBeforeManualStart();
@@ -947,6 +954,9 @@ private:
     std::unordered_map<std::uint64_t, GameArtworkTextures> m_gameArtwork;
     struct GameArtworkDecodeState {
         std::uint64_t titleId = 0;
+        // Binding generation captured when the job was submitted. The sidecar for
+        // these pixels is published only while the title still carries it.
+        std::uint64_t bindingGeneration = 0;
         steamgriddb::artwork::DecodedImage hero;
         steamgriddb::artwork::DecodedImage logo;
         steamgriddb::artwork::DecodedImage icon;
@@ -957,6 +967,12 @@ private:
     // Requests made while the title's decode was already cancelled: the
     // title is decoded again once that decode ends.
     switchu::menu::game_art::RequestLedger m_gameArtworkRequests;
+    // Titles the current scrape run already published and handled.
+    switchu::menu::game_art::RunPublications m_artworkRun;
+    // Bounded per-title retry budget after a decode exception.
+    switchu::menu::game_art::DecodeBackoff m_gameArtworkBackoff;
+    // Monotonic frame clock for the backoff; incremented once in onUpdate.
+    std::uint64_t m_artworkFrame = 0;
     std::shared_ptr<GameArtworkDecodeState> m_gameArtworkDecode;
     std::shared_ptr<GameArtworkDecodeState> m_gameArtworkReady;
     std::future<void> m_gameArtworkFuture;

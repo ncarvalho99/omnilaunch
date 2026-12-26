@@ -3040,23 +3040,20 @@ void WiiUMenuApp::evaluateMetroArtwork(std::uint64_t titleId, int spanW, int spa
     }
 }
 
-// Starts one scrape for the whole batch. A refused start (a scraper that began
-// in the meantime) queues the titles instead of dropping them, and records no
-// attempt.
+// Starts one scrape for the whole batch through the same submission path as the
+// manual scan. A refused start queues the titles instead of dropping
+// them, and records no attempt.
 void WiiUMenuApp::submitMetroArtwork(std::vector<AppEntry> apps) {
     if (apps.empty()) return;
     std::vector<std::uint64_t> ids;
     ids.reserve(apps.size());
     for (const auto& app : apps) ids.push_back(app.titleId);
-    // Same inputs as the manual scan: marked ports must reach the scraper.
-    prepareSteamGridDbScrapeApps(apps);
-    if (!m_steamGridDb.start(m_config.steamGridDbApiKey, apps, m_config.steamGridDbLanguage,
-                             SteamGridDbManager::ScrapeScope::GlobalIncremental,
-                             steamGridDbPortPredicate())) {
+    if (!startSteamGridDbScrapeWithInputs(apps, SteamGridDbManager::ScrapeScope::GlobalIncremental)) {
         m_metroArt.startRefused(ids);
         DebugLog::log("[metro-art] start refused; queued n=%zu", ids.size());
         return;
     }
+    m_artworkRun.beginRun();
     m_metroArt.started(ids);
     DebugLog::log("[metro-art] started n=%zu", ids.size());
 }
@@ -3069,6 +3066,9 @@ void WiiUMenuApp::submitMetroArtwork(std::vector<AppEntry> apps) {
 // no pointer to a destroyed texture stays reachable.
 void WiiUMenuApp::invalidateGameArtworkTextures(const std::vector<std::uint64_t>& ids) {
     if (ids.empty()) return;
+    // An invalidation always follows a source change (or a view change): the
+    // title deserves a fresh attempt, so its failure budget starts over.
+    for (const std::uint64_t id : ids) m_gameArtworkBackoff.reset(id);
     const auto has = [&ids](std::uint64_t id) {
         return std::find(ids.begin(), ids.end(), id) != ids.end();
     };
@@ -3111,22 +3111,30 @@ void WiiUMenuApp::consumeMetroArtworkResult(const SteamGridDbManager::Status& st
     if (m_steamGridDbWasRunning && m_metroArt.runActive()) {
         // A manual run took the scraper before our terminal result was consumed.
         const std::vector<std::uint64_t> abandoned = m_metroArt.abandonRun();
-        invalidateGameArtworkTextures(abandoned);
-        for (const std::uint64_t id : abandoned) {
+        const std::vector<std::uint64_t> stale = m_artworkRun.unhandled(abandoned);
+        invalidateGameArtworkTextures(stale);
+        for (const std::uint64_t id : stale) {
             ensureGameArtwork(id);
             syncGameArtworkTextures(id);
         }
+        m_artworkRun.beginRun();
     }
     const art::RunEnd end{st.finished, st.running, st.completed, st.total, st.message,
                           st.revision};
     const auto terminal = m_metroArt.onStatus(end);
     if (terminal.handled) {
         if (terminal.ownedRun) {
-            invalidateGameArtworkTextures(terminal.runTitles);
-            for (const std::uint64_t id : terminal.runTitles) {
+            // Only the titles this run has not handled yet can still
+            // hold pre-scan pixels. A title that finished early was already
+            // invalidated and decoded by the per-title path; sweeping it again
+            // erased its fresh texture and decoded it twice.
+            const std::vector<std::uint64_t> stale = m_artworkRun.unhandled(terminal.runTitles);
+            invalidateGameArtworkTextures(stale);
+            for (const std::uint64_t id : stale) {
                 ensureGameArtwork(id);
                 syncGameArtworkTextures(id);
             }
+            m_artworkRun.beginRun();
         }
         DebugLog::log("[metro-art] run ended owned=%d early=%d completed=%d total=%d queued=%zu",
                       terminal.ownedRun ? 1 : 0, terminal.stoppedEarly ? 1 : 0, st.completed,
@@ -4093,6 +4101,10 @@ void WiiUMenuApp::pollRecentWidgetAssets() {
 
 void WiiUMenuApp::ensureGameArtwork(std::uint64_t titleId) {
     if (titleId == 0) return;
+    // A decode that keeps throwing keeps its fallback until the
+    // bounded backoff allows another attempt. Without this the next frame
+    // resubmitted the same title immediately.
+    if (!m_gameArtworkBackoff.canRequest(titleId, m_artworkFrame)) return;
     auto it = m_gameArtwork.find(titleId);
     if (it != m_gameArtwork.end()) {
         if (it->second.hero != nullptr) return;
@@ -4131,26 +4143,46 @@ void WiiUMenuApp::startNextGameArtworkDecode() {
     m_gameArtworkDecodeQueue.erase(m_gameArtworkDecodeQueue.begin());
     auto state = std::make_shared<GameArtworkDecodeState>();
     state->titleId = titleId;
+    state->bindingGeneration = SteamGridDbManager::currentBindingGeneration(titleId);
     m_gameArtworkDecode = state;
     const std::string heroPath = SteamGridDbManager::heroPath(titleId);
     const std::string logoPath = SteamGridDbManager::validLogoPath(titleId);
     const std::string iconPath = SteamGridDbManager::iconPath(titleId);
-    m_gameArtworkFuture = m_threadPool.submit([state, heroPath, logoPath, iconPath, titleId]() {
+    // The decoded sidecar is published only while this job is still
+    // wanted (not cancelled, generation unchanged) and under the same per-title
+    // guard the artwork replacement path holds, so a replacement cannot land
+    // between the source-identity check and the rename. A cancelled job's pixels
+    // never reach the disk cache.
+    const steamgriddb::artwork::CommitSection commitSection =
+        [state, titleId](const steamgriddb::artwork::PublishAction& publish) {
+            if (state->cancelled.load()) return false;
+            SteamGridDbManager::TitleGuard titleGuard(titleId);
+            if (SteamGridDbManager::currentBindingGeneration(titleId) !=
+                state->bindingGeneration) {
+                return false;
+            }
+            return publish();
+        };
+    m_gameArtworkFuture = m_threadPool.submit([state, heroPath, logoPath, iconPath, titleId,
+                                               commitSection]() {
         const auto started = std::chrono::steady_clock::now();
         std::error_code error;
         if (std::filesystem::is_regular_file(heroPath, error) &&
             !state->cancelled.load()) {
-            state->hero = steamgriddb::artwork::decode(heroPath, 640, 360, true);
+            state->hero = steamgriddb::artwork::decode(heroPath, 640, 360, true,
+                                                       commitSection);
         }
         error.clear();
         if (std::filesystem::is_regular_file(logoPath, error) &&
             !state->cancelled.load()) {
-            state->logo = steamgriddb::artwork::decode(logoPath, 384, 192, false);
+            state->logo = steamgriddb::artwork::decode(logoPath, 384, 192, false,
+                                                       commitSection);
         }
         error.clear();
         if (std::filesystem::is_regular_file(iconPath, error) &&
             !state->cancelled.load()) {
-            state->icon = steamgriddb::artwork::decode(iconPath, 512, 512, true);
+            state->icon = steamgriddb::artwork::decode(iconPath, 512, 512, true,
+                                                       commitSection);
         } else if (!state->cancelled.load()) {
             const auto iconData = AppListLoader::loadIconData(titleId);
             if (!iconData.empty() && !state->cancelled.load()) {
@@ -4230,14 +4262,36 @@ void WiiUMenuApp::pollGameArtworkAssets() {
             }
         } catch (const std::exception& ex) {
             DebugLog::log("[game-artwork] decode failed: %s", ex.what());
+            const std::uint64_t failedTitle =
+                m_gameArtworkDecode ? m_gameArtworkDecode->titleId : 0;
             if (m_gameArtworkDecode)
                 m_gameArtworkRequests.finish(m_gameArtworkDecode->titleId, true, true);
             m_gameArtworkDecode.reset();
+            if (failedTitle != 0) {
+                const std::uint64_t retryFrame =
+                    m_gameArtworkBackoff.noteFailure(failedTitle, m_artworkFrame);
+                DebugLog::log("[game-artwork] backoff tid=%016llX failures=%u retry=%s frame=%llu",
+                              static_cast<unsigned long long>(failedTitle),
+                              m_gameArtworkBackoff.failures(failedTitle),
+                              retryFrame == 0 ? "exhausted" : "scheduled",
+                              static_cast<unsigned long long>(retryFrame));
+            }
         } catch (...) {
             DebugLog::log("[game-artwork] decode failed: unknown exception");
+            const std::uint64_t failedTitle =
+                m_gameArtworkDecode ? m_gameArtworkDecode->titleId : 0;
             if (m_gameArtworkDecode)
                 m_gameArtworkRequests.finish(m_gameArtworkDecode->titleId, true, true);
             m_gameArtworkDecode.reset();
+            if (failedTitle != 0) {
+                const std::uint64_t retryFrame =
+                    m_gameArtworkBackoff.noteFailure(failedTitle, m_artworkFrame);
+                DebugLog::log("[game-artwork] backoff tid=%016llX failures=%u retry=%s frame=%llu",
+                              static_cast<unsigned long long>(failedTitle),
+                              m_gameArtworkBackoff.failures(failedTitle),
+                              retryFrame == 0 ? "exhausted" : "scheduled",
+                              static_cast<unsigned long long>(retryFrame));
+            }
         }
     }
 
@@ -4852,8 +4906,12 @@ void WiiUMenuApp::syncWidgetPageAssets() {
         DebugLog::log("[game-artwork] cancelled tid=%016llX",
                       static_cast<unsigned long long>(m_gameArtworkDecode->titleId));
     }
-    // A title that left the page is no longer wanted: drop its deferred request.
+    // A title that left the page is no longer wanted: drop its deferred request
+    // and its retry budget, so the backoff state stays bounded by the page.
     m_gameArtworkRequests.retain([&currentGameArtwork](std::uint64_t titleId) {
+        return currentGameArtwork.count(titleId) != 0;
+    });
+    m_gameArtworkBackoff.retain([&currentGameArtwork](std::uint64_t titleId) {
         return currentGameArtwork.count(titleId) != 0;
     });
     if (m_gameArtworkReady &&
@@ -7321,15 +7379,15 @@ void WiiUMenuApp::buildGrid() {
         m_platformPickerTitle.clear();
         m_platformPickerPendingSearchTitle.clear();
         if (m_dialog && m_dialog->isActive()) m_dialog->hide();
-        if (!pendingSearch.empty() && pendingSearch != title) {
-            m_config.setGamePortSearchTitle(titleId, pendingSearch);
-        }
-        m_config.setGamePortPlatform(titleId, slug);
-        m_config.save();
-        SteamGridDbManager::advanceBindingGeneration(titleId);
-        // Marked now: an earlier automatic attempt ran while the title was an
-        // ineligible homebrew, so it must not block the next Metro trigger.
-        m_metroArt.forgetAttempt(titleId);
+        // Marking or changing the platform is a scrape-input edit: the input
+        // update and the generation bump run under the publication guard, the
+        // earlier automatic attempt is forgotten, and the config is saved last.
+        applyScrapeInputEdit(titleId, nullptr, [this, titleId, pendingSearch, title, slug]() {
+            if (!pendingSearch.empty() && pendingSearch != title) {
+                m_config.setGamePortSearchTitle(titleId, pendingSearch);
+            }
+            m_config.setGamePortPlatform(titleId, slug);
+        });
         m_platformPicker->hide();
 #ifdef SWITCHU_MENU
         promptSteamGridDbForGame(titleId, title);
@@ -8022,6 +8080,7 @@ void WiiUMenuApp::setupLockScreen() {
 }
 
 void WiiUMenuApp::onUpdate(float dt) {
+    ++m_artworkFrame;
     switchu::menu::frame_probe::begin();
     m_homeCore.status().poll(m_threadPool, home::HomeStatus::Clock::now(), false, true);
     // HomeNX D2: the switch decision is taken at the end of this update

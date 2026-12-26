@@ -100,25 +100,31 @@ bool load(const std::string& source, int width, int height,
     return true;
 }
 
-void save(const std::string& source, int width, int height,
-          const std::vector<std::uint8_t>& rgba) {
-    const SourceStamp stamp = sourceStamp(source);
+bool sameIdentity(const SourceStamp& a, const SourceStamp& b) {
+    return a.valid && b.valid && a.size == b.size && a.writeTime == b.writeTime;
+}
+
+// Writes the sidecar under `<cache>.tmp` with the identity the pixels were read
+// from. Nothing is visible at the cache path until publishSidecar() re-validates
+// that identity and renames it.
+bool stageSidecar(const std::string& source, int width, int height,
+                  const std::vector<std::uint8_t>& rgba, const SourceStamp& readStamp,
+                  std::string& temporaryPath) {
     const std::uint64_t expected = static_cast<std::uint64_t>(width)
                                  * static_cast<std::uint64_t>(height) * 4ULL;
-    if (!stamp.valid || rgba.size() != expected) return;
+    if (!readStamp.valid || rgba.size() != expected) return false;
 
     ArtworkCacheHeader header;
     header.width = static_cast<std::uint32_t>(width);
     header.height = static_cast<std::uint32_t>(height);
-    header.sourceSize = stamp.size;
-    header.sourceWriteTime = stamp.writeTime;
+    header.sourceSize = readStamp.size;
+    header.sourceWriteTime = readStamp.writeTime;
     header.payloadSize = expected;
 
     const std::string cachePath = cachePathFor(source, width, height);
-    const std::string temporaryPath = cachePath + ".tmp";
-    const auto started = std::chrono::steady_clock::now();
+    temporaryPath = cachePath + ".tmp";
     std::ofstream output(temporaryPath, std::ios::binary | std::ios::trunc);
-    if (!output) return;
+    if (!output) return false;
     output.write(reinterpret_cast<const char*>(&header), sizeof(header));
     output.write(reinterpret_cast<const char*>(rgba.data()),
                  static_cast<std::streamsize>(rgba.size()));
@@ -126,20 +132,57 @@ void save(const std::string& source, int width, int height,
     if (!output) {
         std::error_code cleanupEc;
         std::filesystem::remove(temporaryPath, cleanupEc);
-        return;
+        temporaryPath.clear();
+        return false;
     }
+    return true;
+}
+
+// Publishes a staged sidecar only while the source still has the identity it was
+// read from. The caller holds the artwork-replacement synchronization around
+// this call, so the check and the rename cannot be split by a replacement.
+bool publishSidecar(const std::string& source, int width, int height,
+                    const SourceStamp& readStamp, const std::string& temporaryPath) {
     std::error_code ec;
+    if (temporaryPath.empty()) return false;
+    if (!sameIdentity(sourceStamp(source), readStamp)) {
+        std::filesystem::remove(temporaryPath, ec);
+        return false;
+    }
+    const std::string cachePath = cachePathFor(source, width, height);
+    const auto started = std::chrono::steady_clock::now();
     std::filesystem::remove(cachePath, ec);
     ec.clear();
     std::filesystem::rename(temporaryPath, cachePath, ec);
     if (ec) {
         std::filesystem::remove(temporaryPath, ec);
-        return;
+        return false;
     }
+    const std::uint64_t expected = static_cast<std::uint64_t>(width)
+                                 * static_cast<std::uint64_t>(height) * 4ULL;
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
         std::chrono::steady_clock::now() - started).count();
     DebugLog::log("[steamgriddb-ui] raw cache saved path=%s bytes=%llu write=%ldms",
                   cachePath.c_str(), static_cast<unsigned long long>(expected), elapsed);
+    return true;
+}
+
+// Stages, validates and publishes the sidecar for pixels that were read from
+// `readStamp`. With no commit section the identity is still re-validated at
+// publish time, so stale pixels can never be stamped with a newer source.
+void commitSidecar(const std::string& source, int width, int height,
+                   const std::vector<std::uint8_t>& rgba, const SourceStamp& readStamp,
+                   const steamgriddb::artwork::CommitSection& commitSection) {
+    std::string temporaryPath;
+    if (!stageSidecar(source, width, height, rgba, readStamp, temporaryPath)) return;
+    const steamgriddb::artwork::PublishAction publish = [&]() {
+        return publishSidecar(source, width, height, readStamp, temporaryPath);
+    };
+    const bool published = commitSection ? commitSection(publish) : publish();
+    if (!published) {
+        std::error_code ec;
+        std::filesystem::remove(temporaryPath, ec);
+    }
 }
 
 } // namespace
@@ -147,7 +190,7 @@ void save(const std::string& source, int width, int height,
 namespace steamgriddb::artwork {
 
 DecodedImage decode(const std::string& source, int outputWidth, int outputHeight,
-                    bool fill) {
+                    bool fill, const CommitSection& commitSection) {
     DecodedImage out;
     out.width = std::max(1, outputWidth);
     out.height = std::max(1, outputHeight);
@@ -183,6 +226,11 @@ DecodedImage decode(const std::string& source, int outputWidth, int outputHeight
 
     const auto loadStarted = std::chrono::steady_clock::now();
     int width = 0, height = 0, channels = 0;
+    // The identity the pixels are read from. The sidecar is published only if the
+    // source still has this identity after the read: re-reading the pathname at
+    // save time (the old protocol) could stamp pixels from the previous scrape
+    // with the replacement's identity, and the requeued decode accepted them.
+    const SourceStamp readStamp = sourceStamp(source);
     // Size first: stb_image decodes at full size before the scaling below, and a
     // 3840x1240 hero is 19 MB at once. Over 3840x2160 is refused, and big ones
     // decode one at a time (nxui/core/ImageDecode.hpp, from HomeNX 8a86099).
@@ -204,7 +252,7 @@ DecodedImage decode(const std::string& source, int outputWidth, int outputHeight
     if (width == out.width && height == out.height) {
         out.rgba.assign(raw, raw + static_cast<std::size_t>(width) * height * 4);
         stbi_image_free(raw);
-        save(source, out.width, out.height, out.rgba);
+        commitSidecar(source, out.width, out.height, out.rgba, readStamp, commitSection);
         DebugLog::log("[steamgriddb-ui] image path=%s source=%dx%d load=%ldms scale=0ms",
                       source.c_str(), width, height,
                       std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -251,7 +299,7 @@ DecodedImage decode(const std::string& source, int outputWidth, int outputHeight
     }
     const auto scaledAt = std::chrono::steady_clock::now();
     stbi_image_free(raw);
-    save(source, out.width, out.height, out.rgba);
+    commitSidecar(source, out.width, out.height, out.rgba, readStamp, commitSection);
     DebugLog::log("[steamgriddb-ui] image path=%s source=%dx%d load=%ldms scale=%ldms",
                   source.c_str(), width, height,
                   std::chrono::duration_cast<std::chrono::milliseconds>(

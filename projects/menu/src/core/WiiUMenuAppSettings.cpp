@@ -2015,8 +2015,9 @@ void WiiUMenuApp::createGameDetails() {
             [this, titleId](const std::string& value) {
                 const std::string trimmed = trimWhitespace(value);
                 if (trimmed.empty()) return;
-                m_config.setGamePortSearchTitle(titleId, trimmed);
-                m_config.save();
+                applyScrapeInputEdit(titleId, nullptr, [this, titleId, trimmed]() {
+                    m_config.setGamePortSearchTitle(titleId, trimmed);
+                });
                 SteamGridDbManager::clearResolvedGameId(titleId);
                 if (m_gameDetails && m_gameDetails->titleId() == titleId)
                     m_gameDetails->updateSearchTitle(trimmed);
@@ -2057,9 +2058,10 @@ void WiiUMenuApp::createGameDetails() {
                                  return std::string{};
                              }();
                              const std::string custom = trimWhitespace(value);
-                             m_config.setCustomTitle(titleId, custom);
-                             m_config.save();
-                             switchu::commitSdCard("custom title");
+                             applyScrapeInputEdit(titleId, "custom title",
+                                                  [this, titleId, custom]() {
+                                                      m_config.setCustomTitle(titleId, custom);
+                                                  });
                              for (auto& app : m_allApps) {
                                  if (app.titleId != titleId) continue;
                                  app.title = m_config.customTitle(titleId, original);
@@ -2081,8 +2083,10 @@ void WiiUMenuApp::createGameDetails() {
                          [this, titleId](const std::string& value) {
                              const std::string trimmed = trimWhitespace(value);
                              if (trimmed.empty()) return;
-                             m_config.setGamePortSearchTitle(titleId, trimmed);
-                             m_config.save();
+                             applyScrapeInputEdit(titleId, nullptr,
+                                                  [this, titleId, trimmed]() {
+                                                      m_config.setGamePortSearchTitle(titleId, trimmed);
+                                                  });
                              SteamGridDbManager::clearResolvedGameId(titleId);
                              if (m_gameDetails && m_gameDetails->titleId() == titleId)
                                  m_gameDetails->updateSearchTitle(trimmed);
@@ -2119,10 +2123,10 @@ void WiiUMenuApp::createGameDetails() {
                     return std::string{};
                 }();
                 const std::string custom = trimWhitespace(value);
-                m_config.setCustomTitle(titleId, custom);
-                m_config.save();
-                switchu::commitSdCard("custom title");
-                SteamGridDbManager::advanceBindingGeneration(titleId);
+                applyScrapeInputEdit(titleId, "custom title",
+                                     [this, titleId, custom]() {
+                                         m_config.setCustomTitle(titleId, custom);
+                                     });
                 for (auto& app : m_allApps) {
                     if (app.titleId != titleId) continue;
                     app.title = m_config.customTitle(titleId, original);
