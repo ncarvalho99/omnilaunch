@@ -93,4 +93,16 @@ private:
     std::vector<std::uint64_t> deferred_;
 };
 
+// One place decides what a scrape of these titles needs: the search title a
+// marked port carries. The manual path and the Metro automatic trigger both go
+// through it, so neither can submit a port the scraper would skip as an unmarked
+// homebrew. `Entry` needs `titleId` and `customSearchTitle`.
+template <class Entry, class IsPort, class SearchTitle>
+void applyPortScrapeInputs(std::vector<Entry>& apps, const IsPort& isPort,
+                           const SearchTitle& searchTitle) {
+    for (auto& app : apps) {
+        if (isPort(app.titleId)) app.customSearchTitle = searchTitle(app.titleId);
+    }
+}
+
 }  // namespace switchu::menu::game_art

@@ -333,6 +333,21 @@ void WiiUMenuApp::applySteamGridDbApiKey(const std::string& typed) {
     }
 }
 
+// The one place that tells the scraper which titles are marked ports and what
+// to search for. The manual scan and the Metro automatic trigger both use it:
+// without the predicate the scraper counts every non-native title as an unmarked
+// homebrew and skips it.
+std::function<bool(std::uint64_t)> WiiUMenuApp::steamGridDbPortPredicate() const {
+    return [this](std::uint64_t titleId) { return m_config.isGamePort(titleId); };
+}
+
+void WiiUMenuApp::prepareSteamGridDbScrapeApps(std::vector<AppEntry>& apps) const {
+    switchu::menu::game_art::applyPortScrapeInputs(
+        apps,
+        [this](std::uint64_t titleId) { return m_config.isGamePort(titleId); },
+        [this](std::uint64_t titleId) { return m_config.gamePortSearchTitle(titleId, ""); });
+}
+
 void WiiUMenuApp::startSteamGridDbScrape(std::vector<AppEntry> targetApps,
                                         SteamGridDbManager::ScrapeScope scope) {
     if (m_steamGridDbBrowseFuture.valid() || m_steamGridDbApplyFuture.valid()) {
@@ -357,16 +372,9 @@ void WiiUMenuApp::startSteamGridDbScrape(std::vector<AppEntry> targetApps,
     m_steamGridDbTargetTitleId = (scope == SteamGridDbManager::ScrapeScope::SingleTitle && appsToScrape.size() == 1)
         ? appsToScrape[0].titleId
         : 0;
-    for (auto& a : appsToScrape) {
-        if (m_config.isGamePort(a.titleId)) {
-            a.customSearchTitle = m_config.gamePortSearchTitle(a.titleId, "");
-        }
-    }
-    auto isPortPred = [this](std::uint64_t tid) {
-        return m_config.isGamePort(tid);
-    };
+    prepareSteamGridDbScrapeApps(appsToScrape);
     if (!m_steamGridDb.start(m_config.steamGridDbApiKey, appsToScrape,
-                             m_config.steamGridDbLanguage, scope, isPortPred)) {
+                             m_config.steamGridDbLanguage, scope, steamGridDbPortPredicate())) {
         if (m_progressDialog) m_progressDialog->hide();
         if (m_steamGridDbTargetTitleId != 0) {
             if (!focusTitle(m_steamGridDbTargetTitleId)) focusGridSelection();

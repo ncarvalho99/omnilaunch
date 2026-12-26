@@ -3040,7 +3040,11 @@ void WiiUMenuApp::submitMetroArtwork(std::vector<AppEntry> apps) {
     std::vector<std::uint64_t> ids;
     ids.reserve(apps.size());
     for (const auto& app : apps) ids.push_back(app.titleId);
-    if (!m_steamGridDb.start(m_config.steamGridDbApiKey, apps, m_config.steamGridDbLanguage)) {
+    // Same inputs as the manual scan: marked ports must reach the scraper.
+    prepareSteamGridDbScrapeApps(apps);
+    if (!m_steamGridDb.start(m_config.steamGridDbApiKey, apps, m_config.steamGridDbLanguage,
+                             SteamGridDbManager::ScrapeScope::GlobalIncremental,
+                             steamGridDbPortPredicate())) {
         m_metroArt.startRefused(ids);
         DebugLog::log("[metro-art] start refused; queued n=%zu", ids.size());
         return;
@@ -7315,6 +7319,9 @@ void WiiUMenuApp::buildGrid() {
         m_config.setGamePortPlatform(titleId, slug);
         m_config.save();
         SteamGridDbManager::advanceBindingGeneration(titleId);
+        // Marked now: an earlier automatic attempt ran while the title was an
+        // ineligible homebrew, so it must not block the next Metro trigger.
+        m_metroArt.forgetAttempt(titleId);
         m_platformPicker->hide();
 #ifdef SWITCHU_MENU
         promptSteamGridDbForGame(titleId, title);

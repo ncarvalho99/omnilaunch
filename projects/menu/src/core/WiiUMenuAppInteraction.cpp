@@ -1141,6 +1141,7 @@ void WiiUMenuApp::removeGamePort(std::uint64_t titleId, const std::string& title
 #ifdef SWITCHU_MENU
     // Advance generation immediately so any in-flight scrape commits for this title fail-close
     SteamGridDbManager::advanceBindingGeneration(titleId);
+    m_metroArt.forgetAttempt(titleId);  // eligibility changed
     m_config.removeGamePortPlatform(titleId);
     m_config.save();
     switchu::commitSdCard("unmark port");

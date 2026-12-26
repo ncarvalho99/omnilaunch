@@ -187,6 +187,11 @@ public:
         for (const std::uint64_t id : ids) queue_.enqueue(id);
     }
 
+    // The title's eligibility changed (marked or unmarked as a port): an earlier
+    // attempt says nothing about the new state, so the next trigger may act on it.
+    // Only the recorded attempt is forgotten; the queue and the block flag are not.
+    void forgetAttempt(std::uint64_t titleId) { attempted_.erase(titleId); }
+
     // A manual run took over the scraper before this run's terminal result was
     // consumed: the result now visible is not ours. Returns the run's titles so
     // the caller still reloads their artwork.

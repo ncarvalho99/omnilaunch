@@ -331,6 +331,9 @@ private:
                               switchu::menu::metro_art::Origin origin,
                               std::vector<AppEntry>& startBatch);
     void submitMetroArtwork(std::vector<AppEntry> apps);
+    // Shared by the manual scan and the Metro trigger.
+    std::function<bool(std::uint64_t)> steamGridDbPortPredicate() const;
+    void prepareSteamGridDbScrapeApps(std::vector<AppEntry>& apps) const;
     void drainMetroArtwork(const SteamGridDbManager::Status& state);
     void consumeMetroArtworkResult(const SteamGridDbManager::Status& state);
     void settleMetroArtworkBeforeManualStart();
