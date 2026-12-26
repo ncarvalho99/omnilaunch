@@ -597,9 +597,10 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
                 // the card refuses even that, the request stays and is the exact
                 // remaining limitation.
                 if (moveAside(requestFile, unresolvedRequestFile)) {
-                    // Make the neutralising rename durable. Best effort, as at
-                    // the other sites: the rename already happened and the state is
-                    // inert whether or not the card commits.
+                    // Ask the card to commit the neutralising rename. Best
+                    // effort, as at the other sites: the rename already happened in
+                    // this boot; a refused commit leaves its durability to the next
+                    // attempt and proves no power-loss durability.
                     commitCard("publish unresolved request");
                 } else
                     switchu::FileLog::log(
@@ -622,7 +623,8 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         }
         if (requestExists) {
             if (moveAside(requestFile, unresolvedRequestFile)) {
-                // The rename is what makes this request inert; commit it.
+                // Ask the card to commit the rename that makes this request
+                // inert in this boot (best effort; a refusal proves no durability).
                 commitCard("publish unresolved request");
             } else {
                 failed.push_back(requestFile);
@@ -785,7 +787,9 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
                 // Best effort: a card that refuses the rename keeps the request,
                 // and that exact case is the remaining limitation.
                 if (moveAside(requestFile, unresolvedRequestFile)) {
-                    // Durable neutralisation of the unadopted confirmation.
+                    // Ask the card to commit the neutralisation of the
+                    // unadopted confirmation (best effort; a refusal proves no
+                    // durability).
                     commitCard("publish unresolved request");
                 } else
                     switchu::FileLog::log(
