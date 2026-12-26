@@ -2897,6 +2897,8 @@ ThemePreset WiiUMenuApp::buildEffectiveThemePreset() {
 void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     // Theme hydration mutates Core playlist inputs; finish the prior snapshot first.
     finishAudioLoad(true);
+    // A new apply cancels any still deferred from the previous theme/start.
+    m_themeStartupGate.cancel();
     // A trilha do tema decidida aqui, e nao no caminho de aplicar manualmente.
     // Este e o unico ponto por onde os dois passam: no boot o tema e carregado
     // direto por aqui, entao a musica so trocava quando alguem aplicava a mao,
@@ -3026,6 +3028,25 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
         gpu.waitIdle();
     }
 
+    // On an application-hosted HOME return, do not let the optional custom
+    // theme poster/still compete with the first frame that is still awaiting
+    // GPU confirmation. Theme colors, shapes and the leave-frame splash (or
+    // its solid fallback) remain visible until the first-frame callback
+    // releases the deferred still. Normal/native returns and safe mode keep
+    // the existing synchronous load below.
+    const bool suspendedHomebrewApplication =
+        m_launcher.suspendedTitleId() != 0 && !m_launcher.runningHomebrew().empty();
+    const bool deferBackgroundStill = backgroundImageNeedsReload
+        && switchu::startup::ThemeStartupGate::shouldDefer(
+               m_fastReturnRequested, suspendedHomebrewApplication, m_config.safeMode())
+        && !desiredBackgroundImagePath.empty()
+        && !switchu::video::isVideoPath(desiredBackgroundImagePath);
+    if (deferBackgroundStill) {
+        m_themeStartupGate.arm(desiredBackgroundImagePath);
+        DebugLog::log("[theme-apply] fast-return: deferring poster/still background until first-frame confirmation: %s (theme fallback remains visible)",
+                      safeLogPath(desiredBackgroundImagePath));
+    }
+
     if (regularFontNeedsReload) {
         bool regularFontLoaded = regularFontExists && m_fontNormal.load(gpu, ren, regularFontPath, 24);
         DebugLog::log("[theme-apply] regular font: path=%s exists=%d reloaded=%d loaded=%d",
@@ -3143,7 +3164,12 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             std::string posterPath = desiredBackgroundImagePath;
             if (wantsVideo) {
                 if (!posterPath.empty()) {
-                    if (m_fastReturnRequested) {
+                    if (m_themeStartupGate.pending()) {
+                        // Deferred by the startup gate: keep the theme fallback
+                        // and let the first-frame callback release this path.
+                        DebugLog::log("[theme-apply] poster/still background deferred above suspended homebrew: %s",
+                                      safeLogPath(posterPath));
+                    } else if (m_fastReturnRequested) {
                         // The video waits a few frames on a return from a
                         // game; the still covers them, so it stays synchronous.
                         imageLoaded = m_background->loadImage(
@@ -3180,7 +3206,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                                   safeLogPath(backgroundVideoPath), imageLoaded ? 1 : 0);
                 }
             }
-            if (!imageLoaded && !preset.background.imageFrames.empty()) {
+            if (!imageLoaded && !m_themeStartupGate.pending() && !preset.background.imageFrames.empty()) {
                 std::vector<std::string> framePaths;
                 framePaths.reserve(preset.background.imageFrames.size());
                 for (const auto& rel : preset.background.imageFrames) {
@@ -3195,7 +3221,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                               preset.background.imageFrames.size(),
                               framePaths.size(), imageLoaded ? 1 : 0);
             }
-            if (!imageLoaded)
+            if (!imageLoaded && !m_themeStartupGate.pending())
                 imageLoaded = imageExists && m_background->loadImage(
                     gpu, ren, backgroundImagePath,
                     m_fastReturnRequested ? switchu::wallpaper::StillContext::PressuredStart

@@ -1,0 +1,73 @@
+#pragma once
+// Optional custom-theme background still deferred off the first HOME frame of
+// an application-hosted return (a suspended homebrew application).
+//
+// A custom 1280x720 video poster used to be staged and submitted in the first
+// run-loop frame of a HOME return above a suspended homebrew application, the
+// frame where GPU faults were observed. The cause is not proven. This
+// gate is a narrowly scoped preventive ordering: the theme's colors, shapes and
+// the leave-frame splash (or solid fallback) keep HOME usable, and the optional
+// still is released only after Application's first-frame GPU confirmation.
+//
+// Lifetime: arm() replaces any stale path, applyThemeResources() and onDestroy()
+// cancel, and confirm(false) cancels on a failed confirmation. The first-frame
+// callback is invoked by Application only after confirmLastFrame() succeeds; a
+// queue fault or early exit never invokes it, so a pending still never runs.
+#include <string>
+#include <utility>
+
+namespace switchu::startup {
+
+class ThemeStartupGate {
+public:
+    // Only a fast return above a suspended homebrew application defers the
+    // optional custom background still. Normal/native returns and boot-guard
+    // safe mode keep their existing synchronous behavior.
+    static bool shouldDefer(bool fastReturn, bool suspendedHomebrewApplication,
+                            bool safeMode) {
+        return fastReturn && suspendedHomebrewApplication && !safeMode;
+    }
+
+    // Arm the single deferred still. Always cancels a previous path first; an
+    // empty path leaves the gate disarmed.
+    void arm(std::string path) {
+        m_path = std::move(path);
+        m_armed = !m_path.empty();
+        m_confirmed = false;
+    }
+
+    bool pending() const { return m_armed; }
+    const std::string& path() const { return m_path; }
+
+    // Theme change, backend teardown or early exit: no deferred work may run.
+    void cancel() {
+        m_path.clear();
+        m_armed = false;
+        m_confirmed = false;
+    }
+
+    // Called at the first-frame readiness boundary. A failed confirmation
+    // cancels; a successful one returns the deferred path exactly once.
+    std::string confirm(bool gpuConfirmed) {
+        if (!m_armed)
+            return {};
+        if (!gpuConfirmed) {
+            cancel();
+            return {};
+        }
+        m_confirmed = true;
+        m_armed = false;
+        std::string out = std::move(m_path);
+        m_path.clear();
+        return out;
+    }
+
+    bool confirmed() const { return m_confirmed; }
+
+private:
+    std::string m_path;
+    bool m_armed = false;
+    bool m_confirmed = false;
+};
+
+} // namespace switchu::startup

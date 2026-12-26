@@ -71,6 +71,7 @@
 #include "core/WidgetStore.hpp"
 #include "core/ThemePreset.hpp"
 #include "core/LeaveFrameCache.hpp"
+#include "core/ThemeStartupDeferral.hpp"
 #include "sidebar/SidebarManager.hpp"
 #include "launcher/AppletLauncher.hpp"
 #include "launcher/AppListLoader.hpp"
@@ -1125,6 +1126,9 @@ private:
     bool m_deferredSidebarAssets = false;
     std::string m_deferredVideoWallpaperPath;
     int  m_deferredVideoWallpaperFrames = 0;
+    // Optional custom-theme poster/still held until the first HOME frame is
+    // GPU-confirmed on an application-hosted return.
+    switchu::startup::ThemeStartupGate m_themeStartupGate;
     bool m_mtpStarted = false;
     bool m_deferredStaticTextures = false;
     int m_deferredProfileFrames = 0;

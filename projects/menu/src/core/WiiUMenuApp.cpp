@@ -397,6 +397,7 @@ WiiUMenuApp::WiiUMenuApp(home::HomeCore& core)
 #endif
 }
 WiiUMenuApp::~WiiUMenuApp() {
+    m_themeStartupGate.cancel();
     focusManager().onFocusChanged(nullptr);
     rootBox().clearChildren();
 }
@@ -861,6 +862,18 @@ bool WiiUMenuApp::onCreate() {
 
     app().setFirstFrameCallback([this](uint64_t firstInputTick, uint64_t firstFrameTick) {
         m_fastReturnRequested = false;
+        // Application invokes this callback only after confirmLastFrame()
+        // proved the first frame on a healthy queue; a queue fault or an early
+        // exit never reaches here, so the deferred still below cannot run.
+        const std::string deferredStill = m_themeStartupGate.confirm(true);
+        if (!deferredStill.empty() && m_background) {
+            m_background->requestStillAsync(m_threadPool, deferredStill,
+                                             switchu::wallpaper::StillContext::PressuredStart);
+            m_backgroundImageLoaded = true;
+            m_loadedBackgroundImagePath = deferredStill;
+            DebugLog::log("[theme-apply] deferred poster/still background requested after first-frame confirmation: %s",
+                          deferredStill.c_str());
+        }
         switchu::smi::MenuFirstFrameArgs first{};
         first.transition_origin_tick = m_transitionOriginTick;
         first.first_input_tick = firstInputTick;
@@ -954,6 +967,8 @@ void WiiUMenuApp::quiesceWritersForPowerAction() {
 
 
 void WiiUMenuApp::onDestroy() {
+    // Teardown/early exit cancels any first-frame-deferred poster/still.
+    m_themeStartupGate.cancel();
     m_homeCore.setFrontendQuiesce(nullptr);
     // The look overrides are Classic's; Cards draws with its own glass.
     nxui::Appearance::get().reset();
