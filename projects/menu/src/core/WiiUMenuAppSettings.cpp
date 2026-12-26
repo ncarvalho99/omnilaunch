@@ -2907,9 +2907,14 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     m_themeSequenceFallbackStatePath.clear();
     m_themeSequenceFallbackPending = false;
     m_themeVideoExpected = false;
+    m_themeVideoExpectedPath.clear();
     m_themeVideoPosterExpected = false;
     m_themeVideoPosterOutcomeFailed = false;
     m_themeVideoOutcomeFailed = false;
+    // Any video scheduled by the previous theme must not launch after a
+    // theme change or re-apply; the current apply schedules its own below.
+    m_deferredVideoWallpaperPath.clear();
+    m_deferredVideoWallpaperFrames = 0;
     // A trilha do tema decidida aqui, e nao no caminho de aplicar manualmente.
     // Este e o unico ponto por onde os dois passam: no boot o tema e carregado
     // direto por aqui, entao a musica so trocava quando alguem aplicava a mao,
@@ -3216,6 +3221,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             }
             if (wantsVideo) {
                 m_themeVideoExpected = true;
+                m_themeVideoExpectedPath = backgroundVideoPath;
                 if (!posterPath.empty()) {
                     if (m_themeStartupGate.pending()) {
                         // Deferred by the startup gate: keep the theme fallback

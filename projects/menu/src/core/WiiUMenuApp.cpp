@@ -8643,6 +8643,17 @@ void WiiUMenuApp::onUpdate(float dt) {
                     maybeTryThemeSequenceFallback();
             }
         }
+        // The video worker reports an invalid/abandoned file only after the
+        // asynchronous open attempt. Forward that terminal failure to the
+        // current theme's fallback state, correlated to its requested path.
+        const std::string failedVideo = m_background->failedVideoPath();
+        if (!failedVideo.empty()) {
+            m_background->forgetFailedVideo();
+            if (m_themeVideoExpected && failedVideo == m_themeVideoExpectedPath) {
+                m_themeVideoOutcomeFailed = true;
+                maybeTryThemeSequenceFallback();
+            }
+        }
     }
     switchu::menu::frame_probe::mark("bg-image-seq");
 
