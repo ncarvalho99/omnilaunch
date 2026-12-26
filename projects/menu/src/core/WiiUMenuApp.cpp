@@ -14,6 +14,7 @@
 #include "widgets/GlossyIcon.hpp"
 #include "widgets/FolderPalette.hpp"
 #include "themeshop/ThemeHttp.hpp"
+#include "details/MetadataFailure.hpp"
 #include <nxui/core/Animation.hpp>
 #include <nxui/core/I18n.hpp>
 #include <nxui/Appearance.hpp>
@@ -3204,14 +3205,15 @@ void WiiUMenuApp::triggerSummaryFetchIfNeeded(std::uint64_t titleId) {
                         + "&language=" + urlEncode(l);
                 };
                 std::string query = makeSummaryQuery(queryTitle, platform, langTag);
-                std::string responseText;
-                try {
-                    responseText = themeshop::http::getText(std::string(switchu::endpoints::kMetadataBaseUrl) + "/v1/metadata" + query);
-                } catch (const themeshop::http::Cancelled&) {
-                    throw;
-                } catch (...) {
-                    responseText = themeshop::http::getText(std::string(switchu::endpoints::kLegacyApiBaseUrl) + "/v1/metadata" + query);
-                }
+                // Same policy as GameMetadataClient (details/MetadataFailure.hpp): a 401/403
+                // or 429 from the primary authority never triggers the legacy host.
+                const metadata::Transport getTransport = [](const std::string& url) {
+                    return themeshop::http::getText(url);
+                };
+                const std::string responseText = metadata::getWithFallback(
+                    getTransport,
+                    std::string(switchu::endpoints::kMetadataBaseUrl) + "/v1/metadata" + query,
+                    std::string(switchu::endpoints::kLegacyApiBaseUrl) + "/v1/metadata" + query).body;
                 nlohmann::json json = nlohmann::json::parse(responseText);
 
                 std::string summary;
@@ -3227,11 +3229,18 @@ void WiiUMenuApp::triggerSummaryFetchIfNeeded(std::uint64_t titleId) {
                         const std::string aliasQuery = makeSummaryQuery(alias, platform, langTag);
                         std::string aliasResp;
                         try {
-                            aliasResp = themeshop::http::getText(std::string(switchu::endpoints::kMetadataBaseUrl) + "/v1/metadata" + aliasQuery);
-                        } catch (...) {
-                            try {
-                                aliasResp = themeshop::http::getText(std::string(switchu::endpoints::kLegacyApiBaseUrl) + "/v1/metadata" + aliasQuery);
-                            } catch (...) {}
+                            aliasResp = metadata::getWithFallback(
+                                getTransport,
+                                std::string(switchu::endpoints::kMetadataBaseUrl) + "/v1/metadata" + aliasQuery,
+                                std::string(switchu::endpoints::kLegacyApiBaseUrl) + "/v1/metadata" + aliasQuery).body;
+                        } catch (const themeshop::http::Cancelled&) {
+                            throw;
+                        } catch (const std::exception& aliasEx) {
+                            // The alias is optional; but an auth/rate rejection of the
+                            // alias request is still a service-level failure, not "absent".
+                            const auto k = metadata::classify(aliasEx).kind;
+                            if (k == metadata::Failure::AuthRejected || k == metadata::Failure::RateLimited)
+                                throw;
                         }
                         if (!aliasResp.empty()) {
                             try {
@@ -3266,11 +3275,21 @@ void WiiUMenuApp::triggerSummaryFetchIfNeeded(std::uint64_t titleId) {
                     m_summaryPending.erase(titleId);
                 }
                 return;
+            } catch (const themeshop::http::Cancelled&) {
+                // Cancellation is not a failure: no cooldown, nothing persisted.
+                std::lock_guard<std::mutex> lock(m_summaryMutex);
+                if (isValidRequest()) m_summaryPending.erase(titleId);
+                return;
             } catch (const std::exception& e) {
-                DebugLog::log("[metadata] Summary fetch failed for '%s': %s", titleName.c_str(), e.what());
+                const metadata::Classified cls = metadata::classify(e);
+                DebugLog::log("[metadata] Summary fetch failed for '%s': %s (class=%d)",
+                              titleName.c_str(), e.what(), static_cast<int>(cls.kind));
                 std::lock_guard<std::mutex> lock(m_summaryMutex);
                 if (isValidRequest()) {
-                    m_summaryFailedCooldown[titleId] = 60.f;
+                    // Transient/auth failures only delay the next attempt. The disk
+                    // cache and m_summaryCache are NOT touched, so a rejected request can
+                    // never be remembered as "this game has no summary".
+                    m_summaryFailedCooldown[titleId] = metadata::cooldownSeconds(cls);
                     m_summaryPending.erase(titleId);
                 }
                 return;

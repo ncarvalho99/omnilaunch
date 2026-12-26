@@ -510,8 +510,24 @@ std::string GameDetailsScreen::onlineStatusMessage() const {
     // says what actually happened.
     if (m_localOnly || (m_snapshot.phase == GameMetadataClient::Phase::Ready && !m_snapshot.found))
         return i18n.tr("dialog.details_no_online", "This title has no entry in the online catalogue.");
-    if (m_snapshot.phase == GameMetadataClient::Phase::Failed)
-        return i18n.tr("dialog.details_offline", "Online details are unavailable.");
+    if (m_snapshot.phase == GameMetadataClient::Phase::Failed) {
+        // Distinct causes, distinct messages: an authentication rejection and a rate
+        // limit are not "offline", and neither is "this game has no metadata".
+        switch (m_snapshot.failure) {
+            case metadata::Failure::AuthRejected:
+                return i18n.tr("dialog.details_auth_rejected",
+                               "This console was not authorised by the online service. Press A to try again later.");
+            case metadata::Failure::RateLimited:
+                return i18n.tr("dialog.details_rate_limited",
+                               "The online service is limiting requests. Please wait a moment, then press A.");
+            case metadata::Failure::ServerError:
+            case metadata::Failure::Timeout:
+                return i18n.tr("dialog.details_service_temporary",
+                               "The online service is temporarily unavailable. Press A to try again.");
+            default:
+                return i18n.tr("dialog.details_offline", "Online details are unavailable.");
+        }
+    }
     return i18n.tr("dialog.details_loading", "Loading game details...");
 }
 

@@ -67,12 +67,16 @@ struct AllocationFailure : std::bad_alloc {
 
 // Thrown when an HTTP request returns a non-2xx status code.
 struct HttpError : std::runtime_error {
-    explicit HttpError(long code, const std::string& msg = "")
+    explicit HttpError(long code, const std::string& msg = "", double retryAfterSeconds = 0.0)
         : std::runtime_error(!msg.empty() ? msg : ("HTTP error " + std::to_string(code)))
-        , m_code(code) {}
+        , m_code(code)
+        , m_retryAfter(retryAfterSeconds) {}
     long code() const noexcept { return m_code; }
+    // Server Retry-After in seconds (delta form only); 0 when not supplied.
+    double retryAfterSeconds() const noexcept { return m_retryAfter; }
 private:
     long m_code = 0;
+    double m_retryAfter = 0.0;
 };
 
 // Typed status for inspecting results without exception throwing.

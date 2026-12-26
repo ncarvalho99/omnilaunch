@@ -60,32 +60,6 @@ float readNumber(const nlohmann::json& json, const char* key, float fallback = 0
     return std::isfinite(value) ? value : fallback;
 }
 
-bool isAuthRejection(const std::string& msg) {
-    return (msg.find("401") != std::string::npos ||
-            msg.find("403") != std::string::npos ||
-            msg.find("Unauthorized") != std::string::npos ||
-            msg.find("Forbidden") != std::string::npos);
-}
-
-bool isEligibleForFallback(const std::string& msg) {
-    if (isAuthRejection(msg)) return false;
-    if (msg.find("cancelled") != std::string::npos || msg.find("Cancelled") != std::string::npos) {
-        return false;
-    }
-    return (msg.find("HTTP error 404") != std::string::npos ||
-            msg.find("HTTP error 5") != std::string::npos ||
-            msg.find("timed out") != std::string::npos ||
-            msg.find("timeout") != std::string::npos ||
-            msg.find("Timeout") != std::string::npos ||
-            msg.find("resolve host") != std::string::npos ||
-            msg.find("Could not resolve") != std::string::npos ||
-            msg.find("connection refused") != std::string::npos ||
-            msg.find("failed to connect") != std::string::npos ||
-            msg.find("HTTP request failed") != std::string::npos ||
-            msg.find("runtime is unavailable") != std::string::npos ||
-            msg.find("unavailable") != std::string::npos);
-}
-
 } // namespace
 
 void GameMetadataClient::load(nxui::ThreadPool& pool, std::string title, std::string platform) {
@@ -103,12 +77,16 @@ void GameMetadataClient::load(nxui::ThreadPool& pool, std::string title, std::st
             next.error = "Cancelled";
             next.revision = revision;
         } catch (const std::exception& ex) {
+            const metadata::Classified cls = metadata::classify(ex);
             next.phase = Phase::Failed;
             next.error = ex.what();
+            next.failure = cls.kind;
+            next.retryAfterSeconds = cls.retryAfterSeconds;
             next.revision = revision;
         } catch (...) {
             next.phase = Phase::Failed;
             next.error = "Unknown metadata error";
+            next.failure = metadata::Failure::Other;
             next.revision = revision;
         }
         std::lock_guard<std::mutex> resultLock(m_mutex);
@@ -168,14 +146,20 @@ GameMetadataClient::Snapshot GameMetadataClient::fetch(std::string title, std::s
         throw;
     } catch (const std::exception& ex) {
         const std::string msg = ex.what();
-        if (msg.find("cancelled") != std::string::npos || msg.find("Cancelled") != std::string::npos) {
+        const metadata::Classified cls = metadata::classify(ex);
+        if (cls.kind == metadata::Failure::Cancelled) {
             throw;
         }
-        if (isAuthRejection(msg)) {
+        if (cls.kind == metadata::Failure::AuthRejected) {
             DebugLog::log("[metadata] Primary auth rejection (%s) - refusing fallback", msg.c_str());
             throw;
         }
-        if (!isEligibleForFallback(msg)) {
+        if (cls.kind == metadata::Failure::RateLimited) {
+            DebugLog::log("[metadata] Primary rate limited (%s, retry-after=%.0fs) - refusing fallback",
+                          msg.c_str(), cls.retryAfterSeconds);
+            throw;
+        }
+        if (!metadata::mayFallBack(cls.kind)) {
             DebugLog::log("[metadata] Ineligible failure (%s) - refusing fallback", msg.c_str());
             throw;
         }
@@ -210,7 +194,8 @@ GameMetadataClient::Snapshot GameMetadataClient::fetch(std::string title, std::s
             } catch (const themeshop::http::Cancelled&) {
                 throw;
             } catch (const std::exception& ex) {
-                if (isAuthRejection(ex.what())) throw;
+                const auto k = metadata::classify(ex).kind;
+                if (k == metadata::Failure::AuthRejected || k == metadata::Failure::RateLimited) throw;
                 DebugLog::log("[metadata] Alias expansion request for '%s' failed: %s", alias.c_str(), ex.what());
             }
         }
@@ -231,13 +216,14 @@ GameMetadataClient::Snapshot GameMetadataClient::fetch(std::string title, std::s
         throw;
     } catch (const std::exception& ex) {
         const std::string msg = ex.what();
-        if (msg.find("cancelled") != std::string::npos || msg.find("Cancelled") != std::string::npos) {
+        const metadata::Classified cls = metadata::classify(ex);
+        if (cls.kind == metadata::Failure::Cancelled) {
             throw;
         }
-        if (isAuthRejection(msg)) {
+        if (cls.kind == metadata::Failure::AuthRejected || cls.kind == metadata::Failure::RateLimited) {
             throw;
         }
-        if (!usedLegacy && isEligibleForFallback(msg)) {
+        if (!usedLegacy && metadata::mayFallBack(cls.kind)) {
             try {
                 checkDeadline();
                 const std::string legacyScoreUrl = std::string(kLegacyServiceUrl) + "/v1/scores" + query;
@@ -247,7 +233,8 @@ GameMetadataClient::Snapshot GameMetadataClient::fetch(std::string title, std::s
             } catch (const themeshop::http::Cancelled&) {
                 throw;
             } catch (const std::exception& legEx) {
-                if (isAuthRejection(legEx.what())) throw;
+                const auto k = metadata::classify(legEx).kind;
+                if (k == metadata::Failure::AuthRejected || k == metadata::Failure::RateLimited) throw;
                 DebugLog::log("[metadata] Legacy scores failed (%s) - scores unavailable", legEx.what());
             }
         } else {

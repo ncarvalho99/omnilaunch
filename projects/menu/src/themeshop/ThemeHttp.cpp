@@ -4,6 +4,7 @@
 #include "core/DebugLog.hpp"
 #include "ClientKey.hpp"
 #include "services/NetRuntime.hpp"
+#include "net/NetBackoff.hpp"
 #include <switchu/service_endpoints.hpp>
 
 #include <curl/curl.h>
@@ -30,6 +31,24 @@ bool transferCancelled(const std::atomic<bool>* flag) {
 }
 
 constexpr int kRequestAttemptCount = 2;
+
+// 4xx other than 408/425 are the server's final answer about THIS request
+// (401/403 auth, 404 absent, 429 rate limit). Repeating them only spends
+// requests, and for 401/429 it is exactly the uncontrolled retry to avoid.
+// 429 is surfaced with its Retry-After; the caller owns the cooldown.
+bool httpErrorIsFinal(long code) {
+    // 408 (request timeout) and 425 (too early) are transient; every other 4xx,
+    // including 429, is final for this call.
+    return code >= 400 && code < 500 && code != 408 && code != 425;
+}
+
+size_t captureRetryAfterHeader(char* buffer, size_t size, size_t nitems, void* userdata) {
+    const size_t total = size * nitems;
+    auto* out = static_cast<double*>(userdata);
+    const double v = net::parseRetryAfterHeader(buffer, total);
+    if (v > 0.0 && out) *out = v;
+    return total;
+}
 
 std::string resultToString(Result rc) {
     char buf[32];
@@ -221,6 +240,9 @@ std::vector<std::uint8_t> performRequestBytes(const std::string& url,
     }
     curl_easy_setopt(request, CURLOPT_WRITEFUNCTION, appendResponse);
     curl_easy_setopt(request, CURLOPT_WRITEDATA, &response);
+    double retryAfterSeconds = 0.0;
+    curl_easy_setopt(request, CURLOPT_HEADERFUNCTION, captureRetryAfterHeader);
+    curl_easy_setopt(request, CURLOPT_HEADERDATA, &retryAfterSeconds);
     curl_easy_setopt(request, CURLOPT_NOPROGRESS, 0L);
     BytesProgressContext progressContext{&onProgress, &token, t_transferCancel};
     curl_easy_setopt(request, CURLOPT_XFERINFOFUNCTION, reportBytesProgress);
@@ -261,7 +283,7 @@ std::vector<std::uint8_t> performRequestBytes(const std::string& url,
     curl_easy_getinfo(request, CURLINFO_RESPONSE_CODE, &statusCode);
     curl_easy_cleanup(request);
     if (statusCode < 200 || statusCode >= 300) {
-        throw themeshop::http::HttpError(statusCode);
+        throw themeshop::http::HttpError(statusCode, "", retryAfterSeconds);
     }
 
     return std::move(response.bytes);
@@ -305,6 +327,15 @@ std::vector<std::uint8_t> performBytes(const std::string& url,
         } catch (const std::bad_alloc&) {
             DebugLog::log("[themeshop] request memory allocation failed: %s", url.c_str());
             throw;
+        } catch (const themeshop::http::HttpError& ex) {
+            if (httpErrorIsFinal(ex.code())) {
+                DebugLog::log("[themeshop] HTTP %ld is final, not retrying: %s (retry-after=%.0fs)",
+                              ex.code(), url.c_str(), ex.retryAfterSeconds());
+                throw;
+            }
+            lastError = ex.what();
+            DebugLog::log("[themeshop] request failed (%d/%d): %s -> %s",
+                          attempt, kRequestAttemptCount, url.c_str(), ex.what());
         } catch (const std::exception& ex) {
             lastError = ex.what();
             DebugLog::log("[themeshop] request failed (%d/%d): %s -> %s",

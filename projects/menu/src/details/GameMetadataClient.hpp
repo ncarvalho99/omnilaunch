@@ -9,6 +9,8 @@
 
 #include <switchu/service_endpoints.hpp>
 
+#include "details/MetadataFailure.hpp"
+
 namespace nxui {
 class ThreadPool;
 }
@@ -39,6 +41,11 @@ public:
         int metascore = -1;
         float userscore = -1.f;
         std::string error;
+        // Typed cause of Phase::Failed, so the UI can tell an authentication
+        // rejection from a temporary service failure or an offline console. A
+        // failure is never an authoritative "no metadata" (found stays false).
+        metadata::Failure failure = metadata::Failure::None;
+        double retryAfterSeconds = 0.0;
         std::uint64_t revision = 0;
     };
 
