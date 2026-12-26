@@ -50,8 +50,6 @@ inline constexpr const char* kRelRequestUnresolved = "config/OmniLaunch/uninstal
 // downgrade changes at least one of the three values.
 inline constexpr const char* kRelIdentity = "atmosphere/contents/0100000000001000/exefs.nsp";
 inline constexpr const char* kIdentityFile = "sdmc:/atmosphere/contents/0100000000001000/exefs.nsp";
-inline constexpr const char* kRelMenuMain = "switch/OmniLaunch/bin/menu/main";
-inline constexpr const char* kMenuMain = "sdmc:/switch/OmniLaunch/bin/menu/main";
 // Written once a retired-asset sweep has completed, so a boot does not re-hash
 // the same surviving user files forever. A config purge removes it with the rest.
 inline constexpr const char* kRelObsoleteMarker = "config/OmniLaunch/state/obsolete-cleanup";
@@ -170,6 +168,29 @@ inline bool parseIdentity(const std::string& text, Identity& out) {
     return true;
 }
 
+// Modification time as the console stores it.
+//
+// fsdev derives `stat().st_mtime` through the time services, which the daemon
+// closes before it runs the boot path; the same file then reports a different
+// value to the menu that staged the request and to the daemon judging it, and a
+// genuine request would be classified as another installation. The raw fs
+// timestamp does not depend on that service. The host keeps st_mtime.
+inline bool fileTimestamp(const std::string& path, std::int64_t& out) {
+#if defined(__SWITCH__)
+    const std::string relative =
+        path.rfind("sdmc:/", 0) == 0 ? path.substr(6) : path;
+    FsTimeStampRaw raw{};
+    if (R_FAILED(fsFsGetFileTimeStampRaw("sdmc", relative.c_str(), &raw))) return false;
+    out = static_cast<std::int64_t>(raw.modified);
+    return true;
+#else
+    struct stat info {};
+    if (stat(path.c_str(), &info) != 0) return false;
+    out = static_cast<std::int64_t>(info.st_mtime);
+    return true;
+#endif
+}
+
 // Reads the identity of the file at `path`, or fails when it is missing, not a
 // regular file or unreadable: an unreadable binary proves no ownership.
 inline bool readIdentity(const std::string& path, Identity& out) {
@@ -178,10 +199,12 @@ inline bool readIdentity(const std::string& path, Identity& out) {
     std::string digest;
     std::uint64_t size = 0;
     if (!switchu::sha256::fileDigest(path, &digest, &size)) return false;
+    std::int64_t stamp = 0;
+    if (!fileTimestamp(path, stamp)) return false;
     Identity read{};
     read.size = size;
     read.sha256 = digest;
-    read.mtime = static_cast<std::int64_t>(info.st_mtime);
+    read.mtime = stamp;
     if (!read.valid()) return false;
     out = read;
     return true;

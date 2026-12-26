@@ -115,8 +115,16 @@ bool isHex(const std::string& text, std::size_t length) {
 
 JournalState readJournal(const std::string& journalPath) {
     JournalState state{};
-    std::FILE* f = std::fopen(journalPath.c_str(), "rb");
-    if (!f) return state;
+    std::string source = journalPath;
+    std::FILE* f = std::fopen(source.c_str(), "rb");
+    if (!f) {
+        // A cut between removing the old journal and publishing the new one
+        // leaves the complete temporary copy and nothing else. It is the same
+        // transaction, so it is adopted instead of losing authorised work.
+        source = journalPath + ".tmp";
+        f = std::fopen(source.c_str(), "rb");
+        if (!f) return state;
+    }
     state.exists = true;
 
     std::string text;
@@ -168,6 +176,9 @@ JournalState readJournal(const std::string& journalPath) {
     return state;
 }
 
+// Defined below with the other card helpers; the journal needs it first.
+bool replaceFile(const std::string& tmp, const std::string& dst);
+
 bool writeJournal(const std::string& journalPath, const JournalState& state) {
 #if !defined(__SWITCH__) || defined(SWITCHU_TEST)
     if (g_journalWriteFaultHook && g_journalWriteFaultHook()) return false;
@@ -188,21 +199,35 @@ bool writeJournal(const std::string& journalPath, const JournalState& state) {
         std::remove(tmpPath.c_str());
         return false;
     }
-    if (!switchu::commitSdCard("write uninstall journal")) {
-        std::remove(tmpPath.c_str());
+    if (!replaceFile(tmpPath, journalPath)) {
+        // The temporary copy is left in place on purpose: if the destination was
+        // already removed, it is the only surviving record of the transaction.
         return false;
     }
-    if (std::rename(tmpPath.c_str(), journalPath.c_str()) != 0) {
-        std::remove(tmpPath.c_str());
-        return false;
-    }
-    return switchu::commitSdCard("commit uninstall journal");
+    return true;
 }
 
 // ---------------------------------------------------------------------------
 // Neutralisation. Ambiguous or foreign state is moved aside, never deleted, so
 // a diagnostic survives and no version reads it as an active marker again.
 // Every critical removal goes through here: a failure is a result, not noise.
+bool commitCard(const char* reason) {
+#if !defined(__SWITCH__) || defined(SWITCHU_TEST)
+    if (g_commitFaultHook && g_commitFaultHook(reason)) return false;
+#endif
+    return switchu::commitSdCard(reason);
+}
+
+// Publish `tmp` as `dst`. fsFsRenameFile does not replace an existing file, so
+// the destination is removed first; the commit before the rename makes that
+// removal durable while the complete temporary file still exists.
+bool replaceFile(const std::string& tmp, const std::string& dst) {
+    if (!commitCard("publish temporary file")) return false;
+    if (std::remove(dst.c_str()) != 0 && errno != ENOENT) return false;
+    if (std::rename(tmp.c_str(), dst.c_str()) != 0) return false;
+    return commitCard("publish rename");
+}
+
 bool removePath(const std::string& path) {
 #if !defined(__SWITCH__) || defined(SWITCHU_TEST)
     if (g_removeFaultHook && g_removeFaultHook(path)) return false;
@@ -214,11 +239,11 @@ bool renameAside(const std::string& from, const std::string& to) {
 #if !defined(__SWITCH__) || defined(SWITCHU_TEST)
     if (g_renameFaultHook && g_renameFaultHook(from, to)) return false;
 #endif
+    // The caller turns a failure into Blocked, so the ambiguous state stays on
+    // the card with authority untouched. Deleting the source here would destroy
+    // the only diagnostic and contradict "moved aside, never deleted".
     std::remove(to.c_str());
-    if (std::rename(from.c_str(), to.c_str()) == 0) return true;
-    // A filesystem that refuses the rename: removing it is the only way to keep
-    // it from being replayed, and the log keeps the diagnostic.
-    return std::remove(from.c_str()) == 0;
+    return std::rename(from.c_str(), to.c_str()) == 0;
 }
 
 struct AuthorityResult {
@@ -246,8 +271,16 @@ AuthorityResult disableOrRemoveAuthority(const std::string& overrideDir) {
             result.error = errno;
         }
     }
-    if (!switchu::commitSdCard("disable uninstall authority")) {
+    // The commit is what makes the removal durable. A namespace that no longer
+    // shows the file but whose flush failed can come back after a power cut, so
+    // it is not treated as gone.
+    const bool committed = commitCard("disable uninstall authority");
+    if (!committed) {
+        result.gone = false;
+        result.failedPath = exefs;
         result.phase = "commit-authority";
+        result.error = EIO;
+        return result;
     }
     const bool gone = (stat(exefs.c_str(), &info) != 0 && errno == ENOENT);
     if (!gone) {
@@ -271,7 +304,7 @@ AuthorityResult disableOrRemoveAuthority(const std::string& overrideDir) {
         result.error = errno;
         return result;
     }
-    switchu::commitSdCard("authority purged");
+    commitCard("authority purged");
     result.gone = true;
     result.journalRemoved = true;
     return result;
@@ -395,7 +428,8 @@ bool writeResidualReport(const std::string& path, const JournalState& journal, c
 #if !defined(__SWITCH__) || defined(SWITCHU_TEST)
     if (g_residualWriteFaultHook && g_residualWriteFaultHook(path)) return false;
 #endif
-    std::ofstream out(path, std::ios::app);
+    // Rewritten, not appended: a boot that keeps retrying must not grow the file.
+    std::ofstream out(path, std::ios::trunc);
     if (!out.is_open()) return false;
     out << "OmniLaunch self-uninstall did not complete; nothing else will be deleted automatically.\n";
     out << "Attempts: " << journal.attempts << "\n";
@@ -405,7 +439,7 @@ bool writeResidualReport(const std::string& path, const JournalState& journal, c
     out.flush();
     const bool ok = out.good();
     out.close();
-    return ok && switchu::commitSdCard("write uninstall residual report");
+    return ok && commitCard("write uninstall residual report");
 }
 
 } // namespace
@@ -427,12 +461,13 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     bool journalExists = false;
     {
         struct stat info {};
-        journalExists = stat(journalFile.c_str(), &info) == 0 && S_ISREG(info.st_mode);
+        journalExists = (stat(journalFile.c_str(), &info) == 0 && S_ISREG(info.st_mode)) ||
+                        (stat((journalFile + ".tmp").c_str(), &info) == 0 && S_ISREG(info.st_mode));
     }
     if (!requestExists && !journalExists) return StagedRequestResult::None;
 
-    // The running installation, judged by its menu binary. Unreadable means
-    // unknown, and unknown is never authority for destruction.
+    // The running installation, judged by its daemon override binary. Unreadable
+    // means unknown, and unknown is never authority for destruction.
     Identity installed{};
     const bool installedKnown = readIdentity(identityFile, installed);
 
@@ -516,7 +551,7 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
             return StagedRequestResult::Blocked;
         }
         journalExists = true;
-        switchu::commitSdCard("consume uninstall request");
+        commitCard("consume uninstall request");
         switchu::FileLog::log("[uninstall] staged request consumed into transaction journal");
     }
 
@@ -614,7 +649,7 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     if (allRemoved && !residualsExist) {
         const AuthorityResult authority = disableOrRemoveAuthority(overrideDir);
         stats->authorityRemoved = authority.gone;
-        switchu::commitSdCard("self-uninstall complete");
+        commitCard("self-uninstall complete");
         if (!authority.gone) {
             switchu::FileLog::log("[uninstall] purge complete but cleanup authority remains (%s): %s",
                                    authority.phase.c_str(), strerror(authority.error));
@@ -634,14 +669,14 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     journal.lastPath = failedPath;
     writeJournal(journalFile, journal);
     if (journal.attempts < kMaxAttempts) {
-        switchu::commitSdCard("self-uninstall partial progress");
+        commitCard("self-uninstall partial progress");
         return StagedRequestResult::Pending;
     }
 
     stats->residualReportWritten = writeResidualReport(residualFile, journal, failedPath);
     if (!stats->residualReportWritten)
         switchu::FileLog::log("[uninstall] CRITICAL: could not write the residual report");
-    switchu::commitSdCard("self-uninstall residual commit");
+    commitCard("self-uninstall residual commit");
     stats->phase = "residuals";
     stats->failedItems++;
     return StagedRequestResult::Abandoned;

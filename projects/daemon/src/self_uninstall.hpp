@@ -15,6 +15,9 @@ inline bool (*g_residualWriteFaultHook)(const std::string& path) = nullptr;
 // Makes a single removal fail, so the "cannot delete" paths are exercised with
 // the real production logic rather than by asserting on a comment.
 inline bool (*g_removeFaultHook)(const std::string& path) = nullptr;
+// Makes the card commit fail (the fsdev flush), independently of the writes.
+inline bool (*g_commitFaultHook)(const char* reason) = nullptr;
+
 #endif
 
 enum class StagedRequestResult {

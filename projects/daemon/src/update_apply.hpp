@@ -40,19 +40,18 @@ inline bool cleanObsoleteRuntimeAssets(const std::string& cardRoot = "sdmc:/") {
     return ok;
 }
 
-// The retryable part of an accepted update. Runs the retired-asset sweep before
-// the journal is dropped: while the journal still ends in A the next boot retries
-// cleanup, and `pending()` is already false so the rollback is never rearmed.
+// Boot-time reconciliation of an accepted update.
+//
+// The backup and journal are dropped as soon as A is durable, so a later update
+// never appends a fresh pass to an accepted journal (which would leave the old
+// backup in place and let a rollback restore two versions at once). Retrying the
+// retired-asset sweep therefore cannot depend on that journal: it is driven by
+// its own product marker, so it runs each boot until it completes.
 inline bool resumeAcceptedCleanup(const std::string& backupRoot = switchu::install_txn::kUpdateBackupRoot,
                                   const std::string& cardRoot = "sdmc:/") {
-    if (!switchu::install_txn::accepted(backupRoot))
-        return true;
-    if (!cleanObsoleteRuntimeAssets(cardRoot)) {
-        switchu::FileLog::log("[update] accepted cleanup incomplete; retrying at the next boot");
-        return false;
-    }
-    switchu::install_txn::resumeCleanup(backupRoot);
-    return true;
+    if (switchu::install_txn::accepted(backupRoot))
+        switchu::install_txn::resumeCleanup(backupRoot);
+    return cleanObsoleteRuntimeAssets(cardRoot);
 }
 
 // The new menu keeps failing: put the previous files back. True when every

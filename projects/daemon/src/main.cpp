@@ -2660,7 +2660,8 @@ static void guardHealthTick() {
         if (g_guard.stage == Stage::Normal) {
             // A healthy menu on a freshly applied update means the update works.
             if (switchu::daemon::update::backupPending()) {
-                switchu::daemon::update::acceptUpdate();
+                if (!switchu::daemon::update::acceptUpdate())
+                    switchu::FileLog::log("[update] acceptance cleanup incomplete; retried at the next boot");
             }
             switchu::daemon::config_backup::scheduleDeferredBackup();
         }

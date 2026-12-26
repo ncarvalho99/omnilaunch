@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <dirent.h>
 #include <filesystem>
 #include <string>
 #include <sys/stat.h>
@@ -146,10 +147,29 @@ inline bool cleanDecommissionedAssets(const std::string& cardRoot = "sdmc:/",
     };
     for (const char* dir : dirs) {
         const std::string full = cardRoot + dir;
-        if (rmdir(full.c_str()) == 0) continue;
-        if (errno == ENOENT || errno == ENOTEMPTY || errno == EEXIST) continue;
-        ok = false;
-        if (problems) problems->push_back("rmdir|" + full + "|" + std::strerror(errno));
+        // Emptiness is read from the directory itself. The console maps a
+        // non-empty rmdir to EIO, not ENOTEMPTY, so the errno cannot decide this:
+        // a player file kept under sounds/wiiu would look like a permanent failure.
+        DIR* handle = opendir(full.c_str());
+        if (!handle) {
+            if (errno == ENOENT) continue;
+            ok = false;
+            if (problems) problems->push_back("opendir|" + full + "|" + std::strerror(errno));
+            continue;
+        }
+        bool empty = true;
+        while (const dirent* entry = readdir(handle)) {
+            if (std::strcmp(entry->d_name, ".") == 0 || std::strcmp(entry->d_name, "..") == 0)
+                continue;
+            empty = false;
+            break;
+        }
+        closedir(handle);
+        if (!empty) continue;
+        if (rmdir(full.c_str()) != 0 && errno != ENOENT) {
+            ok = false;
+            if (problems) problems->push_back("rmdir|" + full + "|" + std::strerror(errno));
+        }
     }
 
     if (removedAny) {

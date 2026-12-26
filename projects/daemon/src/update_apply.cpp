@@ -109,8 +109,12 @@ bool acceptUpdate() {
         switchu::commitSdCard("update accept failed");
         return false;
     }
-    const bool cleaned = resumeAcceptedCleanup(switchu::install_txn::kUpdateBackupRoot, kCardRoot);
-    switchu::FileLog::log("[update] new version healthy; rollback disarmed; cleanup %s",
+    // A is durable: drop the backup and journal now, then sweep. The sweep has
+    // its own marker, so a failure here is retried at the next boot without
+    // keeping an accepted journal that a later update could append to.
+    switchu::install_txn::resumeCleanup(switchu::install_txn::kUpdateBackupRoot);
+    const bool cleaned = cleanObsoleteRuntimeAssets(kCardRoot);
+    switchu::FileLog::log("[update] new version healthy; rollback disarmed; retired-asset cleanup %s",
                           cleaned ? "complete" : "pending for the next boot");
     switchu::commitSdCard("update accepted");
     return cleaned;
@@ -128,10 +132,11 @@ bool recoverInterruptedUpdate() {
     // and new files.
     installSyncHook();
     // An accepted update whose cleanup was cut short is finished here, before the
-    // interrupted-pass check: the journal ends in A, so this can only clean up,
-    // never restore.
-    resumeAcceptedCleanup(switchu::install_txn::kUpdateBackupRoot, kCardRoot);
-    switchu::install_txn::resumeCleanup(switchu::install_txn::kUpdateBackupRoot);
+    // interrupted-pass check: an accepted journal can only clean up, never
+    // restore. The retired-asset sweep retries from its own marker.
+    const bool acceptedCleanup = resumeAcceptedCleanup(switchu::install_txn::kUpdateBackupRoot, kCardRoot);
+    if (!acceptedCleanup)
+        switchu::FileLog::log("[update] retired-asset cleanup incomplete; retrying at the next boot");
     if (switchu::install_txn::interrupted(switchu::install_txn::kUpdateBackupRoot)) {
         switchu::FileLog::log("[update] found an interrupted update pass; rolling back to the previous version");
         if (!restoreBackup("interrupted pass")) {

@@ -17,7 +17,10 @@ namespace switchu::nro {
 
 // libnx layouts, spelled out so the host build does not need switch.h.
 constexpr std::uint32_t kNroHeaderOffset = 0x10;   // after NroStart
-constexpr std::uint32_t kAssetNacpOffset = 0x08;   // NroAssetHeader: magic, version, then sections
+// NroAssetHeader: magic(4), version(4), icon{u64 offset, u64 size},
+// nacp{u64 offset, u64 size}, romfs{u64 offset, u64 size} - so the NACP
+// section descriptor starts at 0x18, not 0x08 (that is the icon).
+constexpr std::uint32_t kAssetNacpOffset = 0x18;
 constexpr std::uint32_t kNacpLanguageSize = 0x300; // name[0x200] + author[0x100]
 constexpr std::uint32_t kNacpLanguages = 16;
 constexpr std::uint32_t kNacpNameSize = 0x200;
@@ -26,6 +29,11 @@ constexpr std::uint32_t kNacpMaxRead = 0x4000;
 inline std::uint32_t readU32(const std::uint8_t* p) {
     return (static_cast<std::uint32_t>(p[0]) << 0) | (static_cast<std::uint32_t>(p[1]) << 8) |
            (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+inline std::uint64_t readU64(const std::uint8_t* p) {
+    return static_cast<std::uint64_t>(readU32(p)) |
+           (static_cast<std::uint64_t>(readU32(p + 4)) << 32);
 }
 
 // A NUL-terminated UTF-8 name field, clipped to the field.
@@ -56,7 +64,7 @@ inline bool hasName(const std::string& path, const char* const* names, std::size
         return false;
     }
 
-    std::uint8_t asset[16];
+    std::uint8_t asset[40];
     const bool assetOk = std::fseek(f, static_cast<long>(nroSize), SEEK_SET) == 0 &&
                          std::fread(asset, 1, sizeof(asset), f) == sizeof(asset) &&
                          std::memcmp(asset, "ASET", 4) == 0;
@@ -64,14 +72,16 @@ inline bool hasName(const std::string& path, const char* const* names, std::size
         std::fclose(f);
         return false;
     }
-    const std::uint32_t nacpOffset = readU32(asset + kAssetNacpOffset);
-    const std::uint32_t nacpSize = readU32(asset + kAssetNacpOffset + 4);
-    if (nacpSize < kNacpLanguages * kNacpLanguageSize || nacpOffset > 0x10000000u) {
+    const std::uint64_t nacpOffset = readU64(asset + kAssetNacpOffset);
+    const std::uint64_t nacpSize = readU64(asset + kAssetNacpOffset + 8);
+    if (nacpSize < kNacpLanguages * kNacpLanguageSize || nacpOffset > 0x10000000u ||
+        nroSize + nacpOffset > 0x10000000u) {
         std::fclose(f);
         return false;
     }
 
-    std::uint32_t readSize = nacpSize < kNacpMaxRead ? nacpSize : kNacpMaxRead;
+    const std::size_t readSize = static_cast<std::size_t>(
+        nacpSize < kNacpMaxRead ? nacpSize : kNacpMaxRead);
     std::uint8_t nacp[kNacpMaxRead];
     const bool nacpOk = std::fseek(f, static_cast<long>(nroSize + nacpOffset), SEEK_SET) == 0 &&
                         std::fread(nacp, 1, readSize, f) == readSize;
