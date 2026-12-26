@@ -66,8 +66,11 @@ bool inspectRegularFile(const char* path, bool& exists) {
     #else
     if (lstat(path, &info) != 0) {
     #endif
-        exists = false;
-        return errno == ENOENT;
+        // Only ENOENT means absent. Any other error (EIO, ENOTDIR, ...) leaves
+        // the path unverified, so it is reported as existing and the caller
+        // treats it as unreadable, never as a path that is safely gone.
+        exists = (errno != ENOENT);
+        return false;
     }
     exists = true;
     return S_ISREG(info.st_mode);
@@ -534,12 +537,16 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
 
     ExecutionStats scratch{};
     if (!stats) stats = &scratch;
-    struct stat tmpStat {};
 
     // Renames `from` to `to` when it exists. Shared by neutralisation and by the
     // failures where a request must not survive as authority.
+    //
+    // Only ENOENT means there is nothing to move. Any other stat error leaves the
+    // source unverified: reporting it as moved would let a request or a journal
+    // stay on the card as authority while the caller records it as inert.
     const auto moveAside = [&](const std::string& from, const std::string& to) {
-        if (stat(from.c_str(), &tmpStat) != 0) return true;
+        struct stat fromStat {};
+        if (stat(from.c_str(), &fromStat) != 0) return errno == ENOENT;
         return renameAside(from, to);
     };
 
@@ -589,7 +596,12 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
                 // re-keying a purge after the player re-extracts the archive; if
                 // the card refuses even that, the request stays and is the exact
                 // remaining limitation.
-                if (!moveAside(requestFile, unresolvedRequestFile))
+                if (moveAside(requestFile, unresolvedRequestFile)) {
+                    // Make the neutralising rename durable. Best effort, as at
+                    // the other sites: the rename already happened and the state is
+                    // inert whether or not the card commits.
+                    commitCard("publish unresolved request");
+                } else
                     switchu::FileLog::log(
                         "[uninstall] CRITICAL: could not move the request aside: %s", strerror(errno));
                 stats->phase = "journal-promote";
@@ -608,8 +620,14 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
             if (!moveAside(journalFile + ".tmp", staleJournalFile + ".tmp"))
                 failed.push_back(journalFile + ".tmp");
         }
-        if (requestExists && !moveAside(requestFile, unresolvedRequestFile))
-            failed.push_back(requestFile);
+        if (requestExists) {
+            if (moveAside(requestFile, unresolvedRequestFile)) {
+                // The rename is what makes this request inert; commit it.
+                commitCard("publish unresolved request");
+            } else {
+                failed.push_back(requestFile);
+            }
+        }
         switchu::FileLog::log("[uninstall] %s; no destructive work performed", reason);
         if (!failed.empty()) {
             switchu::FileLog::log("[uninstall] CRITICAL: could not neutralise %s: %s",
@@ -766,7 +784,10 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
                 // and purge the fresh copy; moving it aside makes it inert now.
                 // Best effort: a card that refuses the rename keeps the request,
                 // and that exact case is the remaining limitation.
-                if (!moveAside(requestFile, unresolvedRequestFile))
+                if (moveAside(requestFile, unresolvedRequestFile)) {
+                    // Durable neutralisation of the unadopted confirmation.
+                    commitCard("publish unresolved request");
+                } else
                     switchu::FileLog::log(
                         "[uninstall] CRITICAL: could not move the request aside: %s", strerror(errno));
                 stats->journalPersistenceFailed = true;
@@ -822,6 +843,8 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     bool allRemoved = hbOk;
     std::string failedPath;
     std::string failedPhase;
+    // The phase of the first failure is kept; later failures fill only what
+    // is still empty. failedPath still takes the first failed path.
     if (!hbOk) { failedPhase = "hbmenu"; }
 
     std::atomic<uint64_t> count{0};
@@ -865,12 +888,20 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         if (legacySource) {
             const std::string legacyPath = joinRoot(root, legacySource);
             struct stat legacyInfo {};
-            if (stat(legacyPath.c_str(), &legacyInfo) == 0) {
+            // Only ENOENT proves the source is gone. A present source, and
+            // any other stat error (EIO, ENOTDIR, ...), keep the entry: deleting
+            // and recording it while the source may still exist lets the next
+            // boot's migration recreate a recorded path and read as a reinstall
+            // with the menu already gone.
+            const int legacyStat = stat(legacyPath.c_str(), &legacyInfo);
+            if (legacyStat == 0 || errno != ENOENT) {
                 allRemoved = false;
-                switchu::FileLog::log("[uninstall] keeping %s: its legacy source %s still exists",
-                                       path.c_str(), legacyPath.c_str());
+                switchu::FileLog::log("[uninstall] keeping %s: its legacy source %s is %s",
+                                       path.c_str(), legacyPath.c_str(),
+                                       legacyStat == 0 ? "still there" : "unreadable");
                 if (stats->firstFailedPath.empty()) stats->firstFailedPath = legacyPath;
-                if (failedPath.empty()) { failedPath = legacyPath; failedPhase = "legacy-precondition"; }
+                if (failedPath.empty()) failedPath = legacyPath;
+                if (failedPhase.empty()) failedPhase = "legacy-precondition";
                 continue;
             }
         }
@@ -879,7 +910,8 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
             allRemoved = false;
             switchu::FileLog::log("[uninstall] failed to remove path: %s", itemFailed.c_str());
             if (stats->firstFailedPath.empty()) stats->firstFailedPath = itemFailed;
-            if (failedPath.empty()) { failedPath = itemFailed; failedPhase = "inventory"; }
+            if (failedPath.empty()) failedPath = itemFailed;
+            if (failedPhase.empty()) failedPhase = "inventory";
             continue;
         }
         struct stat goneInfo {};
@@ -887,7 +919,8 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
             allRemoved = false;
             switchu::FileLog::log("[uninstall] path still present after removal: %s", path.c_str());
             if (stats->firstFailedPath.empty()) stats->firstFailedPath = path;
-            if (failedPath.empty()) { failedPath = path; failedPhase = "inventory"; }
+            if (failedPath.empty()) failedPath = path;
+            if (failedPhase.empty()) failedPhase = "inventory";
             continue;
         }
         journal.gone |= (1u << i);
@@ -940,7 +973,8 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     if (journal.gone == 0) {
         switchu::FileLog::log("[uninstall] no archive-owned path deleted; keeping the rest for the next attempt");
         allRemoved = false;
-        if (failedPath.empty()) { failedPath = joinRoot(root, kBoundaryPlan[0]); failedPhase = "inventory"; }
+        if (failedPath.empty()) failedPath = joinRoot(root, kBoundaryPlan[0]);
+        if (failedPhase.empty()) failedPhase = "inventory";
     } else {
         for (const auto& p : remainingPaths) {
             std::string itemFailed;
@@ -948,7 +982,8 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
                 allRemoved = false;
                 switchu::FileLog::log("[uninstall] failed to remove path: %s", itemFailed.c_str());
                 if (stats->firstFailedPath.empty()) stats->firstFailedPath = itemFailed;
-                if (failedPath.empty()) { failedPath = itemFailed; failedPhase = "inventory"; }
+                if (failedPath.empty()) failedPath = itemFailed;
+                if (failedPhase.empty()) failedPhase = "inventory";
             }
         }
 
@@ -958,7 +993,8 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         if (!switchu::removeRecursive(configDir, &configFailed, &count)) {
             allRemoved = false;
             if (stats->firstFailedPath.empty()) stats->firstFailedPath = configFailed;
-            if (failedPath.empty()) { failedPath = configFailed; failedPhase = "config"; }
+            if (failedPath.empty()) failedPath = configFailed;
+            if (failedPhase.empty()) failedPhase = "config";
             #if defined(__SWITCH__)
             svcOutputDebugString("[OmniLaunch-daemon] config purge incomplete", 43);
             #endif
