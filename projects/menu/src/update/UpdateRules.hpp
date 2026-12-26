@@ -16,7 +16,7 @@ namespace update::rules {
 // be offered by an updater.
 bool containsDevFastMarker(const std::string& text);
 
-// The Manager's truth table (ReleaseUpdater.cpp isNonDistributableProfileManifest):
+// The Manager's truth table (ReleaseArchivePolicy.hpp isNonDistributableProfileManifest):
 // - path must be switch/OmniLaunch/build-profile.json or build-profile.json
 //   (backslashes normalized, leading "./" removed); any other path is not a
 //   profile entry and returns false;

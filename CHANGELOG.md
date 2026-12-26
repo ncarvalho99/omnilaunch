@@ -2,7 +2,7 @@
 
 Update for OmniLaunch 1.4.0.
 
-**Maintenance and Reliability Update.** Reworks uninstall, reinstall and interrupted updates so stale operations cannot replay over a new installation, improves artwork acquisition for Metro and Cards, keeps cancelled or stale artwork from replacing the right cover, and makes the menu and Cards updater reject packages that are not meant for distribution. Fresh installations start silent by default after the Wii U recordings were removed, and update checks require the published `sha256:` checksum format.
+**Maintenance and Reliability Update.** Reworks uninstall, reinstall and interrupted updates so stale operations cannot replay over a new installation, improves artwork acquisition for Metro and Cards, keeps cancelled or stale artwork from replacing the right cover, and makes the menu and Cards updater reject packages that are not meant for distribution. Fresh installations start silent by default after the Wii U recordings were removed; the menu and Cards updater requires the published `sha256:` checksum format, while the Manager verifies the published digest when GitHub provides it.
 
 If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
 
@@ -15,7 +15,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 
 ### Updates and package checks
 - **Non-distributable packages refused**: the menu and Cards updater now rejects development or otherwise non-distributable packages before staging them.
-- **Explicit checksum format**: update checks use the published `sha256:<digest>` form.
+- **Explicit checksum format**: the menu and Cards updater requires the published `sha256:<digest>` form; the Manager accepts that same published form and verifies the digest when GitHub provides one.
 
 ### Artwork
 - **Metro and Cards artwork**: expanding a Metro tile now requests artwork using the same title and size it displays, and marked game ports now acquire artwork that appears in Metro and Cards.
@@ -37,7 +37,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 
 ### Atualizações e pacotes
 - **Pacotes não distribuíveis recusados**: o atualizador do menu e do Cards agora recusa pacotes de desenvolvimento ou de outra forma não distribuíveis antes de prepará-los.
-- **Formato de checksum explícito**: as verificações de atualização usam a forma publicada `sha256:<resumo>`.
+- **Formato de checksum explícito**: o atualizador do menu e do Cards exige a forma publicada `sha256:<resumo>`; o Manager aceita essa mesma forma publicada e verifica o resumo quando o GitHub o fornece.
 
 ### Artes
 - **Artes no Metro e no Cards**: expandir um bloco do Metro agora busca arte usando o mesmo título e tamanho que ele exibe, e ports de jogos marcados agora obtêm arte que aparece no Metro e no Cards.
