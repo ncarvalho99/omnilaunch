@@ -62,6 +62,23 @@ struct ZipExtractPolicy {
 ZipExtractResult inspectZipFile(const std::string& archivePath,
                                 const ZipExtractPolicy& policy = {});
 
+// Reads one entry's bytes without extracting anything. The
+// package's build-profile.json is inspected this way while the archive is still
+// on the card: the caller must not unpack a payload it may refuse. `found` is
+// false when the archive has no such entry; a found entry that cannot be read
+// within `maxBytes` returns found=true, success=false and an error. Names are
+// compared with backslashes normalized to '/'.
+struct ZipEntryReadResult {
+    bool found = false;
+    bool success = false;
+    std::string bytes;
+    std::string error;
+};
+
+ZipEntryReadResult readZipEntryFile(const std::string& archivePath,
+                                    const std::string& entryName,
+                                    std::size_t maxBytes = 64 * 1024);
+
 // onProgress receives how many entries are done out of the total.
 ZipExtractResult extractZipFile(const std::string& archivePath,
                                 const std::string& destinationDir,

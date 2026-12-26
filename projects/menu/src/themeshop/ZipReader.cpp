@@ -206,6 +206,66 @@ bool copyEntry(std::FILE* src, std::uint64_t offset, std::uint64_t compressed,
     return ok;
 }
 
+// The end-of-central-directory record and the central directory bounds. Shared
+// by the extraction walk and the single-entry read so both parse the archive the
+// same way.
+struct EndRecord {
+    int entryCount = 0;
+    std::uint32_t dirSize = 0;
+    std::uint32_t dirOffset = 0;
+};
+
+bool readEndRecord(std::FILE* f, std::uint64_t size, EndRecord& out, std::string& error) {
+    if (size < 22) {
+        error = "package is too small to be an archive";
+        return false;
+    }
+    // The end record sits at the tail, after a comment of unknown length, so it
+    // is found by scanning backwards over the last stretch of the file.
+    const std::uint64_t tailSize = std::min<std::uint64_t>(size, 66000);
+    std::vector<std::uint8_t> tail((std::size_t)tailSize);
+    if (!readAt(f, size - tailSize, tail.data(), tail.size())) {
+        error = "could not read the end of the package";
+        return false;
+    }
+
+    std::int64_t eocdInTail = -1;
+    for (std::int64_t i = (std::int64_t)tail.size() - 22; i >= 0; --i) {
+        if (read32(tail.data() + i) == kEndOfCentralDirectory) {
+            eocdInTail = i;
+            break;
+        }
+    }
+    if (eocdInTail < 0) {
+        error = "no end-of-central-directory record";
+        return false;
+    }
+
+    const std::uint8_t* eocd = tail.data() + eocdInTail;
+    out.entryCount = (int)read16(eocd + 10);
+    out.dirSize = read32(eocd + 12);
+    out.dirOffset = read32(eocd + 16);
+
+    if (out.entryCount <= 0 || out.entryCount > kMaxEntries) {
+        error = "archive declares an implausible number of files";
+        return false;
+    }
+    if ((std::uint64_t)out.dirOffset + out.dirSize > size || out.dirSize == 0) {
+        error = "central directory points outside the archive";
+        return false;
+    }
+    return true;
+}
+
+// Entry names are compared the way the Manager's profile check compares them:
+// separators normalized and leading "./" removed.
+std::string normalizedEntryName(const std::string& raw) {
+    std::string norm = raw;
+    std::replace(norm.begin(), norm.end(), '\\', '/');
+    while (norm.rfind("./", 0) == 0) norm.erase(0, 2);
+    return norm;
+}
+
 } // namespace
 
 namespace themeshop {
@@ -242,50 +302,15 @@ static ZipExtractResult walkArchive(const std::string& archivePath,
     }
     std::fseek(f, 0, SEEK_END);
     const std::uint64_t size = (std::uint64_t)std::ftell(f);
-    if (size < 22) {
-        std::fclose(f);
-        result.error = "package is too small to be an archive";
-        return result;
-    }
 
-    // The end record sits at the tail, after a comment of unknown length, so it
-    // is found by scanning backwards over the last stretch of the file.
-    const std::uint64_t tailSize = std::min<std::uint64_t>(size, 66000);
-    std::vector<std::uint8_t> tail((std::size_t)tailSize);
-    if (!readAt(f, size - tailSize, tail.data(), tail.size())) {
+    EndRecord end;
+    if (!readEndRecord(f, size, end, result.error)) {
         std::fclose(f);
-        result.error = "could not read the end of the package";
         return result;
     }
-
-    std::int64_t eocdInTail = -1;
-    for (std::int64_t i = (std::int64_t)tail.size() - 22; i >= 0; --i) {
-        if (read32(tail.data() + i) == kEndOfCentralDirectory) {
-            eocdInTail = i;
-            break;
-        }
-    }
-    if (eocdInTail < 0) {
-        std::fclose(f);
-        result.error = "no end-of-central-directory record";
-        return result;
-    }
-
-    const std::uint8_t* eocd = tail.data() + eocdInTail;
-    const int entryCount = (int)read16(eocd + 10);
-    const std::uint32_t dirSize = read32(eocd + 12);
-    const std::uint32_t dirOffset = read32(eocd + 16);
-
-    if (entryCount <= 0 || entryCount > kMaxEntries) {
-        std::fclose(f);
-        result.error = "archive declares an implausible number of files";
-        return result;
-    }
-    if ((std::uint64_t)dirOffset + dirSize > size || dirSize == 0) {
-        std::fclose(f);
-        result.error = "central directory points outside the archive";
-        return result;
-    }
+    const int entryCount = end.entryCount;
+    const std::uint32_t dirSize = end.dirSize;
+    const std::uint32_t dirOffset = end.dirOffset;
 
     std::vector<std::uint8_t> dir(dirSize);
     if (!readAt(f, dirOffset, dir.data(), dir.size())) {
@@ -432,6 +457,143 @@ static ZipExtractResult walkArchive(const std::string& archivePath,
     DebugLog::log("[themeshop] package extracted: %d files, %.1f MB",
                   result.filesWritten, result.bytesWritten / 1048576.0);
     result.success = true;
+    return result;
+}
+
+ZipEntryReadResult readZipEntryFile(const std::string& archivePath,
+                                    const std::string& entryName,
+                                    std::size_t maxBytes) {
+    ZipEntryReadResult result;
+    const std::string target = normalizedEntryName(entryName);
+    if (target.empty() || target.back() == '/' || maxBytes == 0) {
+        result.error = "invalid entry read request";
+        return result;
+    }
+
+    std::FILE* f = std::fopen(archivePath.c_str(), "rb");
+    if (!f) {
+        result.error = "could not open the downloaded package";
+        return result;
+    }
+    std::fseek(f, 0, SEEK_END);
+    const std::uint64_t size = (std::uint64_t)std::ftell(f);
+
+    EndRecord end;
+    if (!readEndRecord(f, size, end, result.error)) {
+        std::fclose(f);
+        return result;
+    }
+
+    std::vector<std::uint8_t> dir(end.dirSize);
+    if (!readAt(f, end.dirOffset, dir.data(), dir.size())) {
+        std::fclose(f);
+        result.error = "could not read the central directory";
+        return result;
+    }
+
+    std::size_t walker = 0;
+    std::uint8_t localHeader[30];
+    for (int i = 0; i < end.entryCount; ++i) {
+        if (walker + 46 > dir.size() || read32(dir.data() + walker) != kCentralFileHeader) {
+            result.error = "central directory entry is malformed";
+            break;
+        }
+
+        const std::uint16_t method     = read16(dir.data() + walker + 10);
+        const std::uint32_t compressed = read32(dir.data() + walker + 20);
+        const std::uint32_t plain      = read32(dir.data() + walker + 24);
+        const std::uint16_t nameLen    = read16(dir.data() + walker + 28);
+        const std::uint16_t extraLen   = read16(dir.data() + walker + 30);
+        const std::uint16_t commentLen = read16(dir.data() + walker + 32);
+        const std::uint32_t localOff   = read32(dir.data() + walker + 42);
+
+        if (walker + 46 + nameLen > dir.size()) {
+            result.error = "entry name runs past the central directory";
+            break;
+        }
+        std::string rawName((const char*)(dir.data() + walker + 46), nameLen);
+        walker += 46u + nameLen + extraLen + commentLen;
+
+        if (rawName.empty() || rawName.back() == '/' || rawName.back() == '\\')
+            continue;                                   // directory record
+        if (normalizedEntryName(rawName) != target)
+            continue;
+
+        result.found = true;
+        // The profile is a few hundred bytes. A found entry that does not fit
+        // these bounds is not a package this code can vouch for.
+        if (plain > maxBytes) {
+            result.error = "entry is larger than the read limit: " + target;
+            break;
+        }
+        if (compressed > maxBytes + 65536) {
+            result.error = "compressed entry is larger than the read limit: " + target;
+            break;
+        }
+        if (method != kMethodStored && method != kMethodDeflate) {
+            result.error = "unsupported compression in " + target;
+            break;
+        }
+        if (!readAt(f, localOff, localHeader, sizeof(localHeader))
+            || read32(localHeader) != kLocalFileHeader) {
+            result.error = "local header is malformed for " + target;
+            break;
+        }
+        const std::uint64_t dataOffset =
+            (std::uint64_t)localOff + 30 + read16(localHeader + 26) + read16(localHeader + 28);
+        if (dataOffset + compressed > size) {
+            result.error = "entry data runs past the end of the archive: " + target;
+            break;
+        }
+        if (plain == 0) {
+            result.success = true;
+            break;
+        }
+
+        std::vector<std::uint8_t> in((std::size_t)compressed);
+        if (compressed > 0 && !readAt(f, dataOffset, in.data(), in.size())) {
+            result.error = "could not read " + target;
+            break;
+        }
+        if (method == kMethodStored) {
+            if (compressed != plain) {
+                result.error = "stored entry has inconsistent sizes: " + target;
+                break;
+            }
+            result.bytes.assign((const char*)in.data(), in.size());
+            result.success = true;
+            break;
+        }
+
+        std::string out(plain, '\0');
+        z_stream zs{};
+        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) {
+            result.error = "could not start decompression for " + target;
+            break;
+        }
+        zs.next_in = in.data();
+        zs.avail_in = (uInt)in.size();
+        zs.next_out = (Bytef*)out.data();
+        zs.avail_out = (uInt)out.size();
+        int rc = Z_OK;
+        while (zs.avail_out > 0) {
+            rc = inflate(&zs, Z_NO_FLUSH);
+            if (rc == Z_STREAM_END) break;
+            if (rc != Z_OK) break;
+            if (zs.avail_in == 0) { rc = Z_BUF_ERROR; break; }
+        }
+        const uInt produced = (uInt)out.size() - zs.avail_out;
+        inflateEnd(&zs);
+        if (rc != Z_STREAM_END || produced != plain) {
+            result.error = "could not decompress " + target;
+            break;
+        }
+        result.bytes = std::move(out);
+        result.success = true;
+        break;
+    }
+
+    std::fclose(f);
     return result;
 }
 

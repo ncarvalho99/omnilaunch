@@ -1,4 +1,5 @@
 #include "update/UpdateStager.hpp"
+#include "update/UpdateRules.hpp"
 
 #include "core/DebugLog.hpp"
 #include "themeshop/ThemeHttp.hpp"
@@ -112,6 +113,14 @@ void stageVerified(const UpdateClient::Release& release,
     const auto inspection = themeshop::inspectZipFile(kUpdateArchive, policy);
     if (!inspection.success)
         throw std::runtime_error(inspection.error.empty() ? "the update package is not valid" : inspection.error);
+
+    // The same non-distributable rule the Manager applies. A
+    // dev-fast package must never reach the ready marker or be unpacked, even if
+    // it was renamed and its release metadata looks ordinary. The profile is read
+    // from the archive still on the card; nothing is extracted to check it.
+    std::string profileReason;
+    if (rules::stagedPackageRefused(kUpdateArchive, profileReason))
+        throw std::runtime_error(profileReason);
 
     // Written once the archive is whole and inspected: the daemon treats this
     // marker as the only sign that an update is ready.

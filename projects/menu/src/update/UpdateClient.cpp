@@ -1,4 +1,5 @@
 #include "UpdateClient.hpp"
+#include "UpdateRules.hpp"
 
 #include "themeshop/ThemeHttp.hpp"
 
@@ -267,6 +268,15 @@ UpdateClient::Snapshot UpdateClient::fetch(const std::string& currentVersion, st
         return result;
     }
 
+    return interpretFeed(feed, currentVersion, revision);
+}
+
+UpdateClient::Snapshot UpdateClient::interpretFeed(const nlohmann::json& feed,
+                                                   const std::string& currentVersion,
+                                                   std::uint64_t revision) {
+    Snapshot result;
+    result.revision = revision;
+
     const auto tag = feed.find("tag_name");
     if (tag == feed.end() || !tag->is_string()) {
         result.phase = Phase::Failed;
@@ -280,6 +290,17 @@ UpdateClient::Snapshot UpdateClient::fetch(const std::string& currentVersion, st
     if (name != feed.end() && name->is_string()) release.title = name->get<std::string>();
     const auto body = feed.find("body");
     if (body != feed.end() && body->is_string()) release.notes = body->get<std::string>();
+
+    // A diagnostic package must not be offered at all. The
+    // Manager already refuses it by tag and name; Menu and Cards share this
+    // client, so the refusal has to live here too, before an asset is selected
+    // or an install is offered.
+    if (rules::releaseRefused(release.version, release.title)) {
+        result.phase = Phase::Failed;
+        result.error = "release is non-distributable (dev-fast)";
+        return result;
+    }
+
     // Keep the installed version's release notes visible even when its older
     // asset has no digest. Only an update we might actually install needs one.
     if (!isNewer(release.version, currentVersion)) {
@@ -289,39 +310,21 @@ UpdateClient::Snapshot UpdateClient::fetch(const std::string& currentVersion, st
     }
 
     // The sysmodule payload is the only asset worth offering; ignore anything
-    // else a release might carry.
+    // else a release might carry. A dev-fast asset is skipped even when a normal
+    // ZIP is present, matching the Manager's selector.
     const auto assets = feed.find("assets");
-    if (assets != feed.end() && assets->is_array()) {
-        for (const auto& asset : *assets) {
-            if (!asset.is_object()) continue;
-            const auto assetName = asset.find("name");
-            const auto url = asset.find("browser_download_url");
-            if (assetName == asset.end() || !assetName->is_string()) continue;
-            if (url == asset.end() || !url->is_string()) continue;
-            const std::string fileName = assetName->get<std::string>();
-            if (fileName.size() < 4 || fileName.compare(fileName.size() - 4, 4, ".zip") != 0) continue;
-            const std::string href = url->get<std::string>();
-            if (href.rfind("https://", 0) != 0) continue;   // never a plain-HTTP payload
-            release.downloadUrl = href;
-            const auto size = asset.find("size");
-            if (size != asset.end() && size->is_number_unsigned())
-                release.sizeBytes = size->get<std::uint64_t>();
-            const auto digest = asset.find("digest");
-            if (digest == asset.end() || !digest->is_string())
-                throw std::runtime_error("release ZIP has no published SHA-256 checksum");
-            std::string d = digest->get<std::string>();
-            if (d.rfind("sha256:", 0) != 0)
-                throw std::runtime_error("release ZIP checksum is not SHA-256");
-            d.erase(0, 7);
-            if (d.size() != 64)
-                throw std::runtime_error("release ZIP has an invalid SHA-256 checksum");
-            for (char& c : d) {
-                if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
-                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
-                    throw std::runtime_error("release ZIP has an invalid SHA-256 checksum");
-            }
-            release.sha256 = std::move(d);
-            break;
+    if (assets != feed.end()) {
+        rules::SelectedAsset selected;
+        std::string error;
+        if (!rules::selectReleaseAsset(*assets, selected, error)) {
+            result.phase = Phase::Failed;
+            result.error = error.empty() ? "release ZIP is not usable" : error;
+            return result;
+        }
+        if (selected.found) {
+            release.downloadUrl = selected.url;
+            release.sizeBytes = selected.sizeBytes;
+            release.sha256 = selected.sha256;
         }
     }
 

@@ -5,6 +5,8 @@
 #include <mutex>
 #include <string>
 
+#include <nlohmann/json.hpp>
+
 namespace nxui { class ThreadPool; }
 
 namespace update {
@@ -58,6 +60,13 @@ public:
     // Normally the fork's release feed; overridden by a file on the card so the
     // update path can be tested without publishing anything.
     static std::string feedUrl();
+
+    // The release decision once the feed document is in memory: the version
+    // rule, the non-distributable refusal and the asset selection. No network
+    // and no state; public so the host test drives this exact path instead of a copy of it.
+    static Snapshot interpretFeed(const nlohmann::json& feed,
+                                  const std::string& currentVersion,
+                                  std::uint64_t revision);
 
 private:
     Snapshot fetch(const std::string& currentVersion, std::uint64_t revision);
