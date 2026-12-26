@@ -247,6 +247,13 @@ inline bool isLowerHexText(const std::string& text, std::size_t length) {
     return true;
 }
 
+#if defined(__SWITCH__)
+// libnx; <switch.h> declares the same function. Repeated here at namespace scope
+// so this header stays usable in a translation unit that has not included it (a
+// linkage specification inside a function body is ill-formed).
+extern "C" void randomGet(void* buf, std::size_t len);
+#endif
+
 // A nonce for one removal confirmation: 32 hex characters from 16 random bytes.
 //
 // The menu draws a new one every time the player confirms, and the daemon records
@@ -256,9 +263,6 @@ inline bool isLowerHexText(const std::string& text, std::size_t length) {
 inline std::string makeRequestNonce() {
     std::uint8_t bytes[16]{};
 #if defined(__SWITCH__)
-    // libnx; <switch.h> is included by every console translation unit that uses
-    // this header. Declared here so the header stays usable without libnx.
-    extern "C" void randomGet(void* buf, std::size_t len);
     randomGet(bytes, sizeof(bytes));
 #else
     // Host fixtures only need distinct nonces across boots and restarts of the
