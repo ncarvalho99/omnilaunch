@@ -3117,7 +3117,12 @@ void WiiUMenuApp::consumeMetroArtworkResult(const SteamGridDbManager::Status& st
             ensureGameArtwork(id);
             syncGameArtworkTextures(id);
         }
-        m_artworkRun.beginRun();
+        // No beginRun() here. The ledger belongs to the run that
+        // most recently started, and every run start resets it (submitMetroArtwork
+        // and startSteamGridDbScrape). When a manual run took the scraper
+        // mid-run, the ledger already holds that run's handled titles; resetting
+        // it in this branch made the manual batch end sweep -- and decode a
+        // second time -- artwork the run had just published.
     }
     const art::RunEnd end{st.finished, st.running, st.completed, st.total, st.message,
                           st.revision};

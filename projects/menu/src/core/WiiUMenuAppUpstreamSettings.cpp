@@ -1132,8 +1132,15 @@ void WiiUMenuApp::syncSoftwareDeletion() {
         // that leave the catalogue too, but only from its next rebuild.
         switchu::control_cache::forget(m_softwareDeleteTitleId);
         if (m_config.hasCustomTitle(m_softwareDeleteTitleId)) {
-            m_config.setCustomTitle(m_softwareDeleteTitleId, "");
-            m_config.save();
+            // The software-delete path clears the custom
+            // title through the one scrape-input edit helper, like every other
+            // edit. A scrape that started before the delete captured the old
+            // input and generation; the helper advances the binding generation
+            // and forgets this title's automatic attempt, so that job cannot
+            // publish for the deleted title. No UI or flow change.
+            applyScrapeInputEdit(m_softwareDeleteTitleId, nullptr, [this]() {
+                m_config.setCustomTitle(m_softwareDeleteTitleId, "");
+            });
         }
         if (m_gameDetails && m_gameDetails->isActive() &&
             m_gameDetails->titleId() == m_softwareDeleteTitleId) {
