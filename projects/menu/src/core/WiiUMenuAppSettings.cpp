@@ -3255,6 +3255,13 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             if (wantsVideo) {
                 m_themeVideoExpected = true;
                 m_themeVideoExpectedPath = backgroundVideoPath;
+                if (switchu::startup::videoWithoutPosterMustClearStill(
+                        wantsVideo, desiredPosterIsStill)) {
+                    m_background->clearStillImage();
+                    m_backgroundImageLoaded = false;
+                    m_loadedBackgroundImagePath.clear();
+                    DebugLog::log("[theme-apply] previous poster/still cleared for video without poster");
+                }
                 if (!posterPath.empty()) {
                     if (m_themeStartupGate.pending()) {
                         // Deferred by the startup gate: keep the theme fallback
@@ -3426,6 +3433,13 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 m_themeVideoExpectedPath = backgroundVideoPath;
                 const bool posterIsStill = !desiredBackgroundImagePath.empty() &&
                     !switchu::video::isVideoPath(desiredBackgroundImagePath);
+                if (switchu::startup::videoWithoutPosterMustClearStill(
+                        wantsVideo, posterIsStill)) {
+                    m_background->clearStillImage();
+                    m_backgroundImageLoaded = false;
+                    m_loadedBackgroundImagePath.clear();
+                    DebugLog::log("[theme-apply] previous poster/still cleared for video without poster");
+                }
                 m_themeVideoPosterExpected = posterIsStill;
                 m_themeVideoPosterPath = posterIsStill ? desiredBackgroundImagePath : std::string();
                 if (!posterIsStill) {

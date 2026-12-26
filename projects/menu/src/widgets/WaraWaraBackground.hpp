@@ -131,6 +131,9 @@ public:
     void pumpImageSequence(nxui::GpuDevice& gpu, nxui::Renderer& ren);
 
     void clearImage();
+    // Drop only the still/poster texture and completion state, leaving video
+    // playback, its recovery budget and any frame sequence untouched.
+    void clearStillImage();
     bool loadVideo(const std::string& path, bool loop = true);
     bool isVideoActive() const;
     bool isVideoOpened() const;

@@ -679,6 +679,15 @@ void WaraWaraBackground::stopFrameReader() {
     m_frameQueue.clear();
 }
 
+void WaraWaraBackground::clearStillImage() {
+    // Remove only the still/poster texture and completion state. A healthy
+    // video player, its retry budget and any frame sequence stay intact.
+    m_pendingStill.reset();
+    m_completedStillPath.clear();
+    m_completedStillPublished = false;
+    m_backgroundImage = nxui::Texture{};
+}
+
 void WaraWaraBackground::clearImage() {
     // Primeiro o leitor: ele escreve numa fila deste objeto, e trocar de tema
     // enquanto ele corre deixaria quadros do tema anterior chegando no novo.

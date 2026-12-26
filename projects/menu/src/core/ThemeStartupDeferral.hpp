@@ -263,6 +263,12 @@ inline bool themeBackgroundNeedsReload(bool forceReload, bool stillPathMismatch,
            framesNeedWork || videoNeedsWork;
 }
 
+// A video theme that no longer desires a poster/still must drop any previously
+// published still texture/state without restarting the healthy video.
+inline bool videoWithoutPosterMustClearStill(bool videoExpected, bool posterExpected) {
+    return videoExpected && !posterExpected;
+}
+
 // Whether a video failure is terminal under the widget's retry budget: no
 // active path to retry, or all three recovery attempts are used. Used for both
 // asynchronous worker failures and synchronous open() failures.
