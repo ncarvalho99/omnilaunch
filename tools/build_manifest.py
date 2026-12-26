@@ -22,8 +22,53 @@ def file_meta(p):
     fp = Path(p)
     if not fp.is_file():
         return None
-    data = fp.read_bytes()
-    return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+    # Streamed: the linked menu ELF and the .nro that embeds romfs are large
+    # enough that reading them whole is a needless spike in the build container.
+    digest = hashlib.sha256()
+    size = 0
+    with fp.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            digest.update(chunk)
+            size += len(chunk)
+    return {"sha256": digest.hexdigest(), "bytes": size}
+
+
+def disk_nros(*roots):
+    """Every .nro the build produced, as repository-relative paths in stable order."""
+    out = []
+    for base in roots:
+        d = Path(base)
+        if d.is_dir():
+            out.extend(p.as_posix() for p in sorted(d.rglob("*.nro")) if p.is_file())
+    return out
+
+
+def romfs_state(stage):
+    """The staged romfs the homebrew link embedded, summarised.
+
+    A .nro carries its romfs at link time, so the staged tree is the only place
+    the exclusion of the Wii U recordings and the kept compiled shaders can be
+    observed from a build result. listing_sha256 identifies the exact contents.
+    """
+    d = Path(stage)
+    if not d.is_dir():
+        return None
+    rows = []
+    for p in sorted(d.rglob("*")):
+        if p.is_file():
+            rows.append((p.relative_to(d).as_posix(), p.stat().st_size))
+    listing = "".join(f"{name} {size}\n" for name, size in rows)
+    return {
+        "stage": stage,
+        "entries": len(rows),
+        "bytes_total": sum(size for _, size in rows),
+        "listing_sha256": hashlib.sha256(listing.encode()).hexdigest(),
+        "top_level": sorted({name.split("/")[0] for name, _ in rows}),
+        "sounds_groups": sorted({name.split("/")[1] for name, _ in rows
+                                 if name.startswith("sounds/") and name.count("/") > 1}),
+        "wiiu_entries": [name for name, _ in rows if "wiiu" in name],
+        "shader_entries": [name for name, _ in rows if name.startswith("shaders/")],
+    }
 
 
 def _git(*args, cwd="."):
@@ -107,7 +152,10 @@ def build_doc(mode, variant, build_root, xmake_mode, cred_free, lto_jobs, slop, 
     elif mode == "dev-fast":
         art_paths = ["artifacts/OmniLaunch-homebrew-dev-fast.nro"]
     else:
-        art_paths = [f"{build_root}/cross/aarch64/{xmake_mode}/SwitchU.nro"]
+        # The menu .nro lands wherever the nx rule writes it, not at the
+        # hard-coded SwitchU.nro path this used to name (which never existed, so
+        # no .nro was ever recorded or returned).
+        art_paths = disk_nros(build_root, f"dist/{variant}/{mode}")
     bin_paths = [
         f"{build_root}/cross/aarch64/{xmake_mode}/SwitchU",
         f"{build_root}/cross/aarch64/{xmake_mode}/SwitchU-Manager",
@@ -120,7 +168,7 @@ def build_doc(mode, variant, build_root, xmake_mode, cred_free, lto_jobs, slop, 
         f"dist/{variant}/{mode}/switch/OmniLaunch/bin/menu/main",
         f"dist/{variant}/{mode}/atmosphere/contents/0100000000001000/exefs.nsp",
     ]
-    return {
+    doc = {
         "schema": "omnilaunch.build-manifest.v2",
         "product": "OmniLaunch",
         "version": "1.4.0",
@@ -145,6 +193,9 @@ def build_doc(mode, variant, build_root, xmake_mode, cred_free, lto_jobs, slop, 
         "artifacts": {p: m for p in art_paths if (m := file_meta(p)) is not None},
         "binaries": {p: m for p in bin_paths if (m := file_meta(p)) is not None},
     }
+    if variant == "homebrew":
+        doc["romfs"] = romfs_state(os.path.join(root, "build", "homebrew-romfs"))
+    return doc
 
 
 def main(argv):
