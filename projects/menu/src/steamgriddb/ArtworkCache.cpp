@@ -9,6 +9,7 @@
 #include <nxui/third_party/stb/stb_image.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -50,6 +51,13 @@ SourceStamp sourceStamp(const std::string& path) {
 
 std::mutex s_refusedMutex;
 std::unordered_set<std::string> s_refusedSources;
+
+// Every staging owns its temporary. Two decodes of the same
+// source and dimensions can run at once -- the recent-widget job and the Metro
+// job both decode a 640x360 hero -- and a fixed `<cache>.tmp` let one publish or
+// remove the other's bytes. The sequence is process-wide; the final cache path
+// and its format are unchanged.
+std::atomic<std::uint64_t> s_stagingSequence{0};
 
 void recordRefusal(const std::string& stampKey) {
     std::lock_guard<std::mutex> lk(s_refusedMutex);
@@ -122,7 +130,10 @@ bool stageSidecar(const std::string& source, int width, int height,
     header.payloadSize = expected;
 
     const std::string cachePath = cachePathFor(source, width, height);
-    temporaryPath = cachePath + ".tmp";
+    // One temporary per staging. A refusal or failure removes only this path, so
+    // a concurrent job's staged bytes are never touched.
+    temporaryPath = cachePath + ".tmp." +
+                    std::to_string(s_stagingSequence.fetch_add(1, std::memory_order_relaxed) + 1);
     std::ofstream output(temporaryPath, std::ios::binary | std::ios::trunc);
     if (!output) return false;
     output.write(reinterpret_cast<const char*>(&header), sizeof(header));

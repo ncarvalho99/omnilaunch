@@ -3988,19 +3988,37 @@ void WiiUMenuApp::ensureRecentWidgetAssets(std::uint64_t titleId) {
 
     auto state = std::make_shared<RecentWidgetAssetDecodeState>();
     state->titleId = titleId;
+    state->bindingGeneration = SteamGridDbManager::currentBindingGeneration(titleId);
+    const std::uint64_t bindingGeneration = state->bindingGeneration;
     m_recentWidgetAssetDecode = state;
+    // The widget job publishes under the same guard as the
+    // Metro job. Its hero (640x360) and logo (384x192) share keys with Metro, so
+    // a cancelled decode, or one whose title was rebound while it ran, must not
+    // stamp the disk cache -- and with per-staging temporaries it can no longer
+    // publish or remove another job's staged bytes either.
+    const steamgriddb::artwork::CommitSection commitSection =
+        [state, titleId, bindingGeneration](
+            const steamgriddb::artwork::PublishAction& publish) {
+            if (state->cancelled.load()) return false;
+            SteamGridDbManager::TitleGuard titleGuard(titleId);
+            if (SteamGridDbManager::currentBindingGeneration(titleId) != bindingGeneration)
+                return false;
+            return publish();
+        };
     m_recentWidgetAssetFuture = m_threadPool.submit(
-        [state, heroPath, logoPath, titleId]() {
+        [state, heroPath, logoPath, titleId, commitSection]() {
             const auto started = std::chrono::steady_clock::now();
             std::error_code error;
             if (std::filesystem::is_regular_file(heroPath, error) &&
                 !state->cancelled.load()) {
-                state->hero = steamgriddb::artwork::decode(heroPath, 640, 360, true);
+                state->hero = steamgriddb::artwork::decode(heroPath, 640, 360, true,
+                                                           commitSection);
             }
             error.clear();
             if (std::filesystem::is_regular_file(logoPath, error) &&
                 !state->cancelled.load()) {
-                state->logo = steamgriddb::artwork::decode(logoPath, 384, 192, false);
+                state->logo = steamgriddb::artwork::decode(logoPath, 384, 192, false,
+                                                           commitSection);
             }
             if (!state->cancelled.load()) {
                 const auto iconData = AppListLoader::loadIconData(titleId);

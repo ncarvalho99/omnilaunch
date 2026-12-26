@@ -936,6 +936,9 @@ private:
     std::unique_ptr<nxui::Texture> m_recentWidgetIcon;
     struct RecentWidgetAssetDecodeState {
         std::uint64_t titleId = 0;
+        // Binding generation captured when the job was submitted. The sidecar for
+        // these pixels is published only while the title still carries it, the same protocol the Metro decode uses.
+        std::uint64_t bindingGeneration = 0;
         steamgriddb::artwork::DecodedImage hero;
         steamgriddb::artwork::DecodedImage logo;
         IconStreamer::DecodedIcon icon;
