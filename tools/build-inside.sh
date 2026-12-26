@@ -138,9 +138,10 @@ export OMNILAUNCH_CCACHE_PROFILE="cross-aarch64-${XMAKE_MODE}"
 # copy it into a job-private writable directory so xmake can update its local repo
 # metadata without touching a shared persistent cache volume.
 if [ -d /root/.xmake ] && [ ! -w /root/.xmake ]; then
-    rm -rf /tmp/job-xmake-global
-    cp -a /root/.xmake /tmp/job-xmake-global || exit $?
+    rm -rf /tmp/job-xmake-global && mkdir -p /tmp/job-xmake-global
+    cp -a /root/.xmake /tmp/job-xmake-global/.xmake || exit $?
     export XMAKE_GLOBALDIR=/tmp/job-xmake-global
+    export OMNILAUNCH_PKG_CACHE_DIR="${OMNILAUNCH_PKG_CACHE_DIR:-/tmp/job-xmake-global/.xmake/omnilaunch-pkg-cache}"
 fi
 
 mkdir -p build/maps "$BUILD_ROOT/maps"

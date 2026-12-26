@@ -88,10 +88,12 @@ def _probe_dir(path):
 
 
 def dependency_cache_state(pkg_disabled, env):
+    xg = env.get("XMAKE_GLOBALDIR")
+    xmake_dir = os.path.join(xg, ".xmake") if xg else "/root/.xmake"
     return {
         "package_cache_disabled": bool(pkg_disabled),
         "package_cache_env_disable": env.get("OMNILAUNCH_PKG_CACHE_DISABLE") == "1",
-        "xmake_global_dir_present": _probe_dir(env.get("XMAKE_GLOBALDIR") or "/root/.xmake"),
+        "xmake_global_dir_present": _probe_dir(xmake_dir),
     }
 
 
