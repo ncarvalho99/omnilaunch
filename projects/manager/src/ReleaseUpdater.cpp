@@ -1,4 +1,6 @@
 #include "ReleaseUpdater.hpp"
+#include "ReleaseArchiveExtractor.hpp"
+#include "ReleaseArchivePolicy.hpp"
 
 #include <curl/curl.h>
 #include <minizip/unzip.h>
@@ -10,6 +12,7 @@
 #include <array>
 #include <cctype>
 #include <cerrno>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -50,27 +53,7 @@ bool endsWith(const std::string& value, std::string_view suffix) {
         && value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-bool containsDevFastMarker(const std::string& text) {
-    return lower(text).find("dev-fast") != std::string::npos;
-}
-
-bool isNonDistributableProfileManifest(const std::string& rawPath, const std::string& bytes) {
-    std::string norm = rawPath;
-    std::replace(norm.begin(), norm.end(), '\\', '/');
-    while (norm.rfind("./", 0) == 0) norm.erase(0, 2);
-    if (norm != "switch/OmniLaunch/build-profile.json" && norm != "build-profile.json") {
-        return false;
-    }
-    try {
-        const auto doc = nlohmann::json::parse(bytes);
-        if (!doc.is_object()) return true;
-        if (!doc.value("distributable", true)) return true;
-        if (containsDevFastMarker(doc.value("profile", ""))) return true;
-    } catch (...) {
-        return true;
-    }
-    return false;
-}
+using archive_policy::containsDevFastMarker;
 
 std::vector<int> versionParts(std::string version) {
     while (!version.empty() && (version.front() == 'v' || version.front() == 'V'))
@@ -283,110 +266,57 @@ std::string downloadLocked(const ReleaseInfo& release, std::atomic<float>& progr
     return actualDigest;
 }
 
-std::string safeRelativePath(std::string raw) {
-    std::replace(raw.begin(), raw.end(), '\\', '/');
-    while (raw.rfind("./", 0) == 0) raw.erase(0, 2);
-    if (raw.rfind("sd_out/", 0) == 0) raw.erase(0, 7);
-    if (raw.empty() || raw.front() == '/' || raw.find(':') != std::string::npos)
-        return {};
-    std::filesystem::path path(raw);
-    for (const auto& part : path) {
-        if (part == ".." || part == ".") return {};
+class ZipArchiveAdapter final {
+public:
+    explicit ZipArchiveAdapter(unzFile archive) : archive_(archive) {
+        unz_global_info64 info{};
+        hasEntryCount_ = unzGetGlobalInfo64(archive_, &info) == UNZ_OK && info.number_entry > 0;
+        entryCount_ = hasEntryCount_ ? static_cast<std::uint64_t>(info.number_entry) : 0;
     }
-    const bool daemon = raw.rfind("atmosphere/contents/0100000000001000/", 0) == 0;
-    const bool menu = raw.rfind("switch/OmniLaunch/", 0) == 0 || raw.rfind("switch/SwitchU/", 0) == 0;
-    const bool manager = raw.rfind("switch/OmniLaunch-Manager/", 0) == 0 || raw.rfind("switch/SwitchU-Manager/", 0) == 0;
-    return daemon || menu || manager ? raw : std::string();
-}
+    bool hasEntryCount() const { return hasEntryCount_; }
+    std::uint64_t entryCount() const { return entryCount_; }
+    archive_extract::ArchiveStep firstEntry() { return step(unzGoToFirstFile(archive_)); }
+    archive_extract::ArchiveStep nextEntry() { return step(unzGoToNextFile(archive_)); }
+    bool currentEntry(std::string& name, std::uint64_t& uncompressedSize) const {
+        unz_file_info64 info{};
+        std::array<char, 1024> nameBuffer{};
+        if (unzGetCurrentFileInfo64(archive_, &info, nameBuffer.data(), nameBuffer.size(),
+                                    nullptr, 0, nullptr, 0) != UNZ_OK)
+            return false;
+        name = nameBuffer.data();
+        uncompressedSize = static_cast<std::uint64_t>(info.uncompressed_size);
+        return true;
+    }
+    bool openCurrentEntry() { return unzOpenCurrentFile(archive_) == UNZ_OK; }
+    int readCurrentEntry(char* data, int size) { return unzReadCurrentFile(archive_, data, size); }
+    int closeCurrentEntry() { return unzCloseCurrentFile(archive_); }
+private:
+    static archive_extract::ArchiveStep step(int rc) {
+        if (rc == UNZ_OK) return archive_extract::ArchiveStep::Entry;
+        if (rc == UNZ_END_OF_LIST_OF_FILE) return archive_extract::ArchiveStep::End;
+        return archive_extract::ArchiveStep::Error;
+    }
+    unzFile archive_;
+    bool hasEntryCount_ = false;
+    std::uint64_t entryCount_ = 0;
+};
 
 std::vector<std::string> extractArchive(std::atomic<float>& progress,
                                         float progressBase,
                                         float progressSpan) {
-    std::error_code ec;
-    std::filesystem::remove_all(kStagingRoot, ec);
-    std::filesystem::create_directories(kStagingRoot, ec);
-    if (ec) throw std::runtime_error("Unable to create update staging directory");
-
     unzFile archive = unzOpen64(kArchivePath);
     if (!archive) throw std::runtime_error("Downloaded file is not a readable ZIP archive");
-    unz_global_info64 globalInfo{};
-    const bool hasEntryCount = unzGetGlobalInfo64(archive, &globalInfo) == UNZ_OK
-        && globalInfo.number_entry > 0;
-    std::vector<std::string> files;
-    std::uint64_t extractedBytes = 0;
-    bool hasDaemon = false;
-    bool hasMenuMain = false;
-    bool hasMenuNpdm = false;
-    std::uint64_t processedEntries = 0;
-    int rc = unzGoToFirstFile(archive);
-    while (rc == UNZ_OK) {
-        unz_file_info64 info{};
-        std::array<char, 1024> name{};
-        if (unzGetCurrentFileInfo64(archive, &info, name.data(), name.size(),
-                                    nullptr, 0, nullptr, 0) != UNZ_OK) {
-            unzClose(archive);
-            throw std::runtime_error("Unable to inspect ZIP entry");
-        }
-        const std::string raw(name.data());
-        if (containsDevFastMarker(raw)) {
-            unzClose(archive);
-            throw std::runtime_error("Refusing non-distributable dev-fast archive entry");
-        }
-        const std::string relative = safeRelativePath(raw);
-        const bool directory = !raw.empty() && (raw.back() == '/' || raw.back() == '\\');
-        if (!relative.empty() && !directory) {
-            extractedBytes += info.uncompressed_size;
-            if (extractedBytes > kMaxExtractedBytes) {
-                unzClose(archive);
-                throw std::runtime_error("Update archive expands beyond the safety limit");
-            }
-            const std::filesystem::path destination =
-                std::filesystem::path(kStagingRoot) / relative;
-            std::filesystem::create_directories(destination.parent_path(), ec);
-            if (ec || unzOpenCurrentFile(archive) != UNZ_OK) {
-                unzClose(archive);
-                throw std::runtime_error("Unable to extract ZIP entry");
-            }
-            std::ofstream output(destination, std::ios::binary | std::ios::trunc);
-            std::array<char, 64 * 1024> buffer{};
-            int read = 0;
-            while (output && (read = unzReadCurrentFile(archive, buffer.data(), buffer.size())) > 0)
-                output.write(buffer.data(), read);
-            const int closeRc = unzCloseCurrentFile(archive);
-            if (!output || read < 0 || closeRc != UNZ_OK) {
-                unzClose(archive);
-                throw std::runtime_error("ZIP entry extraction failed");
-            }
-            if (relative == "switch/OmniLaunch/build-profile.json" || relative == "build-profile.json") {
-                std::ifstream pf(destination, std::ios::binary);
-                std::string pdata((std::istreambuf_iterator<char>(pf)), std::istreambuf_iterator<char>());
-                if (isNonDistributableProfileManifest(relative, pdata)) {
-                    unzClose(archive);
-                    throw std::runtime_error("Refusing non-distributable dev-fast build archive");
-                }
-            }
-            files.push_back(relative);
-            hasDaemon |= relative == "atmosphere/contents/0100000000001000/exefs.nsp";
-            hasMenuMain |= (relative == "switch/OmniLaunch/bin/menu/main" || relative == "switch/SwitchU/bin/menu/main");
-            hasMenuNpdm |= (relative == "switch/OmniLaunch/bin/menu/main.npdm" || relative == "switch/SwitchU/bin/menu/main.npdm");
-        }
-        rc = unzGoToNextFile(archive);
-        ++processedEntries;
-        if (hasEntryCount) {
-            const float fraction = std::clamp(
-                static_cast<float>(processedEntries)
-                    / static_cast<float>(globalInfo.number_entry),
-                0.f, 1.f);
-            progress.store(progressBase + progressSpan * fraction);
-        }
+    try {
+        ZipArchiveAdapter adapter(archive);
+        auto files = archive_extract::extractReleaseArchive(
+            adapter, std::filesystem::path(kStagingRoot), kMaxExtractedBytes,
+            progress, progressBase, progressSpan);
+        unzClose(archive);
+        return files;
+    } catch (...) {
+        unzClose(archive);
+        throw;
     }
-    unzClose(archive);
-    if (rc != UNZ_END_OF_LIST_OF_FILE)
-        throw std::runtime_error("ZIP directory is corrupted");
-    if (!hasDaemon || !hasMenuMain || !hasMenuNpdm)
-        throw std::runtime_error("Release archive does not contain a complete OmniLaunch installation");
-    progress.store(progressBase + progressSpan);
-    return files;
 }
 
 struct Replacement {
