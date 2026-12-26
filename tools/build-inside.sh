@@ -11,6 +11,7 @@ PREFLIGHT_MATRIX_TEST="${4:-off}"
 PREFLIGHT_EDGE_TEST="${5:-off}"
 RESUME_FAILURE_TEST="${6:-off}"
 BOOT_GUARD_TEST="${7:-off}"
+DISABLE_PKG_CACHE="${8:-off}"
 cd /src || exit 1
 
 case "$MODE" in release|debug|dev-fast) ;; *) echo "modo invalido: $MODE"; exit 2;; esac
@@ -21,6 +22,7 @@ case "$PREFLIGHT_EDGE_TEST" in on|off) ;; *) echo "teste de borda de preflight i
 case "$RESUME_FAILURE_TEST" in on|off) ;; *) echo "teste de falha de retomada invalido: $RESUME_FAILURE_TEST"; exit 2;; esac
 if [ "$BOOT_GUARD_TEST" = on ] && [ "$MODE" != debug ]; then echo "teste do guard de boot so existe em build debug"; exit 2; fi
 case "$BOOT_GUARD_TEST" in on|off) ;; *) echo "teste do guard de boot invalido: $BOOT_GUARD_TEST"; exit 2;; esac
+case "$DISABLE_PKG_CACHE" in on|off) ;; *) echo "opcao de cache de pacotes invalida: $DISABLE_PKG_CACHE"; exit 2;; esac
 
 DIAGNOSTIC_TEST_COUNT=0
 for DIAGNOSTIC_TEST_MODE in "$TERMINATION_QUEUE_TEST" "$PREFLIGHT_MATRIX_TEST" "$PREFLIGHT_EDGE_TEST" "$RESUME_FAILURE_TEST" "$BOOT_GUARD_TEST"; do
@@ -40,11 +42,20 @@ fi
 if [ "$MODE" = dev-fast ]; then
     XMAKE_MODE=release
     DEV_FAST_ARG=--dev_fast=y
+    BUILD_ROOT="build/dev-fast"
     ZIP_TAG="1.4.0-dev-fast"
 else
     XMAKE_MODE="$MODE"
     DEV_FAST_ARG=--dev_fast=n
+    BUILD_ROOT="build"
     ZIP_TAG="1.4.1"
+fi
+
+if [ "$DISABLE_PKG_CACHE" = on ] || [ "${OMNILAUNCH_PKG_CACHE_DISABLE:-0}" = "1" ]; then
+    export OMNILAUNCH_PKG_CACHE_DISABLE=1
+    DISABLE_PKG_CACHE_ARG=--disable_pkg_cache=y
+else
+    DISABLE_PKG_CACHE_ARG=--disable_pkg_cache=n
 fi
 
 # CMake records the source directory. A cache produced outside Docker cannot
@@ -105,12 +116,13 @@ case "$JOBS" in
 esac
 if [ "$JOBS" -lt 1 ]; then JOBS=1; fi
 
-# Never set CCACHE_SLOPPINESS=pch_defines globally: Atmosphere uses #include <stratosphere.hpp>
-# without -fpch-preprocess, so pch_defines causes stale .gch preprocessed hits when a PCH header changes.
-unset CCACHE_SLOPPINESS || true
+# Explicitly clear CCACHE_SLOPPINESS (overriding any ccache.conf setting): Atmosphere
+# uses #include <stratosphere.hpp> without -fpch-preprocess, so pch_defines causes
+# stale .gch preprocessed hits when a PCH header macro changes.
+export CCACHE_SLOPPINESS=""
 
-mkdir -p build/maps
-xmake f --yes -p cross -m "$XMAKE_MODE" -a aarch64 --toolchain=devkita64 "$HOMEBREW" "$DEV_FAST_ARG" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --ccache=n --root || exit $?
+mkdir -p build/maps "$BUILD_ROOT/maps"
+xmake f --yes -p cross -m "$XMAKE_MODE" -a aarch64 --toolchain=devkita64 -o "$BUILD_ROOT" "$HOMEBREW" "$DEV_FAST_ARG" "$DISABLE_PKG_CACHE_ARG" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --ccache=n --root || exit $?
 export OMNILAUNCH_ADMITTED_CPUS="$JOBS"
 if [ "$VARIANT" = sysmodule ] && [ "$JOBS" -ge 4 ]; then
     MAKE_JOBS=$(( (JOBS * 8 + 7) / 14 ))
@@ -139,8 +151,8 @@ if [ "$VARIANT" = sysmodule ]; then
     [ -d "$DIST/switch" ] || { echo "faltou $DIST/switch"; exit 1; }
     if [ -f "$DIST/bin/OmniLaunch-Loader.nro" ]; then
         cp -f "$DIST/bin/OmniLaunch-Loader.nro" "$DIST/switch/OmniLaunch/bin/loader.nro"
-    elif [ -f "build/cross/aarch64/$XMAKE_MODE/OmniLaunch-Loader.nro" ]; then
-        cp -f "build/cross/aarch64/$XMAKE_MODE/OmniLaunch-Loader.nro" "$DIST/switch/OmniLaunch/bin/loader.nro"
+    elif [ -f "$BUILD_ROOT/cross/aarch64/$XMAKE_MODE/OmniLaunch-Loader.nro" ]; then
+        cp -f "$BUILD_ROOT/cross/aarch64/$XMAKE_MODE/OmniLaunch-Loader.nro" "$DIST/switch/OmniLaunch/bin/loader.nro"
     fi
     # BrowseNX is not shipped: the Cards Browser tile downloads it from the
     # author's release on first use. Never leave a stale copy in the package.
@@ -155,7 +167,13 @@ if [ "$VARIANT" = sysmodule ]; then
     echo "pronto: artifacts/OmniLaunch-${ZIP_TAG}.zip ($(du -h "$ZIP" | cut -f1))"
     echo "copie atmosphere/ e switch/ do zip para a raiz do cartao SD"
 else
-    echo "pronto: build/cross/aarch64/$XMAKE_MODE/SwitchU.nro"
+    if [ "$MODE" = dev-fast ]; then
+        mkdir -p artifacts
+        cp -f "$BUILD_ROOT/cross/aarch64/$XMAKE_MODE/SwitchU.nro" "$PWD/artifacts/OmniLaunch-homebrew-dev-fast.nro"
+        echo "pronto: artifacts/OmniLaunch-homebrew-dev-fast.nro"
+    else
+        echo "pronto: $BUILD_ROOT/cross/aarch64/$XMAKE_MODE/SwitchU.nro"
+    fi
 fi
 
-echo "simbolos para ns_debug.sh: build/cross/aarch64/$XMAKE_MODE/{SwitchU,switchu-daemon}"
+echo "simbolos para ns_debug.sh: $BUILD_ROOT/cross/aarch64/$XMAKE_MODE/{SwitchU,switchu-daemon}"

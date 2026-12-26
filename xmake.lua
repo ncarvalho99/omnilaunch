@@ -60,6 +60,12 @@ option("dev_fast")
     set_description("Experimental non-LTO -O2 dev build for Menu/Manager (not for distribution)")
 option_end()
 
+option("disable_pkg_cache")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Disable persistent downloaded package cache (e.g., SDL2 audout)")
+option_end()
+
 option("allow_no_client_key")
     set_default(false)
     set_showmenu(true)

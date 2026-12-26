@@ -22,7 +22,7 @@ package("libsdl")
         local devkitpro = os.getenv("DEVKITPRO") or "/opt/devkitpro"
         local nm = path.join(devkitpro, "devkitA64", "bin", "aarch64-none-elf-nm")
 
-        local cache_disabled = (os.getenv("OMNILAUNCH_PKG_CACHE_DISABLE") == "1")
+        local cache_disabled = (os.getenv("OMNILAUNCH_PKG_CACHE_DISABLE") == "1") or (get_config and get_config("disable_pkg_cache") == true)
         local cached_pkg = nil
         if not cache_disabled then
             local cache_base = os.getenv("OMNILAUNCH_PKG_CACHE_DIR")
