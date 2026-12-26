@@ -79,4 +79,20 @@ private:
     bool m_confirmed = false;
 };
 
+// What to do with an in-flight deferred still when a theme is applied again.
+// Re-applying the same still keeps the existing request (no second decode);
+// changing to a different/absent background cancels the widget request even
+// when the new theme needs no background reload.
+enum class PendingStillDisposition { None, Keep, Cancel };
+
+inline PendingStillDisposition pendingStillOnThemeApply(const std::string& pendingPath,
+                                                        const std::string& desiredPath,
+                                                        bool widgetHasPending) {
+    if (pendingPath.empty() || !widgetHasPending)
+        return PendingStillDisposition::None;
+    return (!desiredPath.empty() && desiredPath == pendingPath)
+        ? PendingStillDisposition::Keep
+        : PendingStillDisposition::Cancel;
+}
+
 } // namespace switchu::startup

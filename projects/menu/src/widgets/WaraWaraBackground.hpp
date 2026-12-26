@@ -84,6 +84,11 @@ public:
     // once: its path and whether its texture was actually published. Callers
     // must update "loaded" state only from this completed outcome.
     bool takeStillCompletion(std::string& path, bool& published);
+    // Whether the asynchronous still request for `path` is still in flight.
+    bool hasPendingStillFor(const std::string& path) const;
+    // Invalidates the in-flight request without publishing its result (worker
+    // may finish, but its texture will not be uploaded). Used on theme change.
+    void cancelPendingStill();
 
     // Start-up still prefetch. A new menu process (every HOME return) decoded
     // the theme's 1080p still on the render thread inside onCreate (~200 ms).

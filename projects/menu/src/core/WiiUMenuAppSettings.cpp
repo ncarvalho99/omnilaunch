@@ -2897,9 +2897,10 @@ ThemePreset WiiUMenuApp::buildEffectiveThemePreset() {
 void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     // Theme hydration mutates Core playlist inputs; finish the prior snapshot first.
     finishAudioLoad(true);
-    // A new apply cancels any still deferred from the previous theme/start.
+    // A new apply cancels any still still deferred before confirmation.
+    // An already-confirmed in-flight still is reconciled below by path so a
+    // re-apply of the same background does not decode it a second time.
     m_themeStartupGate.cancel();
-    m_deferredStillRequestedPath.clear();
     // A trilha do tema decidida aqui, e nao no caminho de aplicar manualmente.
     // Este e o unico ponto por onde os dois passam: no boot o tema e carregado
     // direto por aqui, entao a musica so trocava quando alguem aplicava a mao,
@@ -3020,10 +3021,32 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
         || wantsFrames != hasFramesLoaded
         || wantsVideo != isVideoLoaded;
 
+    // Reconcile an in-flight deferred still on every apply, including a new
+    // theme with no background (which needs no reload at all). Same desired
+    // path keeps the widget request and skips a duplicate decode; a changed
+    // or absent path invalidates the widget request so it cannot publish into
+    // the new theme.
+    const auto pendingDisposition = switchu::startup::pendingStillOnThemeApply(
+        m_deferredStillRequestedPath, desiredBackgroundImagePath,
+        m_background && m_background->hasPendingStillFor(m_deferredStillRequestedPath));
+    const bool preservePendingStill =
+        pendingDisposition == switchu::startup::PendingStillDisposition::Keep;
+    if (pendingDisposition == switchu::startup::PendingStillDisposition::Cancel) {
+        m_background->cancelPendingStill();
+        DebugLog::log("[theme-apply] pending background still cancelled after theme change: %s",
+                      safeLogPath(m_deferredStillRequestedPath));
+        m_deferredStillRequestedPath.clear();
+    } else if (pendingDisposition == switchu::startup::PendingStillDisposition::None &&
+               !m_deferredStillRequestedPath.empty()) {
+        // The request completed/failed or the widget no longer holds it.
+        m_deferredStillRequestedPath.clear();
+    }
+    const bool backgroundReloadNeeded = backgroundImageNeedsReload && !preservePendingStill;
+
     const bool needsGpuResourceReload = regularFontNeedsReload
         || smallFontNeedsReload
         || gameCardNeedsReload
-        || backgroundImageNeedsReload;
+        || backgroundReloadNeeded;
     if (needsGpuResourceReload) {
         DebugLog::log("[theme-apply] waiting for GPU idle before reloading theme resources");
         gpu.waitIdle();
@@ -3037,7 +3060,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     // the existing synchronous load below.
     const bool suspendedHomebrewApplication =
         m_launcher.suspendedTitleId() != 0 && !m_launcher.runningHomebrew().empty();
-    const bool deferBackgroundStill = backgroundImageNeedsReload
+    const bool deferBackgroundStill = backgroundReloadNeeded
         && switchu::startup::ThemeStartupGate::shouldDefer(
                m_fastReturnRequested, suspendedHomebrewApplication, m_config.safeMode())
         && !desiredBackgroundImagePath.empty()
@@ -3156,7 +3179,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             (wantsFrames && !m_config.backgroundSpeedChosen) ? 1.f
                                                             : m_config.backgroundSpeed);
 
-        if (backgroundImageNeedsReload) {
+        if (backgroundReloadNeeded) {
             // A theme that lists frames gets the moving wallpaper; one that
             // names a single image keeps the still, and pays exactly what it
             // paid before. Frames are resolved against the theme's own folder,

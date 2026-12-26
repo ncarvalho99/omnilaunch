@@ -300,6 +300,16 @@ void WaraWaraBackground::requestStillAsync(nxui::ThreadPool& pool, const std::st
     });
 }
 
+bool WaraWaraBackground::hasPendingStillFor(const std::string& path) const {
+    return m_pendingStill && !path.empty() && m_pendingStill->path == path;
+}
+
+void WaraWaraBackground::cancelPendingStill() {
+    // Dropping the shared job stops pumpImageSequence from publishing its
+    // texture; the worker's completed decode is released with the job.
+    m_pendingStill.reset();
+}
+
 bool WaraWaraBackground::takeStillCompletion(std::string& path, bool& published) {
     if (m_completedStillPath.empty())
         return false;
