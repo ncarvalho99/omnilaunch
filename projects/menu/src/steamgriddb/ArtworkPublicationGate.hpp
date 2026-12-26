@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 
 namespace steamgriddb::artwork {
@@ -31,6 +32,14 @@ public:
         return m_cancelled.load(std::memory_order_acquire);
     }
 
+    // Observation seam for host tests: commit() calls this after the cancelled
+    // fast-path check and before taking TitleGuard. It runs without either lock
+    // held, is empty in production, and must be set before concurrent use. It
+    // must not call cancel() or commit() on this gate.
+    void setAfterFastPathCheck(std::function<void()> observer) {
+        m_afterFastPathCheck = std::move(observer);
+    }
+
     // Sets cancelled under the gate mutex and returns its previous value,
     // replacing the old exchange(true). If the mutex is held (for example by a
     // publication), the failed try-lock is counted before blocking on it.
@@ -46,6 +55,7 @@ public:
     bool commit(std::uint64_t titleId, std::uint64_t expectedGeneration,
                 const PublishAction& publish) {
         if (cancelled()) return false;
+        if (m_afterFastPathCheck) m_afterFastPathCheck();
         SteamGridDbManager::TitleGuard titleGuard(titleId);
         std::lock_guard<std::mutex> lock(m_mutex);
         if (cancelled()) return false;
@@ -64,6 +74,7 @@ private:
     std::mutex m_mutex;
     std::atomic<bool> m_cancelled{false};
     std::atomic<std::uint64_t> m_contendedCancels{0};
+    std::function<void()> m_afterFastPathCheck;
 };
 
 } // namespace steamgriddb::artwork
