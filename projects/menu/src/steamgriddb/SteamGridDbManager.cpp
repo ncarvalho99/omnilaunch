@@ -7,6 +7,7 @@
 #include "core/DebugLog.hpp"
 #include "gallery/GameGalleryClient.hpp"
 #include "themeshop/ThemeHttp.hpp"
+#include "details/MetadataFailure.hpp"
 
 #include <nxui/core/I18n.hpp>
 
@@ -424,6 +425,22 @@ std::vector<const nlohmann::json*> rankedImages(const nlohmann::json& images,
 static std::mutex s_metadataFileMutex;
 static std::unordered_map<std::uint64_t, std::uint64_t> s_bindingGenerations;
 
+// A metadata file is usable only if it parses to a JSON object. Existence alone
+// proves nothing: an interrupted write can leave a present but truncated file.
+static bool loadMetadataObject(const std::string& path, nlohmann::json& out) {
+    std::ifstream input(path);
+    if (!input.is_open()) return false;
+    try {
+        nlohmann::json parsed;
+        input >> parsed;
+        if (!parsed.is_object()) return false;
+        out = std::move(parsed);
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
 static bool mutateMetadataLocked(std::uint64_t titleId, const std::function<bool(nlohmann::json&)>& mutator) {
     if (titleId == 0) return false;
     std::error_code ec;
@@ -432,19 +449,13 @@ static bool mutateMetadataLocked(std::uint64_t titleId, const std::function<bool
     const std::string target = dir + "/metadata.json";
     const std::string bak = dir + "/metadata.json.bak";
     nlohmann::json metadata = nlohmann::json::object();
-    {
-        std::ifstream input(target);
-        if (!input.is_open()) {
-            input.open(bak);
-        }
-        if (input.is_open()) {
-            try {
-                nlohmann::json existing;
-                input >> existing;
-                if (existing.is_object()) metadata = std::move(existing);
-            } catch (...) {}
-        }
-    }
+    // Prefer a valid target, then a valid backup. A present-but-corrupt target
+    // must not hide a recoverable backup.
+    nlohmann::json targetDoc, bakDoc;
+    const bool targetValid = loadMetadataObject(target, targetDoc);
+    const bool bakValid = loadMetadataObject(bak, bakDoc);
+    if (targetValid) metadata = std::move(targetDoc);
+    else if (bakValid) metadata = std::move(bakDoc);
     if (!mutator(metadata)) return false;
     static std::atomic<std::uint64_t> s_fileSeq{0};
     const std::string tmp = dir + "/metadata.json.tmp." + std::to_string(++s_fileSeq);
@@ -462,7 +473,17 @@ static bool mutateMetadataLocked(std::uint64_t titleId, const std::function<bool
     // Rename existing target to .bak first if target exists, preventing data loss on FAT32 replacement
     const bool targetExists = std::filesystem::exists(target, ec);
     bool backupCreated = false;
-    if (targetExists) {
+    if (targetExists && !targetValid && bakValid) {
+        // The only recoverable copy is the backup (already merged into 'metadata'
+        // and the staged tmp). Keep it until the new target is verified; discard
+        // only the unusable target.
+        std::error_code rmEc;
+        std::filesystem::remove(target, rmEc);
+        if (rmEc) {
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+    } else if (targetExists) {
         std::error_code bakEc;
         std::filesystem::remove(bak, bakEc);
         std::filesystem::rename(target, bak, bakEc);
@@ -486,7 +507,12 @@ static bool mutateMetadataLocked(std::uint64_t titleId, const std::function<bool
         if (s_postMetaRenameHookFn) s_postMetaRenameHookFn();
     } catch (...) {}
     try {
-        if (backupCreated) {
+        // Remove either a backup created in this transaction or an orphan .bak
+        // left behind by an interrupted prior replacement, but only once the new
+        // target reads back as the exact committed document. Anything less keeps
+        // the backup: when publication validity is uncertain, recoverable data wins.
+        nlohmann::json committed;
+        if (loadMetadataObject(target, committed) && committed == metadata) {
             std::error_code delBakEc;
             std::filesystem::remove(bak, delBakEc);
         }
@@ -499,18 +525,10 @@ nlohmann::json readMetadata(std::uint64_t titleId) {
     std::lock_guard<std::mutex> lk(s_metadataFileMutex);
     const std::string target = titleDirectory(titleId) + "/metadata.json";
     const std::string bak = titleDirectory(titleId) + "/metadata.json.bak";
-    std::ifstream input(target);
-    if (!input.is_open()) {
-        input.open(bak);
-    }
-    if (!input.is_open()) return nlohmann::json::object();
-    try {
-        nlohmann::json metadata;
-        input >> metadata;
-        return metadata.is_object() ? metadata : nlohmann::json::object();
-    } catch (...) {
-        return nlohmann::json::object();
-    }
+    nlohmann::json doc;
+    if (loadMetadataObject(target, doc)) return doc;
+    if (loadMetadataObject(bak, doc)) return doc;
+    return nlohmann::json::object();
 }
 
 static bool stageWithBackupHelper(const std::string& stagedPath, const std::string& destination,
@@ -722,10 +740,15 @@ SequelInfo extractSequelInfo(const std::string& text) {
 void SteamGridDbManager::ArtworkPublicationBackup::commit() {
     destinationPublished = false; // Disarm RAII rollback FIRST
     try {
-        if (backupActive) {
-            std::error_code ec;
-            std::filesystem::remove(bak, ec);
-            backupActive = false;
+        if (!bak.empty() && !destination.empty()) {
+            // Existence is not publication validity. Drop the backup only when the
+            // committed destination probes as a complete, decodable image; Invalid,
+            // Deferred (I/O uncertainty) and Missing all keep the recoverable copy.
+            if (SteamGridDbManager::probeArtwork(destination, ArtworkKind::None) == ArtworkStatus::Valid) {
+                std::error_code ec;
+                std::filesystem::remove(bak, ec);
+                backupActive = false;
+            }
         }
     } catch (...) {}
     try {
@@ -1769,8 +1792,25 @@ void SteamGridDbManager::scrape(std::string apiKey, std::vector<AppEntry> apps, 
     std::filesystem::create_directories(kCacheRoot, ec);
     std::filesystem::create_directories("sdmc:/config/OmniLaunch/covers", ec);
 
+    // A service-level rejection (authentication, rate limit) says nothing about any
+    // one game. It must neither be recorded as "no artwork" for that game nor be
+    // repeated for every remaining title: the first one ends the scan, the title
+    // is counted as deferred (rescan later) and nothing negative is persisted.
+    bool serviceStop = false;
+    std::string serviceStopReason;
+    auto noteServiceFailure = [&](const std::exception& ex) {
+        const metadata::Classified cls = metadata::classify(ex);
+        if (cls.kind == metadata::Failure::AuthRejected || cls.kind == metadata::Failure::RateLimited) {
+            serviceStop = true;
+            serviceStopReason = cls.kind == metadata::Failure::AuthRejected
+                ? "artwork service rejected authorisation"
+                : "artwork service is rate limiting";
+            DebugLog::log("[steamgriddb] stopping scan: %s (%s)", serviceStopReason.c_str(), ex.what());
+        }
+    };
+
     for (const auto& app : apps) {
-        if (m_cancelRequested.load()) break;
+        if (m_cancelRequested.load() || serviceStop) break;
         if (!app.isApplication() || app.titleId == 0) {
             updateStatus([](Status& s) {
                 ++s.completed;
@@ -2035,7 +2075,7 @@ void SteamGridDbManager::scrape(std::string apiKey, std::vector<AppEntry> apps, 
                                   saved ? 1 : 0);
                     return saved;
                 } catch (const std::exception& ex) {
-                    std::printf("DEBUG: fetchArtwork caught exception: %s\n", ex.what()); std::fflush(stdout);
+                    noteServiceFailure(ex);
                     DebugLog::log("[steamgriddb] '%s' %s failed: %s",
                                   app.title.c_str(), label, ex.what());
                     return false;
@@ -2118,12 +2158,13 @@ void SteamGridDbManager::scrape(std::string apiKey, std::vector<AppEntry> apps, 
             }
         } catch (const std::exception& ex) {
             cleanupAppStaging(app.titleId);
+            noteServiceFailure(ex);
             DebugLog::log("[steamgriddb] '%s' failed: %s", app.title.c_str(), ex.what());
         }
 
         updateStatus([&](Status& s) {
             ++s.completed;
-            if (hasDeferredCategory) ++s.deferred;
+            if (hasDeferredCategory || (serviceStop && !matched)) ++s.deferred;
             else if (matched) ++s.matched;
             else ++s.failed;
             s.progress01 = s.total > 0
@@ -2138,6 +2179,8 @@ void SteamGridDbManager::scrape(std::string apiKey, std::vector<AppEntry> apps, 
         s.progress01 = 1.f;
         std::string msg = "Scan complete (" + std::to_string(s.matched) + " updated, "
                         + std::to_string(s.failed) + " missing";
+        if (serviceStop)
+            msg = "Scan stopped: " + serviceStopReason + " (" + std::to_string(s.matched) + " updated";
         if (s.deferred > 0) {
             msg += ", " + std::to_string(s.deferred) + " deferred - rescan needed";
         }

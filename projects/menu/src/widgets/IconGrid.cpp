@@ -1,4 +1,5 @@
 #include "IconGrid.hpp"
+#include "ArtworkFit.hpp"
 #include "GlossyIcon.hpp"
 #include "GridNavigation.hpp"
 #include "FolderPalette.hpp"
@@ -183,19 +184,28 @@ float flowMidZ(const nxui::Vec3 q[4]) {
 struct CoverUv { float v[4]; };
 CoverUv coverCropUv(const nxui::Texture* tex, float faceAspect = 2.f / 3.f) {
     CoverUv uv{{0.f, 0.f, 1.f, 1.f}};
-    if (!tex || tex->width() <= 0 || tex->height() <= 0)
-        return uv;
-    const float texAspect = static_cast<float>(tex->width()) / static_cast<float>(tex->height());
-    if (texAspect > faceAspect * 1.01f) {
-        const float keep = faceAspect / texAspect;
-        uv.v[0] = 0.5f - keep * 0.5f;
-        uv.v[2] = 0.5f + keep * 0.5f;
-    } else if (texAspect < faceAspect * 0.99f) {
-        const float keep = texAspect / faceAspect;
-        uv.v[1] = 0.5f - keep * 0.5f;
-        uv.v[3] = 0.5f + keep * 0.5f;
-    }
+    if (!tex) return uv;
+    const artfit::Uv u = artfit::cropToFill(tex->width(), tex->height(), faceAspect);
+    for (int i = 0; i < 4; ++i) uv.v[i] = u.v[i];
     return uv;
+}
+
+// Sub-quad of a 2:3 face that holds `tex` at its own aspect ratio (the native
+// 256x256 icon fallback). Corners are TL, TR, BR, BL like every face here, and the
+// placement is symmetric about the face centre, so it is valid for the mirrored
+// reflection quads as well.
+void containedArtQuad(const nxui::Vec3 face[4], const nxui::Texture* tex, nxui::Vec3 out[4]) {
+    const artfit::Span sp = tex ? artfit::containInFace(tex->width(), tex->height())
+                                : artfit::Span{0.f, 0.f, 1.f, 1.f};
+    auto at = [&](float u, float v) {
+        const nxui::Vec3 top = face[0] + (face[1] - face[0]) * u;
+        const nxui::Vec3 bot = face[3] + (face[2] - face[3]) * u;
+        return top + (bot - top) * v;
+    };
+    out[0] = at(sp.u0, sp.v0);
+    out[1] = at(sp.u1, sp.v0);
+    out[2] = at(sp.u1, sp.v1);
+    out[3] = at(sp.u0, sp.v1);
 }
 
 } // namespace
@@ -2311,7 +2321,9 @@ void IconGrid::renderFlow(nxui::Renderer& ren) {
                             drawFolderQuad3D(ren, front, icon->folderPreview(), icon->folderPreviewCount(),
                                              icon->folderColorIndex(), artTint, 1.f, 1.f, false, kFlowStripsFront);
                         } else if (art && art->valid()) {
-                            ren.drawQuad3D(art, front, artTint, 1.f, 1.f, false, kFlowStripsFront);
+                            nxui::Vec3 artQuad[4];
+                            containedArtQuad(front, art, artQuad);   // square icon: no 2:3 stretch
+                            ren.drawQuad3D(art, artQuad, artTint, 1.f, 1.f, false, kFlowStripsFront);
                         }
                     }
                     break;
@@ -2324,7 +2336,9 @@ void IconGrid::renderFlow(nxui::Renderer& ren) {
                             drawFolderQuad3D(ren, back, icon->folderPreview(), icon->folderPreviewCount(),
                                              icon->folderColorIndex(), artTint, 1.f, 1.f, false, kFlowStripsFront);
                         } else if (art && art->valid()) {
-                            ren.drawQuad3D(art, back, artTint, 1.f, 1.f, false, kFlowStripsFront);
+                            nxui::Vec3 artQuad[4];
+                            containedArtQuad(back, art, artQuad);
+                            ren.drawQuad3D(art, artQuad, artTint, 1.f, 1.f, false, kFlowStripsFront);
                         }
                     }
                     break;
@@ -2384,7 +2398,9 @@ void IconGrid::renderFlow(nxui::Renderer& ren) {
                     drawFolderQuad3D(ren, m, icon->folderPreview(), icon->folderPreviewCount(),
                                      icon->folderColorIndex(), artTint, reflTop, 0.f, true, kFlowStripsRefl);
                 } else if (art && art->valid()) {
-                    ren.drawQuad3D(art, m, artTint, reflTop, 0.f, true, kFlowStripsRefl);
+                    nxui::Vec3 artQuad[4];
+                    containedArtQuad(m, art, artQuad);
+                    ren.drawQuad3D(art, artQuad, artTint, reflTop, 0.f, true, kFlowStripsRefl);
                 }
             } else if (f.which == 1 && showingBack) {
                 if (coverTex) {
@@ -2393,7 +2409,9 @@ void IconGrid::renderFlow(nxui::Renderer& ren) {
                     drawFolderQuad3D(ren, m, icon->folderPreview(), icon->folderPreviewCount(),
                                      icon->folderColorIndex(), artTint, reflTop, 0.f, true, kFlowStripsRefl);
                 } else if (art && art->valid()) {
-                    ren.drawQuad3D(art, m, artTint, reflTop, 0.f, true, kFlowStripsRefl);
+                    nxui::Vec3 artQuad[4];
+                    containedArtQuad(m, art, artQuad);
+                    ren.drawQuad3D(art, artQuad, artTint, reflTop, 0.f, true, kFlowStripsRefl);
                 }
             }
         }
@@ -2854,7 +2872,9 @@ void IconGrid::renderDeck(nxui::Renderer& ren) {
             drawFolderQuad3D(ren, quad, icon->folderPreview(), icon->folderPreviewCount(),
                              icon->folderColorIndex(), artTint, 1.f, 1.f, false, 8);
         } else if (icon->texture()) {
-            ren.drawQuad3D(icon->texture(), quad, artTint);
+            nxui::Vec3 artQuad[4];
+            containedArtQuad(quad, icon->texture(), artQuad);
+            ren.drawQuad3D(icon->texture(), artQuad, artTint);
         }
     }
 
@@ -3077,7 +3097,9 @@ void IconGrid::renderCover(nxui::Renderer& ren) {
             drawFolderQuad3D(ren, reflQuad, icon->folderPreview(), icon->folderPreviewCount(),
                              icon->folderColorIndex(), artTint, 0.35f * alpha, 0.0f, true);
         } else if (icon->texture()) {
-            ren.drawQuad3D(icon->texture(), reflQuad, artTint, 0.35f * alpha, 0.0f, true);
+            nxui::Vec3 artQuad[4];
+            containedArtQuad(reflQuad, icon->texture(), artQuad);
+            ren.drawQuad3D(icon->texture(), artQuad, artTint, 0.35f * alpha, 0.0f, true);
         }
 
         // Soft floor drop shadow
@@ -3107,7 +3129,9 @@ void IconGrid::renderCover(nxui::Renderer& ren) {
             drawFolderQuad3D(ren, quad, icon->folderPreview(), icon->folderPreviewCount(),
                              icon->folderColorIndex(), artTint, 1.f, 1.f, false);
         } else if (icon->texture()) {
-            ren.drawQuad3D(icon->texture(), quad, artTint);
+            nxui::Vec3 artQuad[4];
+            containedArtQuad(quad, icon->texture(), artQuad);
+            ren.drawQuad3D(icon->texture(), artQuad, artTint);
         }
     }
 
