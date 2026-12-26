@@ -103,4 +103,17 @@ inline bool pendingStillOnlyBackgroundWork(bool pendingStillKept, bool forceRelo
     return pendingStillKept && !forceReload && !videoNeedsWork && !framesNeedWork;
 }
 
+// Shared ordering point for WaraWaraBackground::loadImageSequence: the first
+// frame must load before the previous background (including any pending
+// fallback still) is retired. A failed first frame leaves the pending fallback
+// intact so it can still publish.
+template <typename LoadFirstFrame, typename RetirePrevious>
+bool loadSequenceFirstFrame(LoadFirstFrame&& loadFirstFrame,
+                            RetirePrevious&& retirePrevious) {
+    if (!loadFirstFrame())
+        return false;
+    retirePrevious();
+    return true;
+}
+
 } // namespace switchu::startup

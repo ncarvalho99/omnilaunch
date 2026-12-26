@@ -2,6 +2,7 @@
 #include "core/DebugLog.hpp"
 #include "core/BackgroundThread.hpp"
 #include "WallpaperStillPolicy.hpp"
+#include "core/ThemeStartupDeferral.hpp"
 #include <nxui/Appearance.hpp>
 #include <algorithm>
 #include <chrono>
@@ -367,7 +368,6 @@ bool WaraWaraBackground::loadImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
                                            const std::vector<std::string>& paths,
                                            float fps) {
     m_arenaGpu = &gpu;
-    clearImage();
     if (paths.empty())
         return false;
 
@@ -432,7 +432,12 @@ bool WaraWaraBackground::loadImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
     // what a frame really costs once tiled -- 640x360 of BC1 is 115200 bytes of
     // data and 163840 bytes of image.
     nxui::Texture first;
-    if (!first.loadFromFile(gpu, ren, paths[0], 0)) {
+    // Load the first frame before retiring the previous background or a
+    // pending fallback still: an invalid first frame must not discard the
+    // fallback that can still publish.
+    if (!switchu::startup::loadSequenceFirstFrame(
+            [&] { return first.loadFromFile(gpu, ren, paths[0], 0); },
+            [&] { clearImage(); })) {
         DebugLog::log("[background] first frame failed to load (%s)", paths[0].c_str());
         return false;
     }
