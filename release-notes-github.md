@@ -9,7 +9,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 ## English
 
 ### Returning to HOME
-- **Menu restart loop fixed**: a graphics fault could make the menu restart repeatedly and enter Safe Mode right after start-up or when returning to HOME from a game or homebrew. The window glass effect looks the same as before.
+- **Menu restart loop fixed**: a graphics fault could make the menu restart repeatedly and enter Safe Mode right after start-up or when returning to HOME with homebrew suspended. The window glass effect looks the same as before.
 
 ### Installation, updates and recovery
 - **Full uninstall and clean reinstalls**: uninstalling removes the product's files and returns HOME to stock while leaving unrelated homebrew and user files alone. An interrupted removal is cancelled safely when the launcher is reinstalled or rewritten, so it cannot delete the new installation.
@@ -34,7 +34,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 ## Português
 
 ### Retorno ao HOME
-- **Reinícios repetidos do menu corrigidos**: uma falha gráfica podia fazer o menu reiniciar várias vezes e entrar no Modo de Segurança logo após ligar ou ao voltar para o HOME a partir de um jogo ou homebrew. O efeito de vidro das janelas continua igual.
+- **Reinícios repetidos do menu corrigidos**: uma falha gráfica podia fazer o menu reiniciar várias vezes e entrar no Modo de Segurança logo após ligar ou ao voltar para o HOME com um homebrew suspenso. O efeito de vidro das janelas continua igual.
 
 ### Instalação, atualizações e recuperação
 - **Desinstalação completa e reinstalação limpa**: desinstalar remove os arquivos do produto e devolve o HOME ao original, sem tocar em homebrews e arquivos pessoais não relacionados. Uma remoção interrompida é cancelada com segurança quando o launcher é reinstalado ou reescrito, então não pode apagar a nova instalação.
@@ -55,3 +55,17 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 
 ### Geral
 - **Identidade da versão**: o menu, o gerenciador e o pacote de atualização agora informam OmniLaunch 1.4.1.
+
+## Install or upgrade / Instalação ou atualização
+
+Back up your SD card, especially `config/OmniLaunch` and `atmosphere/contents/0100000000001000`. Download `OmniLaunch-1.4.1.zip`, compare its SHA-256 with `SHA256SUMS.txt`, power off, extract the archive to the SD card root, allow overwriting and boot Atmosphère. See the [installation guide](https://github.com/ncarvalho99/omnilaunch/blob/v1.4.1/INSTALLATION_UPGRADE_GUIDE.md).
+
+Faça backup do cartão SD, principalmente de `config/OmniLaunch` e `atmosphere/contents/0100000000001000`. Baixe `OmniLaunch-1.4.1.zip`, confira o SHA-256 com `SHA256SUMS.txt`, desligue o console, extraia na raiz do cartão, permita sobrescrever e inicie o Atmosphère. Veja o [guia de instalação](https://github.com/ncarvalho99/omnilaunch/blob/v1.4.1/INSTALLATION_UPGRADE_GUIDE.md).
+
+## Known limitations / Limitações conhecidas
+
+See / Veja: [KNOWN_LIMITATIONS.md](https://github.com/ncarvalho99/omnilaunch/blob/v1.4.1/KNOWN_LIMITATIONS.md).
+
+## Credits and licenses
+
+Thanks to PoloNX and SwitchU contributors, etonedemid (sLaunch), ad3333m and HomeNX / CardsNX contributors, Xortroll and uLaunch contributors, Atmosphère contributors, and the authors of all bundled libraries and assets. Components are licensed under GPLv3 and GPLv2; see [third-party notices](https://github.com/ncarvalho99/omnilaunch/blob/v1.4.1/THIRD_PARTY_NOTICES.md), [GPLv3](https://github.com/ncarvalho99/omnilaunch/blob/v1.4.1/LICENSE), and [GPLv2](https://github.com/ncarvalho99/omnilaunch/blob/v1.4.1/LICENSE-GPLv2.txt).

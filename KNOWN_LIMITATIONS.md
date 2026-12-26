@@ -11,4 +11,4 @@
 - **Online services** (metadata, artwork gallery, music downloads, Theme Shop) are provided on a best-effort basis and can be temporarily unavailable.
 - **Video wallpaper limits:** H.264, 1920x1080 or smaller, 60 fps or lower.
 
-- **Default audio.** Previous Wii U music and effects are not included. Fresh installations may be silent by default; existing files on an upgraded SD card are not removed by extracting the ZIP.
+- **Default audio.** Previous Wii U music and effects are not included. Fresh installations may be silent by default; on an upgraded SD card, 1.4.1 removes the original, unmodified Wii U recordings on its first start and keeps files you replaced.

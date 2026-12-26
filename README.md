@@ -428,7 +428,7 @@ xmake -j$(nproc)
 Community builds compile all launcher targets, layouts, and offline functionality. Features that require official request signing or official server credentials will not authenticate against official endpoints unless custom service endpoints and credentials are configured.
 
 ### Production Sysmodule Build
-If official credentials (`SWITCHU_CLIENT_KEY` / `OMNILAUNCH_AUTH_SECRET`) are configured in your build environment:
+If official credentials (`SWITCHU_CLIENT_KEY`) are configured in your build environment:
 ```bash
 xmake f -p cross -a aarch64 --toolchain=devkita64 -m release --homebrew=n --backend=deko3d
 xmake -j$(nproc)

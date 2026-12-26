@@ -9,7 +9,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 ## English
 
 ### Returning to HOME
-- **Menu restart loop fixed**: a graphics fault could make the menu restart repeatedly and enter Safe Mode right after start-up or when returning to HOME from a game or homebrew. The window glass effect looks the same as before.
+- **Menu restart loop fixed**: a graphics fault could make the menu restart repeatedly and enter Safe Mode right after start-up or when returning to HOME with homebrew suspended. The window glass effect looks the same as before.
 
 ### Installation, updates and recovery
 - **Full uninstall and clean reinstalls**: uninstalling removes the product's files and returns HOME to stock while leaving unrelated homebrew and user files alone. An interrupted removal is cancelled safely when the launcher is reinstalled or rewritten, so it cannot delete the new installation.
@@ -34,7 +34,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 ## Português
 
 ### Retorno ao HOME
-- **Reinícios repetidos do menu corrigidos**: uma falha gráfica podia fazer o menu reiniciar várias vezes e entrar no Modo de Segurança logo após ligar ou ao voltar para o HOME a partir de um jogo ou homebrew. O efeito de vidro das janelas continua igual.
+- **Reinícios repetidos do menu corrigidos**: uma falha gráfica podia fazer o menu reiniciar várias vezes e entrar no Modo de Segurança logo após ligar ou ao voltar para o HOME com um homebrew suspenso. O efeito de vidro das janelas continua igual.
 
 ### Instalação, atualizações e recuperação
 - **Desinstalação completa e reinstalação limpa**: desinstalar remove os arquivos do produto e devolve o HOME ao original, sem tocar em homebrews e arquivos pessoais não relacionados. Uma remoção interrompida é cancelada com segurança quando o launcher é reinstalado ou reescrito, então não pode apagar a nova instalação.
