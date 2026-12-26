@@ -3071,7 +3071,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             forceResourceReload,
             m_loadedBackgroundImagePath != desiredBackgroundImagePath,
             m_backgroundImageLoaded != wantsBackgroundImage,
-            !desiredBackgroundImagePath.empty(),
+            desiredPosterIsStill,
             wantsVideo,
             framesWorkNeeded, videoWorkNeeded, sameVideoPosterFailure);
 
@@ -3251,7 +3251,9 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             bool imageLoaded = false;
             bool posterRequestPending = false;
             bool videoRequestHandled = false;
-            std::string posterPath = desiredBackgroundImagePath;
+            const bool posterIsStill = desiredPosterIsStill;
+            std::string posterPath = switchu::startup::posterStillPathForApply(
+                desiredPosterIsStill, desiredBackgroundImagePath);
             if (wantsVideo) {
                 m_themeVideoExpected = true;
                 m_themeVideoExpectedPath = backgroundVideoPath;
@@ -3304,8 +3306,6 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 }
                 // Track the poster outcome for the frame-sequence fallback. A
                 // deferred poster's real outcome arrives via its completion.
-                const bool posterIsStill = !posterPath.empty() &&
-                                           !switchu::video::isVideoPath(posterPath);
                 m_themeVideoPosterExpected = posterIsStill;
                 m_themeVideoPosterPath = posterIsStill ? posterPath : std::string();
                 if (!posterIsStill) {
@@ -3431,8 +3431,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             if (wantsVideo) {
                 m_themeVideoExpected = true;
                 m_themeVideoExpectedPath = backgroundVideoPath;
-                const bool posterIsStill = !desiredBackgroundImagePath.empty() &&
-                    !switchu::video::isVideoPath(desiredBackgroundImagePath);
+                const bool posterIsStill = desiredPosterIsStill;
                 if (switchu::startup::videoWithoutPosterMustClearStill(
                         wantsVideo, posterIsStill)) {
                     m_background->clearStillImage();

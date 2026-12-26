@@ -269,6 +269,13 @@ inline bool videoWithoutPosterMustClearStill(bool videoExpected, bool posterExpe
     return videoExpected && !posterExpected;
 }
 
+// Only an actual still/poster may be loaded as a poster. When imagePath itself
+// names the video, that selected path must not be requested/loaded as an image.
+inline std::string posterStillPathForApply(bool desiredPosterIsStill,
+                                           const std::string& desiredPath) {
+    return desiredPosterIsStill ? desiredPath : std::string();
+}
+
 // Whether a video failure is terminal under the widget's retry budget: no
 // active path to retry, or all three recovery attempts are used. Used for both
 // asynchronous worker failures and synchronous open() failures.
