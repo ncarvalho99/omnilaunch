@@ -464,6 +464,36 @@ target("SwitchU")
 
     before_build(function(target)
         generate_legacy_client_key_header(os, io, path, raise)
+
+        -- Proprietary Wii U recordings are excluded from every distribution. The
+        -- sysmodule package drops them after install (tools/build-inside.sh); a
+        -- homebrew .nro embeds romfs at link time, so this build uses a staged
+        -- copy instead. It lives in the single before_build hook because xmake
+        -- keeps one hook per target: a second call would replace the client-key
+        -- and eSpeak generation above. shaders are skipped so the rule's freshly
+        -- compiled .dksh is never replaced by the committed ones.
+        if has_config("homebrew") then
+            local romfs_src = path.join(os.projectdir(), "romfs")
+            local romfs_dst = path.join(os.projectdir(), "build", "homebrew-romfs")
+            os.mkdir(romfs_dst)
+            for _, entry in ipairs(os.dirs(path.join(romfs_src, "*"))) do
+                local name = path.basename(entry)
+                if name ~= "sounds" and name ~= "shaders" then
+                    os.cp(entry, romfs_dst)
+                end
+            end
+            os.mkdir(path.join(romfs_dst, "sounds"))
+            for _, entry in ipairs(os.dirs(path.join(romfs_src, "sounds", "*"))) do
+                local name = path.basename(entry)
+                if name ~= "wiiu" then
+                    os.cp(entry, path.join(romfs_dst, "sounds"))
+                end
+            end
+            for _, entry in ipairs(os.files(path.join(romfs_src, "*"))) do
+                os.cp(entry, romfs_dst)
+            end
+        end
+
         local source_dir = path.join(os.projectdir(), "lib/espeak-ng")
         local build_dir = path.join(os.projectdir(), "build/espeak-ng-native")
         local data_dir = path.join(build_dir, "espeak-ng-data")
@@ -494,34 +524,6 @@ target("SwitchU")
 
     if has_config("homebrew") then
         add_defines("SWITCHU_HOMEBREW")
-        -- Proprietary Wii U recordings are excluded from every distribution. The
-        -- sysmodule package drops them after install (tools/build-inside.sh); a
-        -- homebrew .nro embeds romfs at link time, so they are staged out of a
-        -- build-only copy instead. The copy runs in before_build, which is the
-        -- first phase whose sandbox allows writing, and it is registered after
-        -- the switch rule's own hook so the rule's compiled .dksh (written into
-        -- this same tree) is left untouched.
-        before_build(function(target)
-            local romfs_src = path.join(os.projectdir(), "romfs")
-            local romfs_dst = path.join(os.projectdir(), "build", "homebrew-romfs")
-            os.mkdir(romfs_dst)
-            for _, entry in ipairs(os.dirs(path.join(romfs_src, "*"))) do
-                local name = path.basename(entry)
-                if name ~= "sounds" and name ~= "shaders" then
-                    os.cp(entry, romfs_dst)
-                end
-            end
-            os.mkdir(path.join(romfs_dst, "sounds"))
-            for _, entry in ipairs(os.dirs(path.join(romfs_src, "sounds", "*"))) do
-                local name = path.basename(entry)
-                if name ~= "wiiu" then
-                    os.cp(entry, path.join(romfs_dst, "sounds"))
-                end
-            end
-            for _, entry in ipairs(os.files(path.join(romfs_src, "*"))) do
-                os.cp(entry, romfs_dst)
-            end
-        end)
         set_values("switch.name",    "OmniLaunch")
         set_values("switch.author",  "ncarvalho99")
         set_values("switch.version", version)
