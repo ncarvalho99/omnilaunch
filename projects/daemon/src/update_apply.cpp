@@ -97,14 +97,14 @@ bool backupPending() {
     return switchu::install_txn::pending(switchu::install_txn::kUpdateBackupRoot);
 }
 
-bool acceptUpdate() {
+bool acceptUpdate(const std::string& backupRoot, const std::string& cardRoot) {
     installSyncHook();
-    if (!backupPending())
+    if (!switchu::install_txn::pending(backupRoot))
         return true;
     // Acceptance is recorded before any deletion. From here rollback is disarmed
     // even if the cleanup below fails, and the surviving A record is what lets
     // the next boot finish that cleanup instead of restoring old files.
-    if (!switchu::install_txn::accept(switchu::install_txn::kUpdateBackupRoot)) {
+    if (!switchu::install_txn::accept(backupRoot)) {
         switchu::FileLog::log("[update] could not record acceptance; backup kept, rollback still armed");
         switchu::commitSdCard("update accept failed");
         return false;
@@ -112,8 +112,8 @@ bool acceptUpdate() {
     // A is durable: drop the backup and journal now, then sweep. The sweep has
     // its own marker, so a failure here is retried at the next boot without
     // keeping an accepted journal that a later update could append to.
-    const bool backupDropped = switchu::install_txn::resumeCleanup(switchu::install_txn::kUpdateBackupRoot);
-    const bool cleaned = cleanObsoleteRuntimeAssets(kCardRoot);
+    const bool backupDropped = switchu::install_txn::resumeCleanup(backupRoot);
+    const bool cleaned = cleanObsoleteRuntimeAssets(cardRoot);
     if (!backupDropped)
         switchu::FileLog::log("[update] accepted backup still present; rollback stays disarmed");
     switchu::FileLog::log("[update] new version healthy; rollback disarmed; retired-asset cleanup %s",

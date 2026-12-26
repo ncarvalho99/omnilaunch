@@ -28,7 +28,11 @@ bool backupPending();
 // The new menu proved healthy: drop the backup and finish the post-acceptance
 // cleanup. False when the cleanup could not complete; the acceptance record is
 // already durable, so rollback stays disarmed and the next boot retries.
-bool acceptUpdate();
+//
+// The roots exist so the host suite drives this function itself against a fixture
+// tree; the daemon calls it with the defaults.
+bool acceptUpdate(const std::string& backupRoot = switchu::install_txn::kUpdateBackupRoot,
+                  const std::string& cardRoot = "sdmc:/");
 
 // Retired-asset removal is recorded as product state, so it runs once per
 // installation rather than re-hashing the same files at every boot.

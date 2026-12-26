@@ -134,13 +134,19 @@ void stageVerified(const UpdateClient::Release& release,
     daemonOnly.onlyRoots = {"atmosphere/"};
     themeshop::ZipExtractResult daemonApply;
     // An earlier pass or rollback that was cut short is the daemon's to resolve
-    // at boot; this thread never undoes or builds on it.
-    const bool blocked = switchu::install_txn::interrupted(switchu::install_txn::kUpdateBackupRoot);
-    const bool journalOk = !blocked && daemonTxn.begin();
+    // at boot; this thread never undoes or builds on it. An *accepted* journal is
+    // a different state: the previous update is committed and only its cleanup is
+    // pending, which the daemon also finishes at boot. Saying "could not open the
+    // rollback journal" for either of those described the wrong thing.
+    const bool interruptedPass = switchu::install_txn::interrupted(switchu::install_txn::kUpdateBackupRoot);
+    const bool acceptedPending = !interruptedPass &&
+                                 switchu::install_txn::accepted(switchu::install_txn::kUpdateBackupRoot);
+    const bool journalOk = !interruptedPass && !acceptedPending && daemonTxn.begin();
     if (!journalOk) {
         daemonApply.success = false;
-        daemonApply.error = blocked ? "an earlier update pass is waiting for recovery"
-                                    : "could not open the rollback journal";
+        daemonApply.error = interruptedPass ? "an earlier update pass is waiting for recovery"
+                          : acceptedPending  ? "the previous update was accepted and its cleanup is still pending"
+                                             : "could not open the rollback journal";
     } else {
         daemonOnly.txn = &daemonTxn;
         daemonApply = themeshop::extractZipFile(kUpdateArchive, kCardRoot, {}, daemonOnly);
