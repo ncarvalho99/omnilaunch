@@ -3073,12 +3073,11 @@ void WiiUMenuApp::invalidateGameArtworkTextures(const std::vector<std::uint64_t>
         return std::find(ids.begin(), ids.end(), id) != ids.end();
     };
     // A decode that read the files before the scrape finished must not publish.
-    // The cancel takes only the job mutex, never TitleGuard, and waits for any
+    // The cancel takes only the gate mutex, never TitleGuard, and waits for any
     // publication already holding it.
     if (m_gameArtworkDecode && has(m_gameArtworkDecode->titleId)) {
         const auto decode = m_gameArtworkDecode;
-        std::lock_guard<std::mutex> lk(decode->commitMutex);
-        decode->cancelled.store(true);
+        decode->publicationGate.cancel();
     }
     if (m_gameArtworkReady && has(m_gameArtworkReady->titleId)) {
         m_gameArtworkReady.reset();
@@ -3985,8 +3984,7 @@ void WiiUMenuApp::ensureRecentWidgetAssets(std::uint64_t titleId) {
         m_appLayoutMode == AppLayoutMode::Xmb || isCarouselLayout() || isListLayout()) return;
     if (m_recentWidgetAssetDecode) {
         const auto decode = m_recentWidgetAssetDecode;
-        std::lock_guard<std::mutex> lk(decode->commitMutex);
-        decode->cancelled.store(true);
+        decode->publicationGate.cancel();
     }
     m_recentWidgetAssetTitleId = titleId;
     const std::string heroPath = SteamGridDbManager::heroPath(titleId);
@@ -4005,44 +4003,39 @@ void WiiUMenuApp::ensureRecentWidgetAssets(std::uint64_t titleId) {
     // stamp the disk cache -- and with per-staging temporaries it can no longer
     // publish or remove another job's staged bytes either.
     //
-    // A cancel sets cancelled under commitMutex. The cancel
-    // cannot return while this section holds that mutex, and once it returns
-    // cancelled is true, so this job never publishes again. Lock order is always
-    // TitleGuard then commitMutex; the UI takes only commitMutex, so no cycle
-    // exists. The UI wait is the critical section after commitMutex: the
-    // binding-generation read (metadata mutex) and publishSidecar (source stat,
-    // cache remove/rename, temporary cleanup on failure). That is the scope of
-    // work, not a wall-clock guarantee; publish telemetry runs after this commit
-    // section returns, outside both locks.
+    // The widget job uses the shared publication gate. The
+    // gate serializes cancel() with commit(): commit takes TitleGuard then the
+    // gate mutex, re-checks cancellation and the binding generation, and
+    // publishes under both; cancel takes only the gate mutex. Lock order is
+    // always TitleGuard then gate mutex; the UI takes only the gate mutex, so no
+    // cycle exists. The UI wait is the critical section after the gate mutex:
+    // the binding-generation read (metadata mutex), publishSidecar (source
+    // stat, cache remove/rename, temporary cleanup on failure) and its report
+    // collection. That is the scope of work, not a wall-clock guarantee; publish
+    // telemetry runs after the commit section returns, outside both locks.
     const steamgriddb::artwork::CommitSection commitSection =
         [state, titleId, bindingGeneration](
             const steamgriddb::artwork::PublishAction& publish) {
-            if (state->cancelled.load()) return false;
-            SteamGridDbManager::TitleGuard titleGuard(titleId);
-            std::lock_guard<std::mutex> lk(state->commitMutex);
-            if (state->cancelled.load()) return false;
-            if (SteamGridDbManager::currentBindingGeneration(titleId) != bindingGeneration)
-                return false;
-            return publish();
+            return state->publicationGate.commit(titleId, bindingGeneration, publish);
         };
     m_recentWidgetAssetFuture = m_threadPool.submit(
         [state, heroPath, logoPath, titleId, commitSection]() {
             const auto started = std::chrono::steady_clock::now();
             std::error_code error;
             if (std::filesystem::is_regular_file(heroPath, error) &&
-                !state->cancelled.load()) {
+                !state->publicationGate.cancelled()) {
                 state->hero = steamgriddb::artwork::decode(heroPath, 640, 360, true,
                                                            commitSection);
             }
             error.clear();
             if (std::filesystem::is_regular_file(logoPath, error) &&
-                !state->cancelled.load()) {
+                !state->publicationGate.cancelled()) {
                 state->logo = steamgriddb::artwork::decode(logoPath, 384, 192, false,
                                                            commitSection);
             }
-            if (!state->cancelled.load()) {
+            if (!state->publicationGate.cancelled()) {
                 const auto iconData = AppListLoader::loadIconData(titleId);
-                if (!state->cancelled.load())
+                if (!state->publicationGate.cancelled())
                     state->icon = IconStreamer::decodeIconData(iconData);
             }
             state->elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -4079,7 +4072,7 @@ void WiiUMenuApp::pollRecentWidgetAssets() {
         try {
             m_recentWidgetAssetFuture.get();
             auto decoded = std::move(m_recentWidgetAssetDecode);
-            if (decoded && !decoded->cancelled.load() &&
+            if (decoded && !decoded->publicationGate.cancelled() &&
                 decoded->titleId == m_recentWidgetAssetTitleId) {
                 DebugLog::log(
                     "[widget-recent-assets] decoded title=0x%016lX hero=%zu logo=%zu icon=%zu in %ldms",
@@ -4163,7 +4156,7 @@ void WiiUMenuApp::ensureGameArtwork(std::uint64_t titleId) {
     if (m_gameArtworkDecode) {
         request.decodeActive = true;
         request.decodeTitle = m_gameArtworkDecode->titleId;
-        request.decodeCancelled = m_gameArtworkDecode->cancelled.load();
+        request.decodeCancelled = m_gameArtworkDecode->publicationGate.cancelled();
     }
     if (m_gameArtworkReady) {
         request.readyActive = true;
@@ -4198,49 +4191,42 @@ void WiiUMenuApp::startNextGameArtworkDecode() {
     // never reach the disk cache.
     //
     // The cancelled check and the publish are serialized by
-    // commitMutex. The cancel site holds only that mutex; this section takes
-    // TitleGuard first and commitMutex second, and no path takes them in the
-    // opposite order. A cancel that returns therefore guarantees this job can
-    // no longer publish. The UI wait is the critical section after commitMutex:
-    // the binding-generation read (metadata mutex) and publishSidecar (source
-    // stat, cache remove/rename, temporary cleanup on failure). That is the
-    // scope of work, not a wall-clock guarantee; publish telemetry runs after
-    // this commit section returns, outside both locks.
+    // the shared publication gate. commit takes TitleGuard first and the gate
+    // mutex second; cancel takes only the gate mutex, and no path takes them in
+    // the opposite order. A cancel that returns therefore guarantees this job
+    // can no longer publish. The UI wait is the critical section after the gate
+    // mutex: the binding-generation read (metadata mutex), publishSidecar
+    // (source stat, cache remove/rename, temporary cleanup on failure) and its
+    // report collection. That is the scope of work, not a wall-clock guarantee;
+    // publish telemetry runs after the commit section returns, outside both
+    // locks.
     const steamgriddb::artwork::CommitSection commitSection =
         [state, titleId](const steamgriddb::artwork::PublishAction& publish) {
-            if (state->cancelled.load()) return false;
-            SteamGridDbManager::TitleGuard titleGuard(titleId);
-            std::lock_guard<std::mutex> lk(state->commitMutex);
-            if (state->cancelled.load()) return false;
-            if (SteamGridDbManager::currentBindingGeneration(titleId) !=
-                state->bindingGeneration) {
-                return false;
-            }
-            return publish();
+            return state->publicationGate.commit(titleId, state->bindingGeneration, publish);
         };
     m_gameArtworkFuture = m_threadPool.submit([state, heroPath, logoPath, iconPath, titleId,
                                                commitSection]() {
         const auto started = std::chrono::steady_clock::now();
         std::error_code error;
         if (std::filesystem::is_regular_file(heroPath, error) &&
-            !state->cancelled.load()) {
+            !state->publicationGate.cancelled()) {
             state->hero = steamgriddb::artwork::decode(heroPath, 640, 360, true,
                                                        commitSection);
         }
         error.clear();
         if (std::filesystem::is_regular_file(logoPath, error) &&
-            !state->cancelled.load()) {
+            !state->publicationGate.cancelled()) {
             state->logo = steamgriddb::artwork::decode(logoPath, 384, 192, false,
                                                        commitSection);
         }
         error.clear();
         if (std::filesystem::is_regular_file(iconPath, error) &&
-            !state->cancelled.load()) {
+            !state->publicationGate.cancelled()) {
             state->icon = steamgriddb::artwork::decode(iconPath, 512, 512, true,
                                                        commitSection);
-        } else if (!state->cancelled.load()) {
+        } else if (!state->publicationGate.cancelled()) {
             const auto iconData = AppListLoader::loadIconData(titleId);
-            if (!iconData.empty() && !state->cancelled.load()) {
+            if (!iconData.empty() && !state->publicationGate.cancelled()) {
                 int w = 0, h = 0, ch = 0;
                 stbi_uc* raw = stbi_load_from_memory(iconData.data(), (int)iconData.size(), &w, &h, &ch, 4);
                 if (raw && w > 0 && h > 0) {
@@ -4294,7 +4280,7 @@ void WiiUMenuApp::pollGameArtworkAssets() {
             // The ledger decides the outcome: a cancelled decode never publishes,
             // and a title requested again while it was cancelled is decoded again.
             const auto completion = decoded
-                ? m_gameArtworkRequests.finish(decoded->titleId, decoded->cancelled.load())
+                ? m_gameArtworkRequests.finish(decoded->titleId, decoded->publicationGate.cancelled())
                 : switchu::menu::game_art::RequestLedger::Completion{};
             if (completion.requeue) {
                 DebugLog::log("[game-artwork] requeue tid=%016llX reason=cancelled-in-flight",
@@ -4958,11 +4944,7 @@ void WiiUMenuApp::syncWidgetPageAssets() {
     if (m_gameArtworkDecode &&
         !currentGameArtwork.count(m_gameArtworkDecode->titleId)) {
         const auto decode = m_gameArtworkDecode;
-        bool wasCancelled = false;
-        {
-            std::lock_guard<std::mutex> lk(decode->commitMutex);
-            wasCancelled = decode->cancelled.exchange(true);
-        }
+        const bool wasCancelled = decode->publicationGate.cancel();
         if (!wasCancelled) {
             DebugLog::log("[game-artwork] cancelled tid=%016llX",
                           static_cast<unsigned long long>(decode->titleId));
