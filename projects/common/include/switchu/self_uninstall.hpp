@@ -1,5 +1,11 @@
 #pragma once
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <string>
+#include <sys/stat.h>
+
+#include <switchu/sha256.hpp>
 
 namespace switchu::self_uninstall {
 
@@ -20,8 +26,35 @@ inline constexpr const char* kRelRequestTemporary = "config/OmniLaunch/uninstall
 inline constexpr const char* kRelJournal = "atmosphere/contents/0100000000001000/uninstall.journal";
 inline constexpr const char* kRelResidualReport = "OmniLaunch-uninstall-residual.txt";
 inline constexpr char kJournalMagic[] = "OmniLaunch uninstall journal v1\n";
+// v2 binds the journal to one installation; v1 only carried a build id, which is
+// not an identity, so a v1 journal is adjudicated inert instead of resumed.
+inline constexpr char kJournalMagicV2[] = "OmniLaunch uninstall journal v2\n";
 
+// The v1 request is a fixed body any card can hold, so it can be replayed by an
+// old version and says nothing about which installation asked. v2 carries the
+// identity of the installation that asked for removal.
 inline constexpr char kRequestContents[] = "OmniLaunch self-uninstall request v1\n";
+inline constexpr char kRequestHeaderV2[] = "OmniLaunch self-uninstall request v2\n";
+inline constexpr const char* kBrkPrefix = "brk=";
+
+// State that was adjudicated inert is moved aside, never deleted, so the
+// diagnostic survives and no version can read it as an active marker again.
+inline constexpr const char* kRelJournalStale = "atmosphere/contents/0100000000001000/uninstall.journal.stale";
+inline constexpr const char* kRelRequestUnresolved = "config/OmniLaunch/uninstall/request.unresolved";
+
+// The daemon override binary is the installation identity: every request and
+// journal records the size, SHA-256 and modification time of exactly this file.
+// It is chosen because it survives every attempt — the purge keeps the cleanup
+// authority until the terminal step — so a retry can still prove which
+// installation the transaction belongs to, while any reinstall, overlay or
+// downgrade changes at least one of the three values.
+inline constexpr const char* kRelIdentity = "atmosphere/contents/0100000000001000/exefs.nsp";
+inline constexpr const char* kIdentityFile = "sdmc:/atmosphere/contents/0100000000001000/exefs.nsp";
+inline constexpr const char* kRelMenuMain = "switch/OmniLaunch/bin/menu/main";
+inline constexpr const char* kMenuMain = "sdmc:/switch/OmniLaunch/bin/menu/main";
+// Written once a retired-asset sweep has completed, so a boot does not re-hash
+// the same surviving user files forever. A config purge removes it with the rest.
+inline constexpr const char* kRelObsoleteMarker = "config/OmniLaunch/state/obsolete-cleanup";
 
 // Target relative paths for complete self-uninstall:
 // 1. Atmosphère overrides
@@ -94,5 +127,85 @@ inline constexpr const char* kHbmenuBackup = "sdmc:/hbmenu.nro.omnilaunch-origin
 inline constexpr const char* kHbmenuParked = "sdmc:/hbmenu.nro.omnilaunch-loader";
 inline constexpr const char* kLoaderNro = "sdmc:/switch/OmniLaunch/bin/loader.nro";
 inline constexpr const char* kStandaloneLoaderNro = "sdmc:/switch/OmniLaunch-Loader/OmniLaunch-Loader.nro";
+
+inline constexpr const char* kJournalStale = "sdmc:/atmosphere/contents/0100000000001000/uninstall.journal.stale";
+inline constexpr const char* kRequestUnresolved = "sdmc:/config/OmniLaunch/uninstall/request.unresolved";
+inline constexpr const char* kObsoleteMarker = "sdmc:/config/OmniLaunch/state/obsolete-cleanup";
+
+// One installation, as far as removal is concerned. valid() is the only
+// admission test: a partial identity is never authority.
+struct Identity {
+    std::uint64_t size = 0;
+    std::string sha256;
+    std::int64_t mtime = 0;
+    bool valid() const { return size != 0 && sha256.size() == 64 && mtime != 0; }
+    bool operator==(const Identity& other) const {
+        return size == other.size && sha256 == other.sha256 && mtime == other.mtime;
+    }
+    std::string text() const { return std::to_string(size) + " " + sha256 + " " + std::to_string(mtime); }
+};
+
+inline bool parseIdentity(const std::string& text, Identity& out) {
+    const std::size_t first = text.find(' ');
+    if (first == std::string::npos) return false;
+    const std::size_t second = text.find(' ', first + 1);
+    if (second == std::string::npos) return false;
+    if (text.find(' ', second + 1) != std::string::npos) return false;
+    const std::string sizeText = text.substr(0, first);
+    const std::string hashText = text.substr(first + 1, second - first - 1);
+    const std::string mtimeText = text.substr(second + 1);
+    if (sizeText.empty() || hashText.size() != 64 || mtimeText.empty()) return false;
+    for (char c : sizeText) { if (c < '0' || c > '9') return false; }
+    for (char c : hashText) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+    }
+    for (char c : mtimeText) { if (!((c >= '0' && c <= '9') || c == '-')) return false; }
+    Identity parsed{};
+    parsed.size = static_cast<std::uint64_t>(std::strtoull(sizeText.c_str(), nullptr, 10));
+    parsed.sha256 = hashText;
+    for (auto& c : parsed.sha256) { if (c >= 'A' && c <= 'F') c = static_cast<char>(c + 32); }
+    parsed.mtime = static_cast<std::int64_t>(std::strtoll(mtimeText.c_str(), nullptr, 10));
+    if (!parsed.valid()) return false;
+    out = parsed;
+    return true;
+}
+
+// Reads the identity of the file at `path`, or fails when it is missing, not a
+// regular file or unreadable: an unreadable binary proves no ownership.
+inline bool readIdentity(const std::string& path, Identity& out) {
+    struct stat info {};
+    if (stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return false;
+    std::string digest;
+    std::uint64_t size = 0;
+    if (!switchu::sha256::fileDigest(path, &digest, &size)) return false;
+    Identity read{};
+    read.size = size;
+    read.sha256 = digest;
+    read.mtime = static_cast<std::int64_t>(info.st_mtime);
+    if (!read.valid()) return false;
+    out = read;
+    return true;
+}
+
+inline std::string requestBody(const Identity& identity) {
+    return std::string(kRequestHeaderV2) + kBrkPrefix + identity.text() + "\n";
+}
+
+// Accepts exactly the v2 body. Anything else is not a v2 request; the caller
+// decides separately whether it is a legacy marker.
+inline bool parseRequestBody(const std::string& body, Identity& out) {
+    const std::string header = kRequestHeaderV2;
+    if (body.size() <= header.size() || body.compare(0, header.size(), header) != 0) return false;
+    const std::string rest = body.substr(header.size());
+    if (rest.size() <= std::strlen(kBrkPrefix) + 1) return false;
+    if (rest.compare(0, std::strlen(kBrkPrefix), kBrkPrefix) != 0) return false;
+    if (rest.back() != '\n') return false;
+    const std::string value = rest.substr(std::strlen(kBrkPrefix), rest.size() - std::strlen(kBrkPrefix) - 1);
+    if (value.find('\n') != std::string::npos) return false;
+    Identity parsed{};
+    if (!parseIdentity(value, parsed)) return false;
+    out = parsed;
+    return true;
+}
 
 } // namespace switchu::self_uninstall

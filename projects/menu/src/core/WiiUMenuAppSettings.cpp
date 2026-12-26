@@ -67,13 +67,25 @@ bool stageSelfUninstallRequest() {
     // flushed. The daemon ignores a missing request, so a power loss cannot
     // turn a partial write into an uninstall request. Commit it before rename:
     // FAT has no atomic rename durability guarantee across sudden power loss.
+    // Bind the request to the installation it was asked from. A fixed body says
+    // nothing about which install wants removal, so any card could replay it,
+    // and a same-version overlay could inherit an interrupted transaction; the
+    // daemon binary is the boundary that distinguishes them, and it outlives
+    // every purge attempt. When it cannot be read there is no safe request to
+    // stage: fail before the reboot request instead of leaving an ambiguous
+    // marker behind.
+    switchu::self_uninstall::Identity identity{};
+    if (!switchu::self_uninstall::readIdentity(uninstall::kIdentityFile, identity)) {
+        DebugLog::log("[uninstall] cannot identify the installed daemon; refusing to stage");
+        return false;
+    }
+    const std::string body = uninstall::requestBody(identity);
+
     std::remove(uninstall::kRequestTemporary);
     std::FILE* request = std::fopen(uninstall::kRequestTemporary, "wb");
     if (!request)
         return false;
-    const bool wrote = std::fwrite(uninstall::kRequestContents, 1,
-                                   sizeof(uninstall::kRequestContents) - 1, request)
-                       == sizeof(uninstall::kRequestContents) - 1;
+    const bool wrote = std::fwrite(body.data(), 1, body.size(), request) == body.size();
     const bool closed = std::fclose(request) == 0;
     if (!wrote || !closed) {
         std::remove(uninstall::kRequestTemporary);

@@ -3253,21 +3253,31 @@ int main(int argc, char* argv[]) {
     // request that cannot be applied blocks staged updates so they cannot
     // restore its qlaunch override behind the player's back.
     const auto uninstallResult = switchu::daemon::self_uninstall::applyStagedRequest();
-    if (uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Applied ||
-        uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::AppliedWithResiduals) {
+    if (switchu::daemon::self_uninstall::shouldRebootAfter(uninstallResult)) {
+        if (uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Pending)
+            switchu::FileLog::log("[uninstall] retry pending; rebooting to complete purge");
+        else
+            switchu::FileLog::log("[uninstall] %s; rebooting",
+                                  switchu::daemon::self_uninstall::resultName(uninstallResult));
         switchu::FileLog::flush();
-        requestPowerStateChange("self-uninstall applied", true);
+        requestPowerStateChange("self-uninstall", true);
         while (true)
             svcSleepThread(100'000'000ULL);
         return 0;
     }
-    if (uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Pending) {
-        switchu::FileLog::log("[uninstall] retry pending; rebooting to complete purge");
+    // A request that could not be adjudicated or completed must not be papered
+    // over by the rest of the boot: no reboot into the same operation, and no
+    // staged update either, because that update would restore the override the
+    // player asked to remove. The diagnostic and the preserved state stay on the
+    // card for the next boot or for manual recovery.
+    const bool uninstallUnresolved =
+        uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Blocked ||
+        uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Abandoned ||
+        uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Stale;
+    if (uninstallUnresolved) {
+        switchu::FileLog::log("[uninstall] removal unresolved (%s); continuing the boot without destructive work",
+                              switchu::daemon::self_uninstall::resultName(uninstallResult));
         switchu::FileLog::flush();
-        requestPowerStateChange("self-uninstall retry", true);
-        while (true)
-            svcSleepThread(100'000'000ULL);
-        return 0;
     }
 
     // Before the menu exists, so nothing it would replace is open. Never apply
@@ -3282,7 +3292,7 @@ int main(int argc, char* argv[]) {
     // daemon-side fix in an update looked as though it had not shipped, and a
     // command the two disagreed about had nothing to catch it. The staging is
     // already cleared and committed by now, so this boots straight through.
-    if (switchu::daemon::update::applyStagedUpdate()) {
+    if (!uninstallUnresolved && switchu::daemon::update::applyStagedUpdate()) {
         switchu::daemon::mem::snapshot("update");
         switchu::FileLog::log("[update] applied; rebooting so the new daemon runs");
         switchu::FileLog::flush();
