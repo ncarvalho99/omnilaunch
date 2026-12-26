@@ -125,7 +125,7 @@ target("nxui")
     end
 
     if is_mode("release") then
-        add_cxflags("-O3", "-flto=auto", "-ffast-math", {force = true})
+        add_cxflags("-O3", resolve_lto_flag(), "-ffast-math", {force = true})
     end
 target_end()
 
@@ -195,6 +195,17 @@ target("espeak-ng")
     add_defines('PATH_ESPEAK_DATA="romfs:/espeak-ng-data"')
     add_cflags("-fwrapv", "-fvisibility=hidden", {force = true})
 target_end()
+
+local function resolve_lto_flag()
+    local lto_jobs = tonumber(os.getenv("OMNILAUNCH_LTO_JOBS"))
+    if not lto_jobs or lto_jobs < 1 then
+        lto_jobs = tonumber(os.getenv("OMNILAUNCH_ADMITTED_CPUS"))
+    end
+    if lto_jobs and lto_jobs >= 1 then
+        return "-flto=" .. tostring(math.floor(lto_jobs))
+    end
+    return resolve_lto_flag()
+end
 
 local function resolve_admitted_jobs(option_jobs)
     local env_jobs = tonumber(os.getenv("OMNILAUNCH_ADMITTED_CPUS"))
@@ -280,7 +291,7 @@ target("haze")
     add_files("lib/haze/source/*.cpp")
     add_cxxflags("-frtti", "-fexceptions", {force = true})
     if is_mode("release") then
-        add_cxflags("-O3", "-flto=auto", {force = true})
+        add_cxflags("-O3", resolve_lto_flag(), {force = true})
     end
 target_end()
 
@@ -435,8 +446,8 @@ target("SwitchU")
     add_syslinks("nx", "mbedtls", "mbedcrypto")
 
     if is_mode("release") then
-        add_cxflags("-O3", "-flto=auto", "-ffast-math", {force = true})
-        add_ldflags("-flto=auto", {force = true})
+        add_cxflags("-O3", resolve_lto_flag(), "-ffast-math", {force = true})
+        add_ldflags(resolve_lto_flag(), {force = true})
         -- Keep the linked ELF symbolizable so ns_debug.sh can resolve
         -- addresses from atmosphere/crash_reports. mode.release would strip
         -- it, and it only applies its defaults when the target hasn't set
@@ -476,7 +487,7 @@ target("SwitchU")
             "-DSONIC_LIB=/usr/lib/libm.so",
             "-DSONIC_INC=/usr/include"
         })
-        os.vrunv("cmake", {"--build", build_dir, "--target", "data", "--parallel", tostring(resolve_admitted_jobs(nil))})
+        os.vrunv("cmake", {"--build", build_dir, "--target", "data", "--parallel", "1"})
 
         if not os.isfile(path.join(data_dir, "phondata")) or
            not os.isfile(path.join(data_dir, "fr_dict")) then
@@ -548,8 +559,8 @@ target("SwitchU-Manager")
     add_defines(version_define)
 
     if is_mode("release") then
-        add_cxflags("-O3", "-flto=auto", "-ffast-math", {force = true})
-        add_ldflags("-flto=auto", {force = true})
+        add_cxflags("-O3", resolve_lto_flag(), "-ffast-math", {force = true})
+        add_ldflags(resolve_lto_flag(), {force = true})
     end
 
     before_build(function(target)
@@ -683,8 +694,8 @@ target("switchu-daemon")
     add_syslinks("nx")
 
     if is_mode("release") then
-        add_cxflags("-O3", "-flto=auto", "-ffast-math", {force = true})
-        add_ldflags("-flto=auto", {force = true})
+        add_cxflags("-O3", resolve_lto_flag(), "-ffast-math", {force = true})
+        add_ldflags(resolve_lto_flag(), {force = true})
         -- See the note on the SwitchU target: keep the ELF symbolizable for
         -- crash report resolution without affecting the generated .nso.
         set_symbols("debug")

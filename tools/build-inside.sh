@@ -106,9 +106,14 @@ if [ "$VARIANT" = sysmodule ] && [ "$JOBS" -ge 4 ]; then
     if [ "$MAKE_JOBS" -ge "$JOBS" ]; then MAKE_JOBS=$((JOBS - 1)); fi
     if [ "$MAKE_JOBS" -lt 1 ]; then MAKE_JOBS=1; fi
     XMAKE_JOBS=$((JOBS - MAKE_JOBS + 1))
-    OMNILAUNCH_MAKE_JOBS="$MAKE_JOBS" xmake --root -j"$XMAKE_JOBS" || exit $?
+    LTO_JOBS=$((JOBS - MAKE_JOBS))
+    if [ "$LTO_JOBS" -lt 1 ]; then LTO_JOBS=1; fi
+    OMNILAUNCH_MAKE_JOBS="$MAKE_JOBS" OMNILAUNCH_LTO_JOBS="$LTO_JOBS" xmake --root -j"$XMAKE_JOBS" || exit $?
+elif [ "$VARIANT" = sysmodule ]; then
+    OMNILAUNCH_MAKE_JOBS="$JOBS" OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" atmosphere-stratosphere || exit $?
+    OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" || exit $?
 else
-    OMNILAUNCH_MAKE_JOBS="$JOBS" xmake --root -j"$JOBS" || exit $?
+    OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" || exit $?
 fi
 
 DIST="dist/$VARIANT/$MODE"
