@@ -312,7 +312,7 @@ ffmpeg -i input.mkv -an -c:v libx264 -preset slow -crf 22 -pix_fmt yuv420p -vf "
 
 ## Installation & Upgrades
 
-OmniLaunch 1.4.1 was verified on a Nintendo Switch running **firmware 23.5.0 with Atmosphère 1.12.2**.
+OmniLaunch 1.4.0 was verified on a Nintendo Switch running **firmware 23.5.0 with Atmosphère 1.12.2**.
 
 ### Recommended: In-App Automatic Updater
 For existing OmniLaunch installations, the built-in updater is the easiest and safest update path:

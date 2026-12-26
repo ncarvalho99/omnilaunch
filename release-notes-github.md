@@ -2,7 +2,7 @@
 
 Update for OmniLaunch 1.4.0.
 
-**Maintenance and Reliability Update.** Reworks uninstall, reinstall and interrupted updates so stale operations cannot replay over a new installation, improves artwork acquisition for Metro and Cards, keeps cancelled or stale artwork from replacing the right cover, and makes the updater reject packages that are not meant for distribution. Fresh installations start silent by default after the Wii U recordings were removed, and the updater now requires the published `sha256:` checksum format.
+**Maintenance and Reliability Update.** Reworks uninstall, reinstall and interrupted updates so stale operations cannot replay over a new installation, improves artwork acquisition for Metro and Cards, keeps cancelled or stale artwork from replacing the right cover, and makes the menu and Cards updater reject packages that are not meant for distribution. Fresh installations start silent by default after the Wii U recordings were removed, and update checks require the published `sha256:` checksum format.
 
 If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
 
@@ -14,11 +14,11 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 - **Safer retired audio cleanup**: updates remove the retired Wii U sound recordings only when they are the original unmodified files; custom replacements are preserved.
 
 ### Updates and package checks
-- **Non-distributable packages refused**: every updater path now rejects development or otherwise non-distributable packages before staging them.
-- **Explicit checksum format**: release checksums must use the published `sha256:<digest>` form.
+- **Non-distributable packages refused**: the menu and Cards updater now rejects development or otherwise non-distributable packages before staging them.
+- **Explicit checksum format**: update checks use the published `sha256:<digest>` form.
 
 ### Artwork
-- **Metro and Cards artwork**: expanding a Metro tile now requests artwork using the same title and size it displays, marked game ports also trigger artwork, and port artwork is shown in Metro and Cards.
+- **Metro and Cards artwork**: expanding a Metro tile now requests artwork using the same title and size it displays, and marked game ports now acquire artwork that appears in Metro and Cards.
 - **Correct artwork after cancellation**: cancelling a decode or editing a title's search input, platform or custom name now prevents the old job from publishing stale artwork; cache files are staged per job and only published when the title still matches.
 - **Less repeated work**: artwork already refreshed in a run is no longer decoded twice, and repeated decode failures retry a bounded number of times before falling back to the placeholder.
 
@@ -36,11 +36,11 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 - **Limpeza mais segura de áudios retirados**: atualizações removem as gravações de som do Wii U retiradas apenas quando são os arquivos originais sem modificação; substituições personalizadas são preservadas.
 
 ### Atualizações e pacotes
-- **Pacotes não distribuíveis recusados**: todos os caminhos do atualizador agora rejeitam pacotes de desenvolvimento ou de outra forma não distribuíveis antes de prepará-los.
-- **Formato de checksum explícito**: os checksums das versões devem usar a forma publicada `sha256:<resumo>`.
+- **Pacotes não distribuíveis recusados**: o atualizador do menu e do Cards agora recusa pacotes de desenvolvimento ou de outra forma não distribuíveis antes de prepará-los.
+- **Formato de checksum explícito**: as verificações de atualização usam a forma publicada `sha256:<resumo>`.
 
 ### Artes
-- **Artes no Metro e no Cards**: expandir um bloco do Metro agora busca arte usando o mesmo título e tamanho que ele exibe, ports de jogos marcados também disparam a busca de arte, e artes de ports aparecem no Metro e no Cards.
+- **Artes no Metro e no Cards**: expandir um bloco do Metro agora busca arte usando o mesmo título e tamanho que ele exibe, e ports de jogos marcados agora obtêm arte que aparece no Metro e no Cards.
 - **Arte correta após cancelamento**: cancelar uma decodificação ou editar a busca, a plataforma ou o nome personalizado de um título agora impede que o trabalho antigo publique arte desatualizada; arquivos de cache são preparados por trabalho e só são publicados quando o título ainda corresponde.
 - **Menos trabalho repetido**: artes já atualizadas em uma mesma execução não são decodificadas duas vezes, e falhas repetidas de decodificação tentam novamente um número limitado de vezes antes de usar a imagem substituta.
 
