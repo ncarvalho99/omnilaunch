@@ -139,9 +139,28 @@ export OMNILAUNCH_CCACHE_PROFILE="cross-aarch64-${XMAKE_MODE}"
 # metadata without touching a shared persistent cache volume.
 if [ -d /root/.xmake ] && [ ! -w /root/.xmake ]; then
     rm -rf /tmp/job-xmake-global && mkdir -p /tmp/job-xmake-global
-    cp -a /root/.xmake /tmp/job-xmake-global/.xmake || exit $?
+    # A promoted/prepared store (tools/prepare-offline-deps.sh) is used when present; it is a verified,
+    # content-hashed copy (store-manifest.json). Otherwise the whole mounted directory is copied.
+    XMAKE_STORE_SRC=/root/.xmake
+    if [ -f /root/.xmake/_prepared/store-manifest.json ]; then XMAKE_STORE_SRC=/root/.xmake/_prepared; fi
+    echo "xmake store source: $XMAKE_STORE_SRC (read-only; job-private copy at /tmp/job-xmake-global/.xmake)"
+    cp -a "$XMAKE_STORE_SRC" /tmp/job-xmake-global/.xmake || exit $?
     export XMAKE_GLOBALDIR=/tmp/job-xmake-global
     export OMNILAUNCH_PKG_CACHE_DIR="${OMNILAUNCH_PKG_CACHE_DIR:-/tmp/job-xmake-global/.xmake/omnilaunch-pkg-cache}"
+fi
+
+# Offline dependency store: xmake clones the project-scoped package repository (add_repositories in
+# xmake.lua) into /src/.xmake/<plat>/<arch>/repositories on first use. A trusted store carries the
+# exact pinned checkout (written by tools/prepare-offline-deps.sh, never by a secret-bearing job);
+# seed it into the job-private project directory so no network access is needed.
+STORE_REPOS=/tmp/job-xmake-global/.xmake/project-repos
+if [ -d "$STORE_REPOS" ]; then
+    for repo in "$STORE_REPOS"/*; do
+        [ -d "$repo/.git" ] || continue
+        dest="/src/.xmake/linux/x86_64/repositories/$(basename "$repo")"
+        mkdir -p "$(dirname "$dest")" && rm -rf "$dest" && cp -a "$repo" "$dest" || exit $?
+        echo "offline store: seeded project repository $(basename "$repo") at $(git -C "$dest" rev-parse HEAD)"
+    done
 fi
 
 mkdir -p build/maps "$BUILD_ROOT/maps"
