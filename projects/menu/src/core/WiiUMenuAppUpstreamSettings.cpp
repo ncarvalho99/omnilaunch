@@ -760,7 +760,17 @@ void WiiUMenuApp::syncSteamGridDb() {
 }
 
 bool WiiUMenuApp::steamGridDbArtworkAllowedHere() const {
-    if (m_config.safeMode() || m_safeModeRequested || !m_config.steamGridDbEnabled)
+#ifdef SWITCHU_MENU
+    // Set from the daemon's start status when the boot guard is retrying after
+    // repeated start-up crashes (see onCreate: enterSafeMode, built-in icons, no
+    // music or video wallpaper).
+    const bool bootGuardSafeMode = m_safeModeRequested;
+#else
+    // The homebrew variant has no daemon and no boot guard, so no start status
+    // can request safe mode; only the persisted configuration can (m_config).
+    const bool bootGuardSafeMode = false;
+#endif
+    if (m_config.safeMode() || bootGuardSafeMode || !m_config.steamGridDbEnabled)
         return false;
     if (m_openFolderId != 0)
         return m_config.steamGridDbShowInFolders;
