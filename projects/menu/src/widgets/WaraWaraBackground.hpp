@@ -70,11 +70,15 @@ public:
     void setConfig(const Config& config);
     const Config& config() const { return m_config; }
 
-    bool loadImage(nxui::GpuDevice& gpu, nxui::Renderer& ren, const std::string& path);
+    // `ctx` selects the decode bound (WallpaperStillPolicy.hpp). Callers pass
+    // PressuredStart only on a fast return; everything else keeps full size.
+    bool loadImage(nxui::GpuDevice& gpu, nxui::Renderer& ren, const std::string& path,
+                   switchu::wallpaper::StillContext ctx = switchu::wallpaper::StillContext::Ordinary);
     // The still shown under a video wallpaper until its first frame: decoded
     // on `pool` and uploaded by pumpImageSequence, or dropped if the video got
     // there first. A 720p JPEG decode was ~100 ms of the Classic switch frame.
-    void requestStillAsync(nxui::ThreadPool& pool, const std::string& path);
+    void requestStillAsync(nxui::ThreadPool& pool, const std::string& path,
+                           switchu::wallpaper::StillContext ctx = switchu::wallpaper::StillContext::Ordinary);
 
     // Start-up still prefetch. A new menu process (every HOME return) decoded
     // the theme's 1080p still on the render thread inside onCreate (~200 ms).
@@ -84,7 +88,9 @@ public:
     // result instead of decoding again. Main (render) thread only.
     static std::string stillHint();
     static void rememberStill(const std::string& path);
-    static void prefetchStill(const std::string& path);
+    // A prefetch is only consumed by a load made for the same `ctx`.
+    static void prefetchStill(const std::string& path,
+                              switchu::wallpaper::StillContext ctx = switchu::wallpaper::StillContext::Ordinary);
     // Drops a prefetch nobody took (theme changed meanwhile). Never blocks.
     static void dropPrefetchedStill();
     // A wallpaper that moves, without decoding anything while it runs.

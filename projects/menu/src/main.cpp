@@ -444,8 +444,22 @@ int main(int argc, char* argv[]) {
         // Classic's wallpaper still (the poster of a video theme): its 1080p
         // decode ran on the render thread inside onCreate on every HOME return.
         if (!recoveryRequested && homeCore.config().tutorialCompleted
-            && homeCore.config().homeStyle == home::HomeStyle::Classic)
-            WaraWaraBackground::prefetchStill(WaraWaraBackground::stillHint());
+            && homeCore.config().homeStyle == home::HomeStyle::Classic) {
+            // Same rule WiiUMenuApp uses for m_fastReturnRequested: a return with a
+            // suspended title is the only context the bounded decode is meant for.
+            bool fastReturn = false;
+#ifdef SWITCHU_MENU
+            const bool coldBoot =
+                sysStatus.transition_reason == switchu::smi::MenuTransitionReason::StartupBoot ||
+                sysStatus.transition_reason == switchu::smi::MenuTransitionReason::Unknown ||
+                startMode == switchu::smi::MenuStartMode::StartupBoot;
+            fastReturn = !coldBoot || sysStatus.suspended_app_id != 0;
+#endif
+            WaraWaraBackground::prefetchStill(
+                WaraWaraBackground::stillHint(),
+                fastReturn ? switchu::wallpaper::StillContext::PressuredStart
+                           : switchu::wallpaper::StillContext::Ordinary);
+        }
         iconpack::setActive(recoveryRequested ? std::string() : homeCore.config().iconPack);
         // Classic's sidebar icons, decoded while either frontend starts, so
         // the first switch to Classic does not wait on the card for them.

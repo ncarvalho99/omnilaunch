@@ -3125,13 +3125,15 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                     if (m_fastReturnRequested) {
                         // The video waits a few frames on a return from a
                         // game; the still covers them, so it stays synchronous.
-                        imageLoaded = m_background->loadImage(gpu, ren, posterPath);
+                        imageLoaded = m_background->loadImage(
+                            gpu, ren, posterPath, switchu::wallpaper::StillContext::PressuredStart);
                         DebugLog::log("[theme-apply] loaded poster/still background for video theme: %s (ok=%d)",
                                       safeLogPath(posterPath), imageLoaded ? 1 : 0);
                     } else {
                         // Only shown until the video's first frame: decoded on
                         // a worker so the theme apply does not wait for the card.
-                        m_background->requestStillAsync(m_threadPool, posterPath);
+                        m_background->requestStillAsync(m_threadPool, posterPath,
+                                                         switchu::wallpaper::StillContext::Ordinary);
                         imageLoaded = true;
                         DebugLog::log("[theme-apply] poster/still background for video theme requested async: %s",
                                       safeLogPath(posterPath));
@@ -3173,7 +3175,10 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                               framePaths.size(), imageLoaded ? 1 : 0);
             }
             if (!imageLoaded)
-                imageLoaded = imageExists && m_background->loadImage(gpu, ren, backgroundImagePath);
+                imageLoaded = imageExists && m_background->loadImage(
+                    gpu, ren, backgroundImagePath,
+                    m_fastReturnRequested ? switchu::wallpaper::StillContext::PressuredStart
+                                          : switchu::wallpaper::StillContext::Ordinary);
             DebugLog::log("[theme-apply] background image: path=%s exists=%d reloaded=%d loaded=%d",
                           safeLogPath(backgroundImagePath),
                           imageExists ? 1 : 0,

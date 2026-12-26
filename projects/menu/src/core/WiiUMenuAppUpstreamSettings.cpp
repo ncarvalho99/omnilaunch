@@ -900,8 +900,10 @@ void WiiUMenuApp::retryPendingBackgroundImage() {
     bool loaded = false;
     if (exists) {
         app().gpu().waitIdle();
-        loaded = m_background->loadImage(app().gpu(), app().renderer(),
-                                         m_pendingBackgroundImagePath);
+        loaded = m_background->loadImage(
+            app().gpu(), app().renderer(), m_pendingBackgroundImagePath,
+            m_fastReturnRequested ? switchu::wallpaper::StillContext::PressuredStart
+                                  : switchu::wallpaper::StillContext::Ordinary);
     }
     DebugLog::log("[theme-apply] background retry %d/3: path=%s exists=%d loaded=%d",
                   m_backgroundImageRetryAttempts,

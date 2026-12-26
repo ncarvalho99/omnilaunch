@@ -1,6 +1,7 @@
 #include "WaraWaraBackground.hpp"
 #include "core/DebugLog.hpp"
 #include "core/BackgroundThread.hpp"
+#include "WallpaperStillPolicy.hpp"
 #include <nxui/Appearance.hpp>
 #include <algorithm>
 #include <chrono>
@@ -152,6 +153,7 @@ constexpr const char* kStillHintPath = "sdmc:/config/OmniLaunch/control_cache/st
 
 struct StillPrefetch {
     std::string path;
+    switchu::wallpaper::StillContext ctx = switchu::wallpaper::StillContext::Ordinary;
     std::future<nxui::DecodedImage> future;
 };
 
@@ -169,10 +171,16 @@ std::string& stillHintCache() {
 bool stillHintRead = false;
 
 // The decode the start-up prefetch did for `path`, or an invalid future.
-std::future<nxui::DecodedImage> takePrefetchedStill(const std::string& path) {
+// A prefetch is only valid for the decode bound it was made with: a bounded
+// decode must not stand in for a full-size request (and the reverse would defeat
+// the mitigation), so a mismatch is a miss and the caller decodes for itself.
+std::future<nxui::DecodedImage> takePrefetchedStill(const std::string& path,
+                                                    switchu::wallpaper::StillContext ctx) {
     auto& s = stillPrefetch();
     if (path.empty() || s.path != path || !s.future.valid())
         return {};
+    if (s.ctx != ctx)
+        return {};   // left in place; dropPrefetchedStill() reclaims it
     s.path.clear();
     return std::move(s.future);
 }
@@ -218,7 +226,8 @@ void WaraWaraBackground::rememberStill(const std::string& path) {
         std::filesystem::remove(tmp, ec);
 }
 
-void WaraWaraBackground::prefetchStill(const std::string& path) {
+void WaraWaraBackground::prefetchStill(const std::string& path,
+                                       switchu::wallpaper::StillContext ctx) {
     auto& s = stillPrefetch();
     if (path.empty() || s.future.valid())
         return;
@@ -229,16 +238,18 @@ void WaraWaraBackground::prefetchStill(const std::string& path) {
         std::future<nxui::DecodedImage> future = promise->get_future();
         // Never std::thread::detach(): libnx has no pthread_detach, it throws,
         // the joinable temporary then terminates the menu (crash 2168-0002).
-        runInBackground([promise, path]() {
+        const int maxSide = switchu::wallpaper::stillMaxSide(ctx);
+        runInBackground([promise, path, maxSide]() {
 #ifdef __SWITCH__
             // Off core 0, where the render thread runs.
             svcSetThreadCoreMask(CUR_THREAD_HANDLE, 2, UINT64_C(1) << 2);
 #endif
-            promise->set_value(nxui::Texture::decodeFile(path, 0));
+            promise->set_value(nxui::Texture::decodeFile(path, maxSide));
         });
         s.future = std::move(future);
         s.path = path;
-        DebugLog::log("[background] still prefetch started: %s", path.c_str());
+        s.ctx = ctx;
+        DebugLog::log("[background] still prefetch started: %s (max_side=%d)", path.c_str(), maxSide);
     } catch (...) {
         s = StillPrefetch{};
     }
@@ -261,11 +272,12 @@ void WaraWaraBackground::dropPrefetchedStill() {
     s = StillPrefetch{};
 }
 
-void WaraWaraBackground::requestStillAsync(nxui::ThreadPool& pool, const std::string& path) {
+void WaraWaraBackground::requestStillAsync(nxui::ThreadPool& pool, const std::string& path,
+                                           switchu::wallpaper::StillContext ctx) {
     m_pendingStill.reset();
     if (path.empty())
         return;
-    if (auto prefetched = takePrefetchedStill(path); prefetched.valid()) {
+    if (auto prefetched = takePrefetchedStill(path, ctx); prefetched.valid()) {
         auto job = std::make_shared<PendingStill>();
         job->prefetched = std::move(prefetched);
         m_pendingStill = job;
@@ -277,22 +289,27 @@ void WaraWaraBackground::requestStillAsync(nxui::ThreadPool& pool, const std::st
     rememberStill(path);
     auto job = std::make_shared<PendingStill>();
     m_pendingStill = job;
-    pool.submit([job, path]() {
-        job->image = nxui::Texture::decodeFile(path, 0);
+    const int maxSide = switchu::wallpaper::stillMaxSide(ctx);
+    pool.submit([job, path, maxSide]() {
+        job->image = nxui::Texture::decodeFile(path, maxSide);
         job->done.store(true, std::memory_order_release);
     });
 }
 
-bool WaraWaraBackground::loadImage(nxui::GpuDevice& gpu, nxui::Renderer& ren, const std::string& path) {
+bool WaraWaraBackground::loadImage(nxui::GpuDevice& gpu, nxui::Renderer& ren, const std::string& path,
+                                   switchu::wallpaper::StillContext ctx) {
     m_arenaGpu = &gpu;
     m_pendingStill.reset();
     if (path.empty()) {
         clearImage();
         return false;
     }
+    const int maxSide = switchu::wallpaper::stillMaxSide(ctx);
 
     nxui::Texture texture;
-    if (auto prefetched = takePrefetchedStill(path); prefetched.valid()) {
+    // The startup prefetch is taken only when it was made for this same context.
+    auto prefetched = takePrefetchedStill(path, ctx);
+    if (prefetched.valid()) {
         // Decoded since main(); waits only for what is left of it.
         const auto start = std::chrono::steady_clock::now();
         nxui::DecodedImage image = prefetched.get();
@@ -300,10 +317,11 @@ bool WaraWaraBackground::loadImage(nxui::GpuDevice& gpu, nxui::Renderer& ren, co
             std::chrono::steady_clock::now() - start).count());
         const bool ok = image.valid() && texture.loadFromDecoded(gpu, ren, image);
         DebugLog::log("[background] still prefetch used: ok=%d waited=%lldms", ok ? 1 : 0, waitedMs);
-        if (!ok && !texture.loadFromFile(gpu, ren, path, 0))
+        if (!ok && !texture.loadFromFile(gpu, ren, path, maxSide))
             return false;
-    } else if (!texture.loadFromFile(gpu, ren, path, 0)) {
-        return false;
+    } else {
+        if (!texture.loadFromFile(gpu, ren, path, maxSide))
+            return false;
     }
     rememberStill(path);
 
