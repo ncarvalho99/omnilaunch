@@ -701,15 +701,23 @@ bool WiiUMenuApp::onCreate() {
 #endif
     m_fastReturnRequested = fastReturn;
     m_fastReturnStartupTick = fastReturn ? activityCreateStartTick : 0;
+#ifdef SWITCHU_MENU
     DebugLog::log("[init] return mode: fastReturn=%d (reason=%u startMode=%u suspended=0x%016lX)",
                   fastReturn ? 1 : 0,
                   static_cast<unsigned>(m_transitionReason),
                   static_cast<unsigned>(m_homeCore.startMode()),
                   m_launcher.suspendedTitleId());
+#else
+    // The homebrew variant has no daemon and no start status to report.
+    DebugLog::log("[init] return mode: fastReturn=%d", fastReturn ? 1 : 0);
+#endif
     m_appLayoutMode = m_config.appLayoutMode;
+#ifdef SWITCHU_MENU
+    // Boot-guard safe mode keeps the built-in icons and the grid (see onCreate).
     if (m_safeModeRequested) {
         m_appLayoutMode = AppLayoutMode::Grid;
     }
+#endif
     // Legacy IconGrid cards mode inside Classic is retired (HomeNX I3): migrate
     // to default Grid so Classic always displays the clean Classic UI.
     if (m_appLayoutMode == AppLayoutMode::Cards) {
