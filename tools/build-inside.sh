@@ -12,6 +12,7 @@ PREFLIGHT_EDGE_TEST="${5:-off}"
 RESUME_FAILURE_TEST="${6:-off}"
 BOOT_GUARD_TEST="${7:-off}"
 DISABLE_PKG_CACHE="${8:-off}"
+ALLOW_NO_CLIENT_KEY="${9:-off}"
 cd /src || exit 1
 
 case "$MODE" in release|debug|dev-fast) ;; *) echo "modo invalido: $MODE"; exit 2;; esac
@@ -23,6 +24,7 @@ case "$RESUME_FAILURE_TEST" in on|off) ;; *) echo "teste de falha de retomada in
 if [ "$BOOT_GUARD_TEST" = on ] && [ "$MODE" != debug ]; then echo "teste do guard de boot so existe em build debug"; exit 2; fi
 case "$BOOT_GUARD_TEST" in on|off) ;; *) echo "teste do guard de boot invalido: $BOOT_GUARD_TEST"; exit 2;; esac
 case "$DISABLE_PKG_CACHE" in on|off) ;; *) echo "opcao de cache de pacotes invalida: $DISABLE_PKG_CACHE"; exit 2;; esac
+case "$ALLOW_NO_CLIENT_KEY" in on|off) ;; *) echo "opcao allow_no_client_key invalida: $ALLOW_NO_CLIENT_KEY"; exit 2;; esac
 
 DIAGNOSTIC_TEST_COUNT=0
 for DIAGNOSTIC_TEST_MODE in "$TERMINATION_QUEUE_TEST" "$PREFLIGHT_MATRIX_TEST" "$PREFLIGHT_EDGE_TEST" "$RESUME_FAILURE_TEST" "$BOOT_GUARD_TEST"; do
@@ -56,6 +58,14 @@ if [ "$DISABLE_PKG_CACHE" = on ] || [ "${OMNILAUNCH_PKG_CACHE_DISABLE:-0}" = "1"
     DISABLE_PKG_CACHE_ARG=--disable_pkg_cache=y
 else
     DISABLE_PKG_CACHE_ARG=--disable_pkg_cache=n
+fi
+
+if [ "$ALLOW_NO_CLIENT_KEY" = on ] || [ "${OMNILAUNCH_ALLOW_NO_CLIENT_KEY:-0}" = "1" ]; then
+    ALLOW_NO_KEY_ARG=--allow_no_client_key=y
+    CREDENTIAL_FREE_VAL=true
+else
+    ALLOW_NO_KEY_ARG=--allow_no_client_key=n
+    CREDENTIAL_FREE_VAL=false
 fi
 
 # CMake records the source directory. A cache produced outside Docker cannot
@@ -120,9 +130,12 @@ if [ "$JOBS" -lt 1 ]; then JOBS=1; fi
 # uses #include <stratosphere.hpp> without -fpch-preprocess, so pch_defines causes
 # stale .gch preprocessed hits when a PCH header macro changes.
 export CCACHE_SLOPPINESS=""
+export CCACHE_COMPILERCHECK="${CCACHE_COMPILERCHECK:-content}"
+export OMNILAUNCH_CCACHE_GENERATION="${OMNILAUNCH_CCACHE_GENERATION:-gen2-strict}"
+export OMNILAUNCH_CCACHE_PROFILE="cross-aarch64-${XMAKE_MODE}"
 
 mkdir -p build/maps "$BUILD_ROOT/maps"
-xmake f --yes -p cross -m "$XMAKE_MODE" -a aarch64 --toolchain=devkita64 -o "$BUILD_ROOT" "$HOMEBREW" "$DEV_FAST_ARG" "$DISABLE_PKG_CACHE_ARG" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --ccache=n --root || exit $?
+xmake f --yes -p cross -m "$XMAKE_MODE" -a aarch64 --toolchain=devkita64 -o "$BUILD_ROOT" "$HOMEBREW" "$DEV_FAST_ARG" "$DISABLE_PKG_CACHE_ARG" "$ALLOW_NO_KEY_ARG" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --ccache=n --root || exit $?
 export OMNILAUNCH_ADMITTED_CPUS="$JOBS"
 if [ "$VARIANT" = sysmodule ] && [ "$JOBS" -ge 4 ]; then
     MAKE_JOBS=$(( (JOBS * 8 + 7) / 14 ))
@@ -159,6 +172,9 @@ if [ "$VARIANT" = sysmodule ]; then
     rm -rf "$DIST/switch/OmniLaunch/apps"
     # Proprietary Wii U audio recordings are legally excluded from all release distributions
     rm -rf "$DIST/switch/OmniLaunch/sounds/wiiu"
+    if [ "$MODE" = dev-fast ]; then
+        printf '{"product":"OmniLaunch","version":"1.4.0","profile":"dev-fast","distributable":false}\n' > "$DIST/switch/OmniLaunch/build-profile.json"
+    fi
     mkdir -p artifacts
     ZIP="$PWD/artifacts/OmniLaunch-${ZIP_TAG}.zip"
     rm -f "$ZIP" "$PWD/artifacts/OmniLaunch-sysmodule-$MODE.zip"
@@ -167,13 +183,79 @@ if [ "$VARIANT" = sysmodule ]; then
     echo "pronto: artifacts/OmniLaunch-${ZIP_TAG}.zip ($(du -h "$ZIP" | cut -f1))"
     echo "copie atmosphere/ e switch/ do zip para a raiz do cartao SD"
 else
+    mkdir -p artifacts
     if [ "$MODE" = dev-fast ]; then
-        mkdir -p artifacts
         cp -f "$BUILD_ROOT/cross/aarch64/$XMAKE_MODE/SwitchU.nro" "$PWD/artifacts/OmniLaunch-homebrew-dev-fast.nro"
         echo "pronto: artifacts/OmniLaunch-homebrew-dev-fast.nro"
     else
         echo "pronto: $BUILD_ROOT/cross/aarch64/$XMAKE_MODE/SwitchU.nro"
     fi
 fi
+
+MANIFEST_PATH="artifacts/OmniLaunch-${VARIANT}-${MODE}.manifest.json"
+python3 - "$MANIFEST_PATH" "$MODE" "$VARIANT" "$BUILD_ROOT" "$XMAKE_MODE" "$CREDENTIAL_FREE_VAL" "${LTO_JOBS:-auto}" "${CCACHE_SLOPPINESS}" "${OMNILAUNCH_CCACHE_GENERATION:-}" "$ZIP_TAG" << 'PY_MANIFEST'
+import hashlib, json, os, subprocess, sys
+from pathlib import Path
+
+manifest_p, mode, variant, build_root, xmake_mode, cred_free_s, lto_jobs, slop, cc_gen, zip_tag = sys.argv[1:11]
+cred_free = (cred_free_s == "true")
+def file_meta(p):
+    fp = Path(p)
+    if not fp.is_file():
+        return None
+    data = fp.read_bytes()
+    return {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+
+git_head = ""
+git_tree = ""
+if Path(".git").exists():
+    git_head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    git_tree = subprocess.run(["git", "rev-parse", "HEAD^{tree}"], capture_output=True, text=True).stdout.strip()
+
+art_paths = []
+if variant == "sysmodule":
+    art_paths = [f"artifacts/OmniLaunch-{zip_tag}.zip", f"artifacts/OmniLaunch-sysmodule-{mode}.zip"]
+elif mode == "dev-fast":
+    art_paths = ["artifacts/OmniLaunch-homebrew-dev-fast.nro"]
+else:
+    art_paths = [f"{build_root}/cross/aarch64/{xmake_mode}/SwitchU.nro"]
+
+bin_paths = [
+    f"{build_root}/cross/aarch64/{xmake_mode}/SwitchU",
+    f"{build_root}/cross/aarch64/{xmake_mode}/SwitchU-Manager",
+    f"{build_root}/cross/aarch64/{xmake_mode}/SwitchU-Manager.nro",
+    f"{build_root}/cross/aarch64/{xmake_mode}/OmniLaunch-Loader",
+    f"{build_root}/cross/aarch64/{xmake_mode}/OmniLaunch-Loader.nro",
+    f"{build_root}/cross/aarch64/{xmake_mode}/omnilaunch-notifier",
+    f"{build_root}/cross/aarch64/{xmake_mode}/omnilaunch-notifier.nsp",
+    f"{build_root}/cross/aarch64/{xmake_mode}/switchu-daemon",
+    f"dist/{variant}/{mode}/switch/OmniLaunch/bin/menu/main",
+    f"dist/{variant}/{mode}/atmosphere/contents/0100000000001000/exefs.nsp",
+]
+
+doc = {
+    "schema": "omnilaunch.build-manifest.v1",
+    "product": "OmniLaunch",
+    "version": "1.4.1",
+    "profile": mode,
+    "variant": variant,
+    "distributable": (mode == "release" and variant == "sysmodule" and not cred_free),
+    "dev_fast": (mode == "dev-fast"),
+    "credential_free": cred_free,
+    "build_root": build_root,
+    "xmake_mode": xmake_mode,
+    "toolchain": "devkita64",
+    "lto_jobs": lto_jobs,
+    "ccache_disabled": (os.environ.get("CCACHE_DISABLE", "0") == "1"),
+    "ccache_sloppiness": slop,
+    "ccache_generation": cc_gen,
+    "git_head": git_head,
+    "git_tree": git_tree,
+    "artifacts": {p: m for p in art_paths if (m := file_meta(p)) is not None},
+    "binaries": {p: m for p in bin_paths if (m := file_meta(p)) is not None},
+}
+Path(manifest_p).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+print(f"manifest: {manifest_p}")
+PY_MANIFEST
 
 echo "simbolos para ns_debug.sh: $BUILD_ROOT/cross/aarch64/$XMAKE_MODE/{SwitchU,switchu-daemon}"

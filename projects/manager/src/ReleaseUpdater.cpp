@@ -50,6 +50,28 @@ bool endsWith(const std::string& value, std::string_view suffix) {
         && value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+bool containsDevFastMarker(const std::string& text) {
+    return lower(text).find("dev-fast") != std::string::npos;
+}
+
+bool isNonDistributableProfileManifest(const std::string& rawPath, const std::string& bytes) {
+    std::string norm = rawPath;
+    std::replace(norm.begin(), norm.end(), '\\', '/');
+    while (norm.rfind("./", 0) == 0) norm.erase(0, 2);
+    if (norm != "switch/OmniLaunch/build-profile.json" && norm != "build-profile.json") {
+        return false;
+    }
+    try {
+        const auto doc = nlohmann::json::parse(bytes);
+        if (!doc.is_object()) return true;
+        if (!doc.value("distributable", true)) return true;
+        if (containsDevFastMarker(doc.value("profile", ""))) return true;
+    } catch (...) {
+        return true;
+    }
+    return false;
+}
+
 std::vector<int> versionParts(std::string version) {
     while (!version.empty() && (version.front() == 'v' || version.front() == 'V'))
         version.erase(version.begin());
@@ -306,6 +328,10 @@ std::vector<std::string> extractArchive(std::atomic<float>& progress,
             throw std::runtime_error("Unable to inspect ZIP entry");
         }
         const std::string raw(name.data());
+        if (containsDevFastMarker(raw)) {
+            unzClose(archive);
+            throw std::runtime_error("Refusing non-distributable dev-fast archive entry");
+        }
         const std::string relative = safeRelativePath(raw);
         const bool directory = !raw.empty() && (raw.back() == '/' || raw.back() == '\\');
         if (!relative.empty() && !directory) {
@@ -330,6 +356,14 @@ std::vector<std::string> extractArchive(std::atomic<float>& progress,
             if (!output || read < 0 || closeRc != UNZ_OK) {
                 unzClose(archive);
                 throw std::runtime_error("ZIP entry extraction failed");
+            }
+            if (relative == "switch/OmniLaunch/build-profile.json" || relative == "build-profile.json") {
+                std::ifstream pf(destination, std::ios::binary);
+                std::string pdata((std::istreambuf_iterator<char>(pf)), std::istreambuf_iterator<char>());
+                if (isNonDistributableProfileManifest(relative, pdata)) {
+                    unzClose(archive);
+                    throw std::runtime_error("Refusing non-distributable dev-fast build archive");
+                }
             }
             files.push_back(relative);
             hasDaemon |= relative == "atmosphere/contents/0100000000001000/exefs.nsp";
@@ -531,12 +565,15 @@ ReleaseInfo ReleaseUpdater::checkLatest() {
     ReleaseInfo release;
     release.version = json.value("tag_name", "");
     release.name = json.value("name", release.version);
+    if (containsDevFastMarker(release.version) || containsDevFastMarker(release.name))
+        throw std::runtime_error("GitHub returned a non-distributable dev-fast release");
     int bestScore = -1;
     if (json.contains("assets") && json["assets"].is_array()) {
         for (const auto& asset : json["assets"]) {
             const std::string name = asset.value("name", "");
             const std::string normalized = lower(name);
             if (!endsWith(normalized, ".zip")) continue;
+            if (containsDevFastMarker(normalized)) continue;
             int score = 0;
             if (normalized == "omnilaunch.zip" || normalized == "omnilauncher.zip" || normalized == "switchu.zip") score += 100;
             if (normalized.find("omnilaunch") != std::string::npos || normalized.find("switchu") != std::string::npos) score += 20;

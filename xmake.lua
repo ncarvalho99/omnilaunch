@@ -38,6 +38,20 @@ local upstream_version = "SwitchU + sLaunch"
 local version_define = string.format('SWITCHU_VERSION="%s"', version)
 local upstream_define = string.format('SWITCHU_UPSTREAM_VERSION="%s"', upstream_version)
 
+local function resolve_build_profile()
+    if is_mode("debug") and has_config("dev_fast") then
+        raise("dev_fast cannot be combined with debug mode")
+    end
+    if is_mode("debug") then
+        return "debug"
+    end
+    if has_config("dev_fast") then
+        return "dev-fast"
+    end
+    return "release"
+end
+local profile_define = string.format('OMNILAUNCH_BUILD_PROFILE="%s"', resolve_build_profile())
+
 set_version(version)
 
 add_requires("libsdl", "libsdl_mixer", "libsdl_ttf", "zlib", "libwebp", "nlohmann_json", "fmt", "libcurl", "curlpp", {configs = {toolchains = "devkita64"}})
@@ -500,6 +514,7 @@ target("SwitchU")
 
     add_defines(version_define)
     add_defines(upstream_define)
+    add_defines(profile_define)
     add_deps("espeak-ng")
     add_includedirs("lib/espeak-ng/src/include")
     add_syslinks("m")
@@ -597,6 +612,7 @@ target("SwitchU-Manager")
     end
     add_syslinks("nx")
     add_defines(version_define)
+    add_defines(profile_define)
 
     if is_mode("release") then
         if has_config("dev_fast") then
@@ -632,6 +648,7 @@ target("OmniLaunch-Loader")
     set_kind("binary")
     -- Output-only: a linker map matching this exact ELF (does not change code).
     add_ldflags("-Wl,-Map=$(buildir)/maps/OmniLaunch-Loader.map", {force = true})
+    add_defines(profile_define)
     if not is_plat("cross") then return end
 
     set_toolchains("devkita64")
@@ -655,6 +672,7 @@ target("omnilaunch-notifier")
     -- Output-only: a linker map matching this exact ELF (does not change code).
     add_ldflags("-Wl,-Map=$(buildir)/maps/omnilaunch-notifier.map", {force = true})
     add_defines(version_define)
+    add_defines(profile_define)
     if not is_plat("cross") then return end
     set_default(not has_config("homebrew"))
 
@@ -682,6 +700,7 @@ target("switchu-daemon")
     -- Output-only: a linker map matching this exact ELF (does not change code).
     add_ldflags("-Wl,-Map=$(buildir)/maps/switchu-daemon.map", {force = true})
     add_defines(version_define)
+    add_defines(profile_define)
     if not is_plat("cross") then return end
     set_default(not has_config("homebrew"))
 

@@ -239,7 +239,10 @@ extern "C" void __appInit(void) {
     // still rotates, which is what it is for.
     switchu::FileLog::open("menu", switchu::FileLog::MENU_ROTATE_BYTES);
     DebugLog::openFileLog();
-    DebugLog::log("[menu] __appInit complete (sd mount: 0x%X)", rc);
+#ifndef OMNILAUNCH_BUILD_PROFILE
+#define OMNILAUNCH_BUILD_PROFILE "unknown"
+#endif
+    DebugLog::log("[menu] __appInit complete (profile: %s, sd mount: 0x%X)", OMNILAUNCH_BUILD_PROFILE, rc);
 
     // A library applet's managed layer is left at 1280x720 by libnx, so docked
     // the UI sat unscaled in the middle of the 1080p output. Open the layer

@@ -110,8 +110,11 @@ int main(int argc, char** argv) {
         }
     }
 
-    logMilestone("[main] OmniLaunch Manager starting (argc=%d, argv0=%s)",
-                 argc, (argc > 0 && argv && argv[0]) ? argv[0] : "<null>");
+#ifndef OMNILAUNCH_BUILD_PROFILE
+#define OMNILAUNCH_BUILD_PROFILE "unknown"
+#endif
+    logMilestone("[main] OmniLaunch Manager starting (profile=%s, argc=%d, argv0=%s)",
+                 OMNILAUNCH_BUILD_PROFILE, argc, (argc > 0 && argv && argv[0]) ? argv[0] : "<null>");
 
     // Hook up GpuDevice debug sink to our diagnostic logger
     nxui::GpuDevice::setDebugSink([](const char* msg) {
