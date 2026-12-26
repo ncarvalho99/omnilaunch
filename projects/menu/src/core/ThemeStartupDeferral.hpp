@@ -251,9 +251,12 @@ inline bool backgroundLoadedStateMayUpdate(bool imageLoaded, bool preservePendin
 // work still decide reload.
 inline bool themeBackgroundNeedsReload(bool forceReload, bool stillPathMismatch,
                                        bool stillLoadedFlagMismatch, bool stillExpected,
-                                       bool framesNeedWork, bool videoNeedsWork,
-                                       bool knownSamePosterFailure) {
-    const bool stillMismatch = stillExpected &&
+                                       bool videoExpected, bool framesNeedWork,
+                                       bool videoNeedsWork, bool knownSamePosterFailure) {
+    // Absent still is benign only for a video theme (video is the background).
+    // With no video, an absent still plus a previously loaded image means the
+    // old image must be cleared through reload/teardown.
+    const bool stillMismatch = (stillExpected || !videoExpected) &&
         (stillPathMismatch || stillLoadedFlagMismatch);
     return forceReload ||
            (stillMismatch && !knownSamePosterFailure) ||
