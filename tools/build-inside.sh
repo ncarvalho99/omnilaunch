@@ -101,6 +101,7 @@ fi
 
 mkdir -p build/maps
 xmake f --yes -p cross -m "$MODE" -a aarch64 --toolchain=devkita64 "$HOMEBREW" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --ccache=n --root || exit $?
+export OMNILAUNCH_ADMITTED_CPUS="$JOBS"
 if [ "$VARIANT" = sysmodule ] && [ "$JOBS" -ge 4 ]; then
     MAKE_JOBS=$(( (JOBS * 8 + 7) / 14 ))
     if [ "$MAKE_JOBS" -ge "$JOBS" ]; then MAKE_JOBS=$((JOBS - 1)); fi
@@ -111,7 +112,7 @@ if [ "$VARIANT" = sysmodule ] && [ "$JOBS" -ge 4 ]; then
     OMNILAUNCH_MAKE_JOBS="$MAKE_JOBS" OMNILAUNCH_LTO_JOBS="$LTO_JOBS" xmake --root -j"$XMAKE_JOBS" || exit $?
 elif [ "$VARIANT" = sysmodule ]; then
     OMNILAUNCH_MAKE_JOBS="$JOBS" OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" atmosphere-stratosphere || exit $?
-    OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" || exit $?
+    OMNILAUNCH_SKIP_STRATOSPHERE=1 OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" || exit $?
 else
     OMNILAUNCH_LTO_JOBS="$JOBS" xmake --root -j"$JOBS" || exit $?
 fi

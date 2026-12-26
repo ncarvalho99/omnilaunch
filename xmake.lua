@@ -207,13 +207,21 @@ target("espeak-ng")
     add_cflags("-fwrapv", "-fvisibility=hidden", {force = true})
 target_end()
 
-local function resolve_admitted_jobs(option_jobs)
+local function resolve_ceiling_jobs()
     local env_jobs = tonumber(os.getenv("OMNILAUNCH_ADMITTED_CPUS"))
-    local opt_jobs = tonumber(option_jobs)
+    if env_jobs and env_jobs >= 1 then
+        return math.floor(env_jobs)
+    end
     local cpu_jobs = tonumber(os.cpuinfo("ncpu")) or 4
-    local jobs = opt_jobs or env_jobs or cpu_jobs
-    if env_jobs and env_jobs >= 1 and jobs > env_jobs then
-        jobs = env_jobs
+    return math.max(1, math.floor(cpu_jobs))
+end
+
+local function resolve_admitted_jobs(option_jobs)
+    local ceiling = resolve_ceiling_jobs()
+    local opt_jobs = tonumber(option_jobs)
+    local jobs = opt_jobs or ceiling
+    if jobs > ceiling then
+        jobs = ceiling
     end
     if jobs < 1 then
         jobs = 1
@@ -249,7 +257,11 @@ target("atmosphere-stratosphere")
     if not is_plat("cross") then return end
 
     on_build(function (target)
+        if os.getenv("OMNILAUNCH_SKIP_STRATOSPHERE") == "1" then
+            return
+        end
         import("core.base.option")
+        local ceiling = resolve_ceiling_jobs()
         local admitted = resolve_admitted_jobs(option.get("jobs"))
         local make_jobs = tonumber(os.getenv("OMNILAUNCH_MAKE_JOBS"))
         if not make_jobs or make_jobs < 1 then
@@ -260,8 +272,8 @@ target("atmosphere-stratosphere")
                 make_jobs = math.max(1, math.floor((admitted * 8 + 7) / 14))
             end
         else
-            if make_jobs > admitted then
-                make_jobs = admitted
+            if make_jobs > ceiling then
+                make_jobs = ceiling
             end
             make_jobs = math.floor(make_jobs)
         end
