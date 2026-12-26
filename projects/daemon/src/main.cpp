@@ -3270,11 +3270,11 @@ int main(int argc, char* argv[]) {
     // over by the rest of the boot: no reboot into the same operation, and no
     // staged update either, because that update would restore the override the
     // player asked to remove. The diagnostic and the preserved state stay on the
-    // card for the next boot or for manual recovery.
+    // card for the next boot or for manual recovery. A superseded transaction is
+    // not in this set: it was neutralised because another installation replaced
+    // it, so it holds no authority over what the player staged afterwards.
     const bool uninstallUnresolved =
-        uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Blocked ||
-        uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Abandoned ||
-        uninstallResult == switchu::daemon::self_uninstall::StagedRequestResult::Stale;
+        switchu::daemon::self_uninstall::blocksStagedUpdate(uninstallResult);
     if (uninstallUnresolved) {
         switchu::FileLog::log("[uninstall] removal unresolved (%s); continuing the boot without destructive work",
                               switchu::daemon::self_uninstall::resultName(uninstallResult));

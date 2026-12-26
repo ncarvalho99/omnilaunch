@@ -74,12 +74,17 @@ bool stageSelfUninstallRequest() {
     // every purge attempt. When it cannot be read there is no safe request to
     // stage: fail before the reboot request instead of leaving an ambiguous
     // marker behind.
+    //
+    // The nonce is drawn per confirmation. The daemon records the one it adopted,
+    // so a request left behind by a removal that failed to consume it is never
+    // mistaken for a new confirmation after the player reinstalls the same
+    // version: those two bodies would otherwise be identical.
     switchu::self_uninstall::Identity identity{};
     if (!switchu::self_uninstall::readIdentity(uninstall::kIdentityFile, identity)) {
         DebugLog::log("[uninstall] cannot identify the installed daemon; refusing to stage");
         return false;
     }
-    const std::string body = uninstall::requestBody(identity);
+    const std::string body = uninstall::requestBody(identity, uninstall::makeRequestNonce());
 
     std::remove(uninstall::kRequestTemporary);
     std::FILE* request = std::fopen(uninstall::kRequestTemporary, "wb");

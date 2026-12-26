@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <string>
 #include <sys/stat.h>
 
@@ -29,13 +30,25 @@ inline constexpr char kJournalMagic[] = "OmniLaunch uninstall journal v1\n";
 // v2 binds the journal to one installation; v1 only carried a build id, which is
 // not an identity, so a v1 journal is adjudicated inert instead of resumed.
 inline constexpr char kJournalMagicV2[] = "OmniLaunch uninstall journal v2\n";
+// v3 adds the reinstall boundary: the nonce of the request the transaction was
+// adopted from, and a bit mask of the owned archive paths the daemon deleted and
+// verified absent. A v2 journal cannot prove either, so it is inert.
+inline constexpr char kJournalMagicV3[] = "OmniLaunch uninstall journal v3\n";
 
 // The v1 request is a fixed body any card can hold, so it can be replayed by an
 // old version and says nothing about which installation asked. v2 carries the
-// identity of the installation that asked for removal.
+// identity of the installation that asked for removal. v3 also carries a nonce
+// drawn for each confirmation, which is what tells a fresh request from the
+// leftover of a transaction that already consumed one (remove-then-reinstall).
 inline constexpr char kRequestContents[] = "OmniLaunch self-uninstall request v1\n";
 inline constexpr char kRequestHeaderV2[] = "OmniLaunch self-uninstall request v2\n";
+inline constexpr char kRequestHeaderV3[] = "OmniLaunch self-uninstall request v3\n";
 inline constexpr const char* kBrkPrefix = "brk=";
+inline constexpr const char* kNoncePrefix = "nonce=";
+
+// Recognition of old state. A v2 request is preserved as a diagnostic, never as
+// authority: it cannot prove it was not already adopted by a journal.
+enum class RequestVersion { None, V2, V3 };
 
 // State that was adjudicated inert is moved aside, never deleted, so the
 // diagnostic survives and no version can read it as an active marker again.
@@ -91,8 +104,37 @@ inline constexpr const char* kRelHbmenuParked = "hbmenu.nro.omnilaunch-loader";
 inline constexpr const char* kRelLoaderNro = "switch/OmniLaunch/bin/loader.nro";
 inline constexpr const char* kRelStandaloneLoaderNro = "switch/OmniLaunch-Loader/OmniLaunch-Loader.nro";
 
-// Standard canonical sdmc: absolute paths
-inline constexpr const char* kDirectory = "sdmc:/config/OmniLaunch/uninstall";
+// --- Reinstall boundary (journal v3) ---------------------------------------
+//
+// Ordered plan of the paths the release archive restores verbatim and that no
+// remaining component recreates by itself. The journal records, bit by bit, the
+// entries this daemon deleted and verified absent; if one of them exists again
+// the card was written again after the transaction deleted it, which is exactly
+// what a reinstall of the same archive looks like -- the zip carries a fixed
+// timestamp, so bytes and mtime match as well.
+//
+// Deliberately absent from the plan: config/OmniLaunch and backup/OmniLaunch (the
+// daemon's own log and the config preflight recreate them on the next boot),
+// manager_boot.txt (the Manager rewrites it whenever it runs) and the legacy
+// SwitchU paths (not in a 1.4.1 archive, so their reappearance proves nothing).
+// All of them are still deleted; they just do not decide the boundary.
+inline constexpr const char* kBoundaryPlan[] = {
+    kRelNotifierDirectory,
+    kRelMenuNro,
+    kRelLoaderDirectory,
+    kRelLoaderStandaloneNro,
+    kRelManagerDirectory,
+    kRelManagerNro,
+    kRelUltrahandPackageDirectory,
+    kRelMenuDirectory,
+};
+inline constexpr std::size_t kBoundaryPlanCount = sizeof(kBoundaryPlan) / sizeof(kBoundaryPlan[0]);
+static_assert(kBoundaryPlanCount <= 8, "the journal records the plan as one byte");
+// Names the plan in the journal: changing the list needs a new version, so a
+// journal written under v1 is never reinterpreted against a different order.
+inline constexpr const char* kBoundaryPlanVersion = "v1";
+
+// Standard canonical sdmc: absolute pathsinline constexpr const char* kDirectory = "sdmc:/config/OmniLaunch/uninstall";
 inline constexpr const char* kRequest = "sdmc:/config/OmniLaunch/uninstall/request";
 inline constexpr const char* kRequestTemporary = "sdmc:/config/OmniLaunch/uninstall/request.tmp";
 inline constexpr const char* kJournal = "sdmc:/atmosphere/contents/0100000000001000/uninstall.journal";
@@ -197,13 +239,78 @@ inline bool readIdentity(const std::string& path, Identity& out) {
     return true;
 }
 
-inline std::string requestBody(const Identity& identity) {
+inline bool isLowerHexText(const std::string& text, std::size_t length) {
+    if (text.size() != length) return false;
+    for (char c : text) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+// A nonce for one removal confirmation: 32 hex characters from 16 random bytes.
+//
+// The menu draws a new one every time the player confirms, and the daemon records
+// the one it adopted. That is what distinguishes a fresh confirmation from the
+// request a transaction already consumed when its removal failed: the two bodies
+// would otherwise be identical, and an identical reinstall reproduces them both.
+inline std::string makeRequestNonce() {
+    std::uint8_t bytes[16]{};
+#if defined(__SWITCH__)
+    // libnx; <switch.h> is included by every console translation unit that uses
+    // this header. Declared here so the header stays usable without libnx.
+    extern "C" void randomGet(void* buf, std::size_t len);
+    randomGet(bytes, sizeof(bytes));
+#else
+    // Host fixtures only need distinct nonces across boots and restarts of the
+    // suite; unpredictability is the console's concern, not theirs.
+    static std::uint64_t seed = 0x9E3779B97F4A7C15ull;
+    seed ^= static_cast<std::uint64_t>(std::time(nullptr)) << 17;
+    for (auto& byte : bytes) {
+        seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+        byte = static_cast<std::uint8_t>(seed >> 33);
+    }
+#endif
+    return switchu::sha256::dataHex(bytes, sizeof(bytes)).substr(0, 32);
+}
+
+inline std::string requestBody(const Identity& identity, const std::string& nonce) {
+    return std::string(kRequestHeaderV3) + kNoncePrefix + nonce + "\n" +
+           kBrkPrefix + identity.text() + "\n";
+}
+
+// The pre-nonce body, kept so a fixture (and a diagnostic) can reproduce what an
+// unpublished v2 candidate left on a card. It is never authority.
+inline std::string requestBodyV2(const Identity& identity) {
     return std::string(kRequestHeaderV2) + kBrkPrefix + identity.text() + "\n";
+}
+
+// Accepts exactly the v3 body: header, one nonce line, one brk line.
+inline bool parseRequestBodyV3(const std::string& body, Identity& out, std::string& nonce) {
+    const std::string header = kRequestHeaderV3;
+    if (body.size() <= header.size() || body.compare(0, header.size(), header) != 0) return false;
+    std::string rest = body.substr(header.size());
+    if (rest.size() <= std::strlen(kNoncePrefix) + 1) return false;
+    if (rest.compare(0, std::strlen(kNoncePrefix), kNoncePrefix) != 0) return false;
+    const std::size_t nonceEnd = rest.find('\n');
+    if (nonceEnd == std::string::npos) return false;
+    const std::string value = rest.substr(std::strlen(kNoncePrefix), nonceEnd - std::strlen(kNoncePrefix));
+    if (!isLowerHexText(value, 32)) return false;
+    rest = rest.substr(nonceEnd + 1);
+    if (rest.size() <= std::strlen(kBrkPrefix) + 1) return false;
+    if (rest.compare(0, std::strlen(kBrkPrefix), kBrkPrefix) != 0) return false;
+    if (rest.back() != '\n') return false;
+    const std::string identityText = rest.substr(std::strlen(kBrkPrefix), rest.size() - std::strlen(kBrkPrefix) - 1);
+    if (identityText.find('\n') != std::string::npos) return false;
+    Identity parsed{};
+    if (!parseIdentity(identityText, parsed)) return false;
+    out = parsed;
+    nonce = value;
+    return true;
 }
 
 // Accepts exactly the v2 body. Anything else is not a v2 request; the caller
 // decides separately whether it is a legacy marker.
-inline bool parseRequestBody(const std::string& body, Identity& out) {
+inline bool parseRequestBodyV2(const std::string& body, Identity& out) {
     const std::string header = kRequestHeaderV2;
     if (body.size() <= header.size() || body.compare(0, header.size(), header) != 0) return false;
     const std::string rest = body.substr(header.size());
@@ -216,6 +323,19 @@ inline bool parseRequestBody(const std::string& body, Identity& out) {
     if (!parseIdentity(value, parsed)) return false;
     out = parsed;
     return true;
+}
+
+// Which shape a request body has. Only V3 can carry authority.
+inline RequestVersion classifyRequestBody(const std::string& body, Identity& identity, std::string& nonce) {
+    if (parseRequestBodyV3(body, identity, nonce)) return RequestVersion::V3;
+    Identity legacy{};
+    if (parseRequestBodyV2(body, legacy)) {
+        identity = legacy;
+        nonce.clear();
+        return RequestVersion::V2;
+    }
+    nonce.clear();
+    return RequestVersion::None;
 }
 
 } // namespace switchu::self_uninstall

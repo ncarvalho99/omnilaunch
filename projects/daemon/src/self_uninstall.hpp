@@ -28,6 +28,13 @@ enum class StagedRequestResult {
     // The request or journal is not authority for this installation: it was
     // moved aside and nothing was destroyed. The caller keeps booting.
     Stale,
+    // The journal belonged to an earlier transaction that this installation has
+    // replaced: a path it deleted and recorded came back, or the installation
+    // was written again since it started. The journal and any leftover request
+    // are neutralised, a diagnostic is written, nothing is destroyed and no
+    // power request follows. This installation is not being removed, so a staged
+    // update still applies; a renewed confirmation is a new transaction.
+    Superseded,
     // Progress cannot be persisted or made (journal, request removal, commit or
     // authority removal failed). Cleanup authority is kept and the caller must
     // NOT reboot into the same unresolved operation.
@@ -38,12 +45,23 @@ enum class StagedRequestResult {
 };
 
 // Whether the daemon may reboot after this outcome. Only a terminal removal or a
-// retry that can make progress justifies a reboot; a blocked, stale or
-// abandoned request never does, or the console loops on the same state.
+// retry that can make progress justifies a reboot; a blocked, stale, superseded
+// or abandoned request never does, or the console loops on the same state.
 inline bool shouldRebootAfter(StagedRequestResult result) {
     return result == StagedRequestResult::Applied ||
            result == StagedRequestResult::AppliedWithResiduals ||
            result == StagedRequestResult::Pending;
+}
+
+// Whether this outcome must keep a staged launcher update from being applied.
+// Only an outcome that still holds cleanup authority over THIS installation does:
+// the staged payload would restore the override the player asked to remove. A
+// stale or superseded transaction has no authority over the installation on the
+// card, so it must not block anything the player staged afterwards.
+inline bool blocksStagedUpdate(StagedRequestResult result) {
+    return result == StagedRequestResult::Blocked ||
+           result == StagedRequestResult::Abandoned ||
+           result == StagedRequestResult::Stale;
 }
 
 inline const char* resultName(StagedRequestResult result) {
@@ -53,6 +71,7 @@ inline const char* resultName(StagedRequestResult result) {
     case StagedRequestResult::Applied: return "applied";
     case StagedRequestResult::AppliedWithResiduals: return "applied-with-residuals";
     case StagedRequestResult::Stale: return "stale";
+    case StagedRequestResult::Superseded: return "superseded";
     case StagedRequestResult::Blocked: return "blocked";
     case StagedRequestResult::Abandoned: return "abandoned";
     }

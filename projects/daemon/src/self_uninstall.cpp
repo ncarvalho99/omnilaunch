@@ -77,23 +77,33 @@ bool writeWholeFile(const std::string& path, const std::string& body) {
     return true;
 }
 
-enum class RequestKind { None, V2, Legacy, Unreadable, Unrecognised };
+enum class RequestKind { None, V3, V2, Legacy, Unreadable, Unrecognised };
 
-RequestKind classifyRequest(const std::string& body, Identity& identity) {
+RequestKind classifyRequest(const std::string& body, Identity& identity, std::string& nonce) {
     if (body == kRequestContents) return RequestKind::Legacy;
-    if (parseRequestBody(body, identity)) return RequestKind::V2;
+    switch (classifyRequestBody(body, identity, nonce)) {
+    case RequestVersion::V3: return RequestKind::V3;
+    case RequestVersion::V2: return RequestKind::V2;
+    case RequestVersion::None: break;
+    }
     return RequestKind::Unrecognised;
 }
 
 // ---------------------------------------------------------------------------
-// Journal v2. Bound to one installation; a journal that does not prove that
-// binding is never resumed.
+// Journal v3. Bound to one installation and to the owned paths this transaction
+// has already destroyed; a journal that proves neither is never resumed.
 struct JournalState {
     bool exists = false;
     bool valid = false;
     int attempts = 0;
     Identity identity;
-    std::int64_t mtime = 0;
+    // Nonce of the request this transaction was adopted from. A request that
+    // still carries it is this transaction's leftover, not fresh authorisation.
+    std::string adopted;
+    // Bit i: boundary plan entry i was deleted and verified absent. This is the
+    // reinstall boundary the distribution archive cannot reproduce, because
+    // restoring the archive puts every one of those paths back.
+    std::uint32_t gone = 0;
     std::string wk;
     std::string id;
     std::string lastPhase;
@@ -113,6 +123,14 @@ bool isHex(const std::string& text, std::size_t length) {
         if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
     }
     return true;
+}
+
+std::string goneMaskText(std::uint32_t gone) {
+    static const char digits[] = "0123456789abcdef";
+    std::string out;
+    out.push_back(digits[(gone >> 4) & 0xf]);
+    out.push_back(digits[gone & 0xf]);
+    return out;
 }
 
 JournalState readJournal(const std::string& journalPath) {
@@ -136,17 +154,20 @@ JournalState readJournal(const std::string& journalPath) {
     while ((n = std::fread(buffer, 1, sizeof(buffer), f)) > 0) text.append(buffer, n);
     std::fclose(f);
 
-    // A v1 journal (magic + build_id) or a torn line is not v2, and is not
-    // authority: it is adjudicated by the caller, never resumed from.
-    const std::string magic = "OmniLaunch uninstall journal v2\n";
+    // A v1 journal (magic + build_id) or a v2 journal (no boundary, no adopted
+    // nonce) cannot prove what this one must prove, and a torn line is not a
+    // journal at all. None of them is authority: the caller adjudicates them.
+    const std::string magic = kJournalMagicV3;
     if (text.size() <= magic.size() || text.compare(0, magic.size(), magic) != 0) return state;
 
     std::string brk;
+    std::string boundary;
+    std::string goneText;
     bool sawKind = false;
     std::size_t pos = magic.size();
     while (pos < text.size()) {
         const std::size_t end = text.find('\n', pos);
-        if (end == std::string::npos) return state;      // a cut line: not a v2 journal
+        if (end == std::string::npos) return state;      // a cut line: not a journal
         const std::string line = text.substr(pos, end - pos);
         pos = end + 1;
         if (line.rfind("kind=", 0) == 0) {
@@ -155,10 +176,16 @@ JournalState readJournal(const std::string& journalPath) {
         } else if (line.rfind("attempts=", 0) == 0) {
             state.attempts = std::atoi(line.c_str() + 9);
             if (state.attempts < 0) return state;
+        } else if (line.rfind("adopted=", 0) == 0) {
+            state.adopted = line.substr(8);
+        } else if (line.rfind("boundary=", 0) == 0) {
+            boundary = line.substr(9);
+        } else if (line.rfind("gone=", 0) == 0) {
+            goneText = line.substr(5);
         } else if (line.rfind("brk=", 0) == 0) {
             brk = line.substr(4);
         } else if (line.rfind("mtime=", 0) == 0) {
-            state.mtime = static_cast<std::int64_t>(std::strtoll(line.c_str() + 6, nullptr, 10));
+            // Diagnostic duplicate of the mtime already carried by brk=.
         } else if (line.rfind("wk=", 0) == 0) {
             state.wk = line.substr(3);
         } else if (line.rfind("id=", 0) == 0) {
@@ -174,6 +201,14 @@ JournalState readJournal(const std::string& journalPath) {
     if (!sawKind || brk.empty() || !parseIdentity(brk, parsed)) return state;
     if (!isHex(state.wk, 32) || !isHex(state.id, 64)) return state;
     if (journalId(brk, state.wk) != state.id) return state;
+    // A transaction that cannot name its own request nonce, or the plan its bits
+    // belong to, is not resumed: it must not guess
+    // either way.
+    if (!isHex(state.adopted, 32)) return state;
+    if (boundary != kBoundaryPlanVersion) return state;
+    if (!isHex(goneText, 2)) return state;
+    state.gone = static_cast<std::uint32_t>(std::strtoul(goneText.c_str(), nullptr, 16));
+    if (state.gone >= (1u << kBoundaryPlanCount)) return state;
     state.identity = parsed;
     state.valid = true;
     return state;
@@ -187,9 +222,12 @@ bool writeJournal(const std::string& journalPath, const JournalState& state) {
     if (g_journalWriteFaultHook && g_journalWriteFaultHook()) return false;
 #endif
     const std::string brk = state.identity.text();
-    std::string body = "OmniLaunch uninstall journal v2\n";
+    std::string body = kJournalMagicV3;
     body += "kind=uninstall\n";
     body += "attempts=" + std::to_string(state.attempts) + "\n";
+    body += "adopted=" + state.adopted + "\n";
+    body += "boundary=" + std::string(kBoundaryPlanVersion) + "\n";
+    body += "gone=" + goneMaskText(state.gone) + "\n";
     body += "brk=" + brk + "\n";
     body += "mtime=" + std::to_string(state.identity.mtime) + "\n";
     body += "wk=" + state.wk + "\n";
@@ -476,6 +514,7 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     const bool installedKnown = readIdentity(identityFile, installed);
 
     Identity requested{};
+    std::string requestNonce;
     RequestKind kind = RequestKind::None;
     if (requestExists) {
         std::string body;
@@ -484,10 +523,13 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         } else if (!readWholeFile(requestFile, body)) {
             kind = RequestKind::Unreadable;
         } else {
-            kind = classifyRequest(body, requested);
+            kind = classifyRequest(body, requested, requestNonce);
         }
     }
-    const bool requestIsAuthority = kind == RequestKind::V2 && installedKnown && requested == installed;
+    // Only a v3 request can authorise destruction: it names this installation AND
+    // carries a nonce, which is what separates a fresh confirmation from the
+    // request a journal already adopted (its consume failed, so it survived).
+    const bool requestIsAuthority = kind == RequestKind::V3 && installedKnown && requested == installed;
 
     JournalState journal{};
     if (journalExists) {
@@ -504,7 +546,7 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         }
     }
 
-    const auto neutralise = [&](const char* reason) {
+    const auto neutralise = [&](const char* reason, StagedRequestResult success) {
         // Every path is handled only when it exists: a truncated temporary copy
         // with no journal must not turn every boot into a permanent Blocked.
         std::vector<std::string> failed;
@@ -525,60 +567,19 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
             stats->phase = "neutralise";
             return StagedRequestResult::Blocked;
         }
-        return StagedRequestResult::Stale;
+        return success;
     };
 
-    // --- Adjudication. Only a v2 request for THIS installation, or a v2 journal
-    // proven by its own binding, may destroy anything.
-    if (journalExists && !journal.valid) {
-        if (!requestIsAuthority) return neutralise("unrecognised, torn or legacy journal");
-        switchu::FileLog::log("[uninstall] journal unusable but the request is valid for this installation; re-keying");
-        journalExists = false;
+    // CRASH-CONSISTENT ORDER: journal first (committed), request second. Both the
+    // original request and a renewed confirmation go through here, so a re-key is
+    // the same transaction start as the first one.
+    const auto startTransaction = [&]() {
         journal = JournalState{};
-    } else if (journalExists) {
-        const bool sameInstallation = installedKnown && journal.identity == installed;
-        if (!sameInstallation) return neutralise("journal belongs to another or unverifiable installation");
-        if (kind == RequestKind::V2 && !(requested == installed))
-            return neutralise("request identity does not match this installation");
-
-        // Bytes alone do not separate a resumed transaction from a reinstall of
-        // the same release: a player who re-extracts the identical zip keeps the
-        // journal and would have the fresh copy purged. The timestamp is read by
-        // the daemon on both sides of the transaction (never by the menu), so a
-        // difference means the installation was written again. A new v2 request
-        // is fresh authorisation and re-keys the transaction; without one the
-        // destructive work stops with a diagnostic instead of guessing.
-        const bool boundaryMoved = installed.mtime != journal.identity.mtime;
-        if (boundaryMoved) {
-            if (!requestIsAuthority) {
-                switchu::FileLog::log("[uninstall] installation changed since this transaction started "
-                                       "(journal=%lld installed=%lld); not purging; confirm removal again",
-                                       static_cast<long long>(journal.identity.mtime),
-                                       static_cast<long long>(installed.mtime));
-                stats->phase = "installation-changed";
-                return StagedRequestResult::Blocked;
-            }
-            switchu::FileLog::log("[uninstall] installation changed; a new request re-authorises the transaction");
-            journalExists = false;
-            journal = JournalState{};
-        }
-    }
-
-    if (!journalExists) {
-        if (!requestIsAuthority) {
-            const char* reason = "unrecognised request preserved";
-            if (kind == RequestKind::Legacy) reason = "legacy v1 request is ambiguous; preserved";
-            else if (kind == RequestKind::V2 && !installedKnown) reason = "request identity unverifiable; preserved";
-            else if (kind == RequestKind::V2) reason = "request is for a different installation; preserved";
-            else if (kind == RequestKind::Unreadable) reason = "request unreadable; preserved";
-            return neutralise(reason);
-        }
-
-        // CRASH-CONSISTENT ORDER: journal first (committed), request second.
         journal.valid = true;
         journal.attempts = 0;
         journal.identity = installed;
-        journal.mtime = installed.mtime;
+        journal.adopted = requestNonce;
+        journal.gone = 0;
         journal.wk = randomHex32();
         std::error_code ec;
         std::filesystem::create_directories(overrideDir, ec);
@@ -588,17 +589,124 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
             stats->journalPersistenceFailed = true;
             stats->phase = "journal-write";
             stats->firstFailedPath = journalFile;
-            return StagedRequestResult::Blocked;
+            return false;
         }
+        journalExists = true;
+        return true;
+    };
+
+    const auto consumeRequest = [&]() {
+        if (!requestExists) return true;
         if (!removePath(requestFile)) {
             switchu::FileLog::log("[uninstall] could not consume the request: %s; journal kept", strerror(errno));
             stats->phase = "request-consume";
             stats->firstFailedPath = requestFile;
-            return StagedRequestResult::Blocked;
+            return false;
         }
-        journalExists = true;
+        requestExists = false;
         commitCard("consume uninstall request");
         switchu::FileLog::log("[uninstall] staged request consumed into transaction journal");
+        return true;
+    };
+
+    // The previous transaction is not authority over the installation on the card.
+    // Neutralise it (renames only), leave a diagnostic, and let this boot continue
+    // as what it is: a different installation the player did not ask to remove.
+    // No reboot, and no permanent Blocked, which would also refuse the staged
+    // update the player downloaded afterwards.
+    const auto supersede = [&](const char* phase, const std::string& evidencePath) {
+        JournalState report = journal;
+        report.lastPhase = phase;
+        report.lastPath = evidencePath;
+        stats->residualReportWritten = writeResidualReport(residualFile, report, evidencePath);
+        if (!stats->residualReportWritten)
+            switchu::FileLog::log("[uninstall] CRITICAL: could not write the residual report");
+        stats->phase = phase;
+        return neutralise("earlier removal superseded; it is not authority over this installation",
+                          StagedRequestResult::Superseded);
+    };
+
+    // --- Adjudication. Only a v3 request for THIS installation, or a v3 journal
+    // that still proves its binding and its boundary, may destroy anything.
+    if (journalExists && !journal.valid) {
+        if (!requestIsAuthority) return neutralise("unrecognised, torn, v1 or v2 journal", StagedRequestResult::Stale);
+        switchu::FileLog::log("[uninstall] journal unusable but a v3 request is valid for this installation; re-keying");
+        if (!startTransaction()) return StagedRequestResult::Blocked;
+        if (!consumeRequest()) return StagedRequestResult::Blocked;
+    } else if (journalExists) {
+        const bool sameInstallation = installedKnown && journal.identity == installed;
+        if (!sameInstallation) return neutralise("journal belongs to another or unverifiable installation",
+                                                 StagedRequestResult::Stale);
+
+        // A request that still carries the nonce this transaction adopted is its
+        // own leftover, never a new confirmation: an identical reinstall would
+        // otherwise reproduce it and re-authorise the removal.
+        const bool freshRequest = requestIsAuthority && requestNonce != journal.adopted;
+
+        // 1. The boundary the distribution cannot reproduce. Bytes and mtime are
+        //    reproducible by re-extracting the same zip (it carries a fixed
+        //    timestamp); a path this transaction deleted and recorded coming back
+        //    is not, because restoring the archive restores it by definition.
+        int reappeared = -1;
+        for (std::size_t i = 0; i < kBoundaryPlanCount && reappeared < 0; ++i) {
+            if ((journal.gone & (1u << i)) == 0) continue;
+            struct stat goneInfo {};
+            if (stat(joinRoot(root, kBoundaryPlan[i]).c_str(), &goneInfo) == 0)
+                reappeared = static_cast<int>(i);
+        }
+        // 2. Same bytes but a different timestamp: the file was written again, or
+        //    the timestamp the console reports is not stable. Either way this
+        //    transaction cannot prove it still owns the installation it started
+        //    on, and a purge would be a guess. `st_mtime` never decides a purge,
+        //    only whether the transaction still holds; the boundary above is what
+        //    proves a reinstall. A timestamp that could not be read (0) is not
+        //    evidence: libnx derives it from the time service, which is not up at
+        //    every point of the boot, so only two real values that disagree count.
+        const bool mtimeKnown = journal.identity.mtime != 0 && installed.mtime != 0;
+        const bool rewritten = mtimeKnown && installed.mtime != journal.identity.mtime;
+
+        if (reappeared >= 0 || rewritten) {
+            const std::string evidence = reappeared >= 0
+                ? joinRoot(root, kBoundaryPlan[reappeared])
+                : identityFile;
+            switchu::FileLog::log(
+                "[uninstall] installation %s since this transaction started "
+                "(recorded-path-exists=%d journal=%lld installed=%lld); not purging",
+                reappeared >= 0 ? "was reinstalled" : "was written again",
+                reappeared >= 0 ? 1 : 0,
+                static_cast<long long>(journal.identity.mtime),
+                static_cast<long long>(installed.mtime));
+            if (freshRequest) {
+                switchu::FileLog::log("[uninstall] a new confirmation re-authorises the transaction");
+                if (!startTransaction()) return StagedRequestResult::Blocked;
+                if (!consumeRequest()) return StagedRequestResult::Blocked;
+            } else {
+                return supersede(reappeared >= 0 ? "installation-reinstalled" : "installation-rewritten",
+                                 evidence);
+            }
+        } else if (requestIsAuthority && requestNonce == journal.adopted) {
+            // This transaction's own leftover request. It is not authority by
+            // itself, and consuming it now keeps it from looking like a fresh
+            // confirmation if the journal is ever neutralised.
+            if (!removePath(requestFile))
+                switchu::FileLog::log("[uninstall] leftover request still cannot be consumed; the journal records it");
+            else
+                requestExists = false;
+        }
+    }
+
+    if (!journalExists) {
+        if (!requestIsAuthority) {
+            const char* reason = "unrecognised request preserved";
+            if (kind == RequestKind::Legacy) reason = "legacy v1 request is ambiguous; preserved";
+            else if (kind == RequestKind::V2) reason = "v2 request cannot prove a fresh confirmation; preserved";
+            else if (kind == RequestKind::V3 && !installedKnown) reason = "request identity unverifiable; preserved";
+            else if (kind == RequestKind::V3) reason = "request is for a different installation; preserved";
+            else if (kind == RequestKind::Unreadable) reason = "request unreadable; preserved";
+            return neutralise(reason, StagedRequestResult::Stale);
+        }
+        if (!startTransaction()) return StagedRequestResult::Blocked;
+        if (!consumeRequest()) return StagedRequestResult::Blocked;
     }
 
     // --- Bounded attempts. Exhaustion is a terminal diagnosis, not a purge.
@@ -632,19 +740,59 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     std::string failedPath;
     std::string failedPhase;
     if (!hbOk) { failedPhase = "hbmenu"; }
-    // The menu binary is the installation identity the journal is validated
-    // against, so its directory goes LAST: a retry after an interrupted purge
-    // must still be able to prove which installation the transaction belongs to.
-    // Only a complete purge removes it, and the verification below still requires
-    // it to be gone.
-    const std::string nonDaemonPaths[] = {
-        joinRoot(root, kRelNotifierDirectory),
-        joinRoot(root, kRelMenuNro),
-        joinRoot(root, kRelLoaderDirectory),
-        joinRoot(root, kRelLoaderStandaloneNro),
-        joinRoot(root, kRelManagerDirectory),
-        joinRoot(root, kRelManagerNro),
-        joinRoot(root, kRelUltrahandPackageDirectory),
+
+    std::atomic<uint64_t> count{0};
+
+    // 2. Boundary phase: the archive-owned paths, each deletion recorded in the
+    //    journal before the next one starts. This is what makes a reinstall of the
+    //    same archive visible even when the zip reproduces bytes and timestamps by
+    //    design: restoring the archive restores exactly the paths the record says
+    //    this transaction deleted. A failed deletion keeps its bit clear and the
+    //    attempt continues; the next attempt retries that path.
+    for (std::size_t i = 0; i < kBoundaryPlanCount; ++i) {
+        const std::string path = joinRoot(root, kBoundaryPlan[i]);
+        // Already deleted and recorded by an earlier attempt: nothing to remove
+        // and nothing to rewrite, which keeps a retry to one journal write.
+        if ((journal.gone & (1u << i)) != 0) {
+            struct stat recorded {};
+            if (stat(path.c_str(), &recorded) != 0) continue;
+        }
+        std::string itemFailed;
+        if (!switchu::removeRecursive(path, &itemFailed, &count)) {
+            allRemoved = false;
+            switchu::FileLog::log("[uninstall] failed to remove path: %s", itemFailed.c_str());
+            if (stats->firstFailedPath.empty()) stats->firstFailedPath = itemFailed;
+            if (failedPath.empty()) { failedPath = itemFailed; failedPhase = "inventory"; }
+            continue;
+        }
+        struct stat goneInfo {};
+        if (stat(path.c_str(), &goneInfo) == 0) {
+            allRemoved = false;
+            switchu::FileLog::log("[uninstall] path still present after removal: %s", path.c_str());
+            if (stats->firstFailedPath.empty()) stats->firstFailedPath = path;
+            if (failedPath.empty()) { failedPath = path; failedPhase = "inventory"; }
+            continue;
+        }
+        journal.gone |= (1u << i);
+        if (!writeJournal(journalFile, journal)) {
+            // The deletion happened and its record did not. Re-running an absent
+            // path is idempotent, so the next boot simply retries; a reinstall
+            // that lands exactly in this window is a known limitation of the
+            // design. Every later path is
+            // protected by the bits already recorded.
+            switchu::FileLog::log(
+                "[uninstall] CRITICAL: could not record boundary progress at %s: %s; not purging further",
+                path.c_str(), strerror(errno));
+            stats->journalPersistenceFailed = true;
+            stats->phase = "journal-progress";
+            stats->firstFailedPath = path;
+            return StagedRequestResult::Blocked;
+        }
+    }
+
+    // 3. The rest of the product's paths: removed in the same attempt, but not
+    //    part of the boundary (see kBoundaryPlan for why each one is excluded).
+    const std::string remainingPaths[] = {
         joinRoot(root, kRelManagerBootLog),
         joinRoot(root, kRelLegacyMenuDirectory),
         joinRoot(root, kRelLegacyMenuNro),
@@ -656,11 +804,8 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         joinRoot(root, kRelLegacyBackupDirectory),
         joinRoot(root, kRelLegacyConfigDirectory),
         joinRoot(root, kRelBackupDirectory),
-        joinRoot(root, kRelMenuDirectory),
     };
-
-    std::atomic<uint64_t> count{0};
-    for (const auto& p : nonDaemonPaths) {
+    for (const auto& p : remainingPaths) {
         std::string itemFailed;
         if (!switchu::removeRecursive(p, &itemFailed, &count)) {
             allRemoved = false;
@@ -670,7 +815,7 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         }
     }
 
-    // 3. Configuration, themes, artwork, cache and the log directory.
+    // 4. Configuration, themes, artwork, cache and the log directory.
     switchu::FileLog::close();
     const std::string configDir = joinRoot(root, kRelConfigDirectory);
     std::string configFailed;
@@ -684,12 +829,16 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     }
     stats->removedItems = static_cast<uint32_t>(count.load());
 
-    // 4. Verification, not the absence of an error return.
+    // 5. Verification, not the absence of an error return.
     bool residualsExist = false;
     struct stat verifySt {};
     if (stat(configDir.c_str(), &verifySt) == 0) residualsExist = true;
-    for (const auto& p : nonDaemonPaths) {
-        if (stat(p.c_str(), &verifySt) == 0) { residualsExist = true; break; }
+    for (std::size_t i = 0; i < kBoundaryPlanCount && !residualsExist; ++i) {
+        if (stat(joinRoot(root, kBoundaryPlan[i]).c_str(), &verifySt) == 0) residualsExist = true;
+    }
+    for (const auto& p : remainingPaths) {
+        if (residualsExist) break;
+        if (stat(p.c_str(), &verifySt) == 0) residualsExist = true;
     }
 
     if (allRemoved && !residualsExist) {
