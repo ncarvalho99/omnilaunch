@@ -2901,8 +2901,11 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     // An already-confirmed in-flight still is reconciled below by path so a
     // re-apply of the same background does not decode it a second time.
     m_themeStartupGate.cancel();
-    // Remember the previous video resource before rebuilding this apply's
-    // fallback/pending state so a true video change still triggers reload.
+    // Remember the previous video expectation/resource before rebuilding this
+    // apply's fallback/pending state so a true video change, or a switch away
+    // from a previous video theme that no longer has a video resource, still
+    // triggers reload/teardown even when m_backgroundImageLoaded is false.
+    const bool previousThemeVideoExpected = m_themeVideoExpected;
     const std::string previousThemeVideoPath = m_themeVideoExpectedPath;
     // The video-theme frame-sequence fallback belongs to this apply only.
     m_themeSequenceFallbackPaths.clear();
@@ -2985,6 +2988,8 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
         && pathExists(backgroundVideoPath);
     // A clip the player already refused or gave up on is not wanted again: it
     // used to be re-opened (and re-rejected) on every theme apply.
+    const bool videoTeardown = switchu::startup::videoTeardownNeeded(
+        previousThemeVideoExpected, videoExists);
     const bool videoKnownBad = videoExists && m_background &&
         m_background->failedVideoPath() == backgroundVideoPath;
     if (videoKnownBad)
@@ -3044,12 +3049,13 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
         }
     }
     const bool videoResourceChanged = wantsVideo && backgroundVideoPath != previousThemeVideoPath;
+    const bool videoWorkNeeded = switchu::startup::videoWorkNeededForApply(
+        wantsVideo, isVideoLoaded, videoResourceChanged, videoTeardown);
     const bool backgroundImageNeedsReload = forceResourceReload
         || m_loadedBackgroundImagePath != desiredBackgroundImagePath
         || m_backgroundImageLoaded != wantsBackgroundImage
         || framesWorkNeeded
-        || wantsVideo != isVideoLoaded
-        || videoResourceChanged;
+        || videoWorkNeeded;
 
     // Reconcile an in-flight deferred still on every apply, including a new
     // theme with no background (which needs no reload at all). Same desired
@@ -3078,7 +3084,6 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
         m_deferredStillRequestedPath.clear();
         preservePendingStill = false;
     }
-    const bool videoWorkNeeded = wantsVideo != isVideoLoaded || videoResourceChanged;
     const bool backgroundReloadNeeded =
         switchu::startup::backgroundReloadWithPendingStill(
             backgroundImageNeedsReload, preservePendingStill, forceResourceReload,
@@ -3344,12 +3349,24 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                           imageExists ? 1 : 0,
                           1,
                           imageLoaded ? 1 : 0);
-            if (!imageLoaded && !wantsVideo && !preservePendingStill) {
-                if (m_backgroundImageLoaded)
+            if (!imageLoaded && !wantsVideo) {
+                if (switchu::startup::backgroundResourcesNeedTeardown(
+                        imageLoaded, wantsVideo, preservePendingStill)) {
                     m_background->clearImage();
-                m_backgroundImageLoaded = false;
-                m_loadedBackgroundImagePath.clear();
-                DebugLog::log("[theme-apply] background image cleared");
+                    m_backgroundImageLoaded = false;
+                    m_loadedBackgroundImagePath.clear();
+                    DebugLog::log("[theme-apply] background image cleared");
+                } else if (preservePendingStill &&
+                           (videoTeardown || framesWorkNeeded)) {
+                    // Preserve the valid pending still request, but retire any
+                    // stale previous-theme player, recovery state, frames and
+                    // arena through the existing empty-path video teardown;
+                    // loadVideo("", false) leaves m_pendingStill untouched.
+                    m_background->loadVideo("", false);
+                    m_backgroundImageLoaded = false;
+                    m_loadedBackgroundImagePath.clear();
+                    DebugLog::log("[theme-apply] stale background resources retired while preserving pending still");
+                }
             } else if (imageLoaded && !preservePendingStill) {
                 m_backgroundImageLoaded = true;
                 if (!posterPath.empty())

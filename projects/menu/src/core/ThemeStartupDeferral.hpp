@@ -210,6 +210,32 @@ inline bool framesNeedWork(bool wantsFrames, bool wantsVideo, bool videoHealthy,
     return loadFrames || retireLoadedFrames;
 }
 
+// A previous theme may still own an open video player, its texture, or an
+// active recovery retry even when the new apply sees no open player and its
+// still-loaded flag is false. An apply that has no existing video resource
+// (for example a switch to a theme without background) must schedule the
+// teardown path; same-theme reapplies that still own a clip keep their
+// existing no-churn behavior.
+inline bool videoTeardownNeeded(bool previousThemeVideoExpected, bool hasVideoResource) {
+    return previousThemeVideoExpected && !hasVideoResource;
+}
+
+// Shared video-work decision for a theme apply: new/changed clip, clip removal,
+// or a switch away from a previous video theme that can no longer provide a
+// video resource.
+inline bool videoWorkNeededForApply(bool wantsVideo, bool isVideoLoaded,
+                                    bool videoResourceChanged, bool videoTeardown) {
+    return wantsVideo != isVideoLoaded || videoResourceChanged || videoTeardown;
+}
+
+// Tear down previous background resources only when this apply produced no
+// replacement and does not preserve a valid pending still request; clearImage
+// must not drop a new replacement or cancel a preserved pending still.
+inline bool backgroundResourcesNeedTeardown(bool replacementLoaded, bool wantsVideo,
+                                            bool preservePendingStill) {
+    return !replacementLoaded && !wantsVideo && !preservePendingStill;
+}
+
 // Whether a video failure is terminal under the widget's retry budget: no
 // active path to retry, or all three recovery attempts are used. Used for both
 // asynchronous worker failures and synchronous open() failures.
