@@ -29,7 +29,7 @@ xmake f --yes -p cross -m release -a aarch64 --toolchain=devkita64 -o build/prep
 
 # Freeze the project package repository at its exact pinned revision.
 mkdir -p "$PREP/.xmake/project-repos"
-for repo in /src/.xmake/linux/x86_64/repositories/*; do
+for repo in "/src/.xmake/$(uname -s | tr 'A-Z' 'a-z')/$(uname -m)/repositories"/*; do
     [ -d "$repo/.git" ] || continue
     cp -a "$repo" "$PREP/.xmake/project-repos/$(basename "$repo")"
 done

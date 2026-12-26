@@ -21,9 +21,15 @@ def _sha256_file(path):
     return h.hexdigest()
 
 
+def _walk_error(err):
+    raise err
+
+
 def compute_store_manifest(root):
+    if not os.path.isdir(root) or os.path.islink(root):
+        raise ValueError("dependency store root is missing or not a real directory: %s" % root)
     items = []
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(root, onerror=_walk_error):
         keep = []
         for d in sorted(dirnames):
             p = os.path.join(dirpath, d)
@@ -32,6 +38,8 @@ def compute_store_manifest(root):
                               "target": os.readlink(p)})
             else:
                 keep.append(d)
+                items.append({"path": os.path.relpath(p, root).replace(os.sep, "/"), "type": "dir",
+                              "mode": stat.S_IMODE(os.lstat(p).st_mode)})
         dirnames[:] = keep
         for f in sorted(filenames):
             p = os.path.join(dirpath, f)
@@ -42,7 +50,8 @@ def compute_store_manifest(root):
             if stat.S_ISLNK(st.st_mode):
                 items.append({"path": rel, "type": "symlink", "target": os.readlink(p)})
             elif stat.S_ISREG(st.st_mode):
-                items.append({"path": rel, "type": "file", "size": st.st_size, "sha256": _sha256_file(p)})
+                items.append({"path": rel, "type": "file", "mode": stat.S_IMODE(st.st_mode), "size": st.st_size,
+                              "sha256": _sha256_file(p)})
             else:
                 raise ValueError("special file in dependency store: %s" % rel)
     items.sort(key=lambda i: i["path"])

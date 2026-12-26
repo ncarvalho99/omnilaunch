@@ -366,6 +366,11 @@ local function generate_legacy_client_key_header(os, io, path, raise_fn)
     if key then
         key = key:trim()
     end
+    -- Credential-free diagnostic mode never embeds a key, even if one is present in the environment
+    -- or in ~/.switchu/client-key: the manifest labels such artifacts credential_free=true.
+    if has_config("allow_no_client_key") then
+        key = ""
+    end
 
     if not key or key == "" then
         if has_config("allow_no_client_key") then
