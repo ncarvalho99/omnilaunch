@@ -31,6 +31,34 @@ using namespace switchu::self_uninstall;
 constexpr int kMaxAttempts = 3;
 constexpr std::size_t kMaxRequestBytes = 4096;
 
+// Legacy sources whose start-up migration renames them into a boundary plan
+// entry. The migration runs before applyStagedRequest on every boot, so while
+// such a source is still on the card the destination it would recreate is not
+// safe to delete: the next boot would rename the source into the recorded path
+// and the boundary would read a reinstall of an installation whose menu this
+// attempt may already have removed. The pair is therefore a precondition, not a
+// retry: the entry is skipped while the source exists.
+//
+// Exactly one pair today. The daemon (main.cpp:209) and the menu (main.cpp:222)
+// both migrate switch/SwitchU into switch/OmniLaunch (plan bit 3). The config
+// pair (config/SwitchU -> config/OmniLaunch) is not a plan entry, and the legacy
+// Loader and Manager folders have no directory migration into a plan entry:
+// removeLegacyManager only deletes an empty legacy folder once the new Manager is
+// already installed, and never creates the destination.
+const char* legacySourceForBoundary(std::size_t index) {
+    struct Pair {
+        const char* destination;
+        const char* legacySource;
+    };
+    static const Pair kPairs[] = {
+        { kRelMenuDirectory, kRelLegacyMenuDirectory },
+    };
+    for (const auto& pair : kPairs) {
+        if (std::strcmp(kBoundaryPlan[index], pair.destination) == 0) return pair.legacySource;
+    }
+    return nullptr;
+}
+
 bool inspectRegularFile(const char* path, bool& exists) {
     struct stat info {};
     #if defined(_WIN32)
@@ -508,6 +536,13 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     if (!stats) stats = &scratch;
     struct stat tmpStat {};
 
+    // Renames `from` to `to` when it exists. Shared by neutralisation and by the
+    // failures where a request must not survive as authority.
+    const auto moveAside = [&](const std::string& from, const std::string& to) {
+        if (stat(from.c_str(), &tmpStat) != 0) return true;
+        return renameAside(from, to);
+    };
+
     bool requestExists = false;
     const bool requestRegular = inspectRegularFile(requestFile.c_str(), requestExists);
     bool journalExists = false;
@@ -549,6 +584,14 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
             // anything rewrites it, or the sole record would be overwritten.
             if (!replaceFile(journal.source, journalFile)) {
                 switchu::FileLog::log("[uninstall] could not promote the surviving journal copy");
+                // The request this boot saw is not authority when the transaction
+                // cannot be persisted. Moving it aside (best effort) keeps it from
+                // re-keying a purge after the player re-extracts the archive; if
+                // the card refuses even that, the request stays and is the exact
+                // remaining limitation.
+                if (!moveAside(requestFile, unresolvedRequestFile))
+                    switchu::FileLog::log(
+                        "[uninstall] CRITICAL: could not move the request aside: %s", strerror(errno));
                 stats->phase = "journal-promote";
                 return StagedRequestResult::Blocked;
             }
@@ -560,15 +603,13 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         // Every path is handled only when it exists: a truncated temporary copy
         // with no journal must not turn every boot into a permanent Blocked.
         std::vector<std::string> failed;
-        const auto moveAside = [&](const std::string& from, const std::string& to) {
-            if (stat(from.c_str(), &tmpStat) != 0) return;
-            if (!renameAside(from, to)) failed.push_back(from);
-        };
         if (journalExists) {
-            moveAside(journalFile, staleJournalFile);
-            moveAside(journalFile + ".tmp", staleJournalFile + ".tmp");
+            if (!moveAside(journalFile, staleJournalFile)) failed.push_back(journalFile);
+            if (!moveAside(journalFile + ".tmp", staleJournalFile + ".tmp"))
+                failed.push_back(journalFile + ".tmp");
         }
-        if (requestExists) moveAside(requestFile, unresolvedRequestFile);
+        if (requestExists && !moveAside(requestFile, unresolvedRequestFile))
+            failed.push_back(requestFile);
         switchu::FileLog::log("[uninstall] %s; no destructive work performed", reason);
         if (!failed.empty()) {
             switchu::FileLog::log("[uninstall] CRITICAL: could not neutralise %s: %s",
@@ -720,6 +761,14 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
             if (!writeJournal(journalFile, journal)) {
                 switchu::FileLog::log("[uninstall] CRITICAL: could not adopt the request: %s; not purging",
                                        strerror(errno));
+                // This confirmation was seen and not adopted. Leaving it on the
+                // card would let it re-key the transaction after a re-extraction
+                // and purge the fresh copy; moving it aside makes it inert now.
+                // Best effort: a card that refuses the rename keeps the request,
+                // and that exact case is the remaining limitation.
+                if (!moveAside(requestFile, unresolvedRequestFile))
+                    switchu::FileLog::log(
+                        "[uninstall] CRITICAL: could not move the request aside: %s", strerror(errno));
                 stats->journalPersistenceFailed = true;
                 stats->phase = "journal-adopt";
                 stats->firstFailedPath = journalFile;
@@ -782,11 +831,14 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     // leftover it could not move would be renamed into the boundary path on the
     // next boot and read as a reinstall. The source goes first, while nothing is
     // recorded yet; a failure here is retried in phase 3 with the other legacy
-    // paths.
+    // paths, and it keeps the boundary entry it migrates into from being deleted
+    // and recorded until it is gone (legacySourceForBoundary).
     {
+        const std::string legacyPath = joinRoot(root, kRelLegacyMenuDirectory);
         std::string legacyFailed;
-        if (!switchu::removeRecursive(joinRoot(root, kRelLegacyMenuDirectory), &legacyFailed, &count)) {
+        if (!switchu::removeRecursive(legacyPath, &legacyFailed, &count)) {
             switchu::FileLog::log("[uninstall] legacy menu directory not removed yet: %s", legacyFailed.c_str());
+            if (stats->firstFailedPath.empty()) stats->firstFailedPath = legacyFailed;
         }
     }
 
@@ -803,6 +855,24 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         if ((journal.gone & (1u << i)) != 0) {
             struct stat recorded {};
             if (stat(path.c_str(), &recorded) != 0) continue;
+        }
+        // A legacy source the boot migration would rename into this entry is a
+        // precondition: deleting and recording the entry while the source still
+        // exists would let the next boot recreate a recorded path and read as a
+        // reinstall with the menu already gone. Skip the entry; the attempt ends
+        // non-terminal and the next one retries it.
+        const char* legacySource = legacySourceForBoundary(i);
+        if (legacySource) {
+            const std::string legacyPath = joinRoot(root, legacySource);
+            struct stat legacyInfo {};
+            if (stat(legacyPath.c_str(), &legacyInfo) == 0) {
+                allRemoved = false;
+                switchu::FileLog::log("[uninstall] keeping %s: its legacy source %s still exists",
+                                       path.c_str(), legacyPath.c_str());
+                if (stats->firstFailedPath.empty()) stats->firstFailedPath = legacyPath;
+                if (failedPath.empty()) { failedPath = legacyPath; failedPhase = "legacy-precondition"; }
+                continue;
+            }
         }
         std::string itemFailed;
         if (!switchu::removeRecursive(path, &itemFailed, &count)) {
@@ -858,12 +928,15 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     };
     const std::string configDir = joinRoot(root, kRelConfigDirectory);
 
-    // Nothing else is destroyed until at least one boundary deletion is recorded.
+    // Phases 3 and 4 do not run until at least one boundary deletion is recorded.
     // An attempt that deleted nothing archive-owned has not proven which
     // installation it is working on, and every further path it removed would widen
     // the window in which a re-extraction cannot be told from the interrupted
-    // removal. The attempt then ends Pending (or Abandoned) with its authority
-    // intact, and the next one retries the boundary.
+    // removal. What still runs with gone == 0 is the hbmenu restore (phase 1) and
+    // the legacy-source removal above: the first puts the player's own launcher
+    // back, the second clears the folder the migration would otherwise rename into
+    // a boundary path. The attempt then ends Pending (or Abandoned) with its
+    // authority intact, and the next one retries the boundary.
     if (journal.gone == 0) {
         switchu::FileLog::log("[uninstall] no archive-owned path deleted; keeping the rest for the next attempt");
         allRemoved = false;
