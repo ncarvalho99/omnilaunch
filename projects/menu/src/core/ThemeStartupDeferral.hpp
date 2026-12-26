@@ -165,6 +165,19 @@ inline bool armThemeSequenceFallback(bool videoTheme, bool hasResolvedFrames,
            !sequenceLoaded && !hasFramesLoaded;
 }
 
+// Whether a video theme's sequence fallback should be armed for this apply:
+// no-reload re-applies rebuild it from current state; reload applies use the
+// sequence attempt/loaded outcome.
+inline bool themeVideoFallbackArmedForApply(bool backgroundReloadNeeded,
+                                            bool wantsVideo, bool hasResolvedFrames,
+                                            bool sequenceAttempted, bool sequenceLoaded,
+                                            bool hasFramesLoaded) {
+    if (!wantsVideo || !hasResolvedFrames)
+        return false;
+    return armThemeSequenceFallback(true, true, backgroundReloadNeeded && sequenceAttempted,
+                                    backgroundReloadNeeded && sequenceLoaded, hasFramesLoaded);
+}
+
 // Frames declared by a video theme are a fallback; they are pending work only
 // when no healthy video owns the background or no sequence has loaded yet.
 inline bool framesNeedWork(bool wantsFrames, bool wantsVideo, bool videoHealthy,

@@ -2901,6 +2901,9 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     // An already-confirmed in-flight still is reconciled below by path so a
     // re-apply of the same background does not decode it a second time.
     m_themeStartupGate.cancel();
+    // Remember the previous video resource before rebuilding this apply's
+    // fallback/pending state so a true video change still triggers reload.
+    const std::string previousThemeVideoPath = m_themeVideoExpectedPath;
     // The video-theme frame-sequence fallback belongs to this apply only.
     m_themeSequenceFallbackPaths.clear();
     m_themeSequenceFallbackFps = 0.f;
@@ -3031,11 +3034,22 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     const bool hasFramesLoaded = m_background && m_background->hasFrameSequenceLoaded();
     const bool framesWorkNeeded = switchu::startup::framesNeedWork(
         wantsFrames, wantsVideo, isVideoLoaded, hasFramesLoaded);
+    std::vector<std::string> resolvedFramePaths;
+    if (wantsFrames) {
+        resolvedFramePaths.reserve(preset.background.imageFrames.size());
+        for (const auto& rel : preset.background.imageFrames) {
+            std::string abs = resolveThemeAssetPath(preset, rel);
+            if (!abs.empty() && pathExists(abs))
+                resolvedFramePaths.push_back(std::move(abs));
+        }
+    }
+    const bool videoResourceChanged = wantsVideo && backgroundVideoPath != previousThemeVideoPath;
     const bool backgroundImageNeedsReload = forceResourceReload
         || m_loadedBackgroundImagePath != desiredBackgroundImagePath
         || m_backgroundImageLoaded != wantsBackgroundImage
         || framesWorkNeeded
-        || wantsVideo != isVideoLoaded;
+        || wantsVideo != isVideoLoaded
+        || videoResourceChanged;
 
     // Reconcile an in-flight deferred still on every apply, including a new
     // theme with no background (which needs no reload at all). Same desired
@@ -3212,15 +3226,6 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
             // the same way its single image is.
             bool imageLoaded = false;
             std::string posterPath = desiredBackgroundImagePath;
-            std::vector<std::string> resolvedFramePaths;
-            if (!preset.background.imageFrames.empty()) {
-                resolvedFramePaths.reserve(preset.background.imageFrames.size());
-                for (const auto& rel : preset.background.imageFrames) {
-                    std::string abs = resolveThemeAssetPath(preset, rel);
-                    if (!abs.empty() && pathExists(abs))
-                        resolvedFramePaths.push_back(std::move(abs));
-                }
-            }
             if (wantsVideo) {
                 m_themeVideoExpected = true;
                 m_themeVideoExpectedPath = backgroundVideoPath;
@@ -3323,8 +3328,10 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 m_themeSequenceFallbackFps = preset.background.imageFps;
                 m_themeSequenceFallbackStatePath = !posterPath.empty() ? posterPath
                                                                        : backgroundImagePath;
-                m_themeSequenceFallbackPending = switchu::startup::armThemeSequenceFallback(
-                    wantsVideo, true, sequenceAttempted, sequenceLoaded, hasFramesLoaded);
+                m_themeSequenceFallbackPending =
+                    switchu::startup::themeVideoFallbackArmedForApply(
+                        true, wantsVideo, true, sequenceAttempted, sequenceLoaded,
+                        hasFramesLoaded);
             }
             if (!imageLoaded && !m_themeStartupGate.pending() && !preservePendingStill)
                 imageLoaded = imageExists && m_background->loadImage(
@@ -3350,6 +3357,38 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                     m_loadedBackgroundImagePath = backgroundImagePath;
             }
         } else {
+            // Same video/poster re-applied without reload: rebuild the current
+            // theme's fallback state (without restarting a healthy video) so a
+            // pending poster/video failure can still trigger the sequence.
+            if (wantsVideo) {
+                m_themeVideoExpected = true;
+                m_themeVideoExpectedPath = backgroundVideoPath;
+                const bool posterIsStill = !desiredBackgroundImagePath.empty() &&
+                    !switchu::video::isVideoPath(desiredBackgroundImagePath);
+                m_themeVideoPosterExpected = posterIsStill;
+                if (!posterIsStill) {
+                    m_themeVideoPosterOutcomeFailed = true;
+                } else if (preservePendingStill ||
+                           (m_background && m_background->hasPendingStillFor(
+                                                m_deferredStillRequestedPath))) {
+                    m_themeVideoPosterOutcomeFailed = false;
+                } else if (m_backgroundImageLoaded &&
+                           m_loadedBackgroundImagePath == desiredBackgroundImagePath) {
+                    m_themeVideoPosterOutcomeFailed = false;
+                } else {
+                    m_themeVideoPosterOutcomeFailed = true;
+                }
+                if (!resolvedFramePaths.empty()) {
+                    m_themeSequenceFallbackPaths = resolvedFramePaths;
+                    m_themeSequenceFallbackFps = preset.background.imageFps;
+                    m_themeSequenceFallbackStatePath = !desiredBackgroundImagePath.empty()
+                                                           ? desiredBackgroundImagePath
+                                                           : backgroundImagePath;
+                    m_themeSequenceFallbackPending =
+                        switchu::startup::themeVideoFallbackArmedForApply(
+                            false, wantsVideo, true, false, false, hasFramesLoaded);
+                }
+            }
             DebugLog::log("[theme-apply] background image: path=%s exists=%d reloaded=%d loaded=%d",
                           safeLogPath(backgroundImagePath),
                           imageExists ? 1 : 0,
