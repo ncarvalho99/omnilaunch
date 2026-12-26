@@ -3279,7 +3279,7 @@ int main(int argc, char* argv[]) {
     // daemon-side fix in an update looked as though it had not shipped, and a
     // command the two disagreed about had nothing to catch it. The staging is
     // already cleared and committed by now, so this boots straight through.
-    if (!uninstallPending && switchu::daemon::update::applyStagedUpdate()) {
+    if (switchu::daemon::update::applyStagedUpdate()) {
         switchu::daemon::mem::snapshot("update");
         switchu::FileLog::log("[update] applied; rebooting so the new daemon runs");
         switchu::FileLog::flush();

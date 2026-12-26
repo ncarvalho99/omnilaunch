@@ -22,8 +22,6 @@ namespace {
 
 bool inspectRegularFile(const char* path, bool& exists) {
     struct stat info {};
-    // lstat rejects a symlink even when target is regular;
-    // self-removal is permitted to touch only exact physical request files.
     #if defined(_WIN32)
     if (stat(path, &info) != 0) {
     #else
@@ -69,46 +67,97 @@ bool sameFile(const std::string& a, const std::string& b) {
     return same;
 }
 
-// Durable transaction journal state stored in uninstall directory
+// Durable transaction journal state stored inside cleanup authority
 struct JournalState {
+    bool valid = false;
     int attempts = 0;
+    std::string buildId;
 };
 
 JournalState readJournal(const std::string& journalPath) {
+    using namespace switchu::self_uninstall;
     JournalState js{};
     std::ifstream in(journalPath);
-    if (in.is_open()) {
-        std::string line;
-        while (std::getline(in, line)) {
-            if (line.rfind("attempts=", 0) == 0) {
-                js.attempts = std::atoi(line.c_str() + 9);
-            }
+    if (!in.is_open())
+        return js;
+
+    std::string line;
+    if (!std::getline(in, line))
+        return js;
+
+    // Check magic header
+    const std::string expectedMagic = "OmniLaunch uninstall journal v1";
+    if (line.size() >= expectedMagic.size() && line.substr(0, expectedMagic.size()) == expectedMagic) {
+        js.valid = true;
+    } else {
+        return js;
+    }
+
+    while (std::getline(in, line)) {
+        if (line.rfind("attempts=", 0) == 0) {
+            js.attempts = std::atoi(line.c_str() + 9);
+        } else if (line.rfind("build_id=", 0) == 0) {
+            js.buildId = line.substr(9);
         }
     }
     return js;
 }
 
 bool writeJournal(const std::string& journalPath, const JournalState& js) {
+    using namespace switchu::self_uninstall;
+#if !defined(__SWITCH__) || defined(SWITCHU_TEST)
+    if (g_journalWriteFaultHook && g_journalWriteFaultHook()) return false;
+#endif
     std::ofstream out(journalPath, std::ios::trunc);
     if (!out.is_open()) return false;
+    out << kJournalMagic;
     out << "attempts=" << js.attempts << "\n";
-    out.close();
-    return true;
+    if (!js.buildId.empty()) {
+        out << "build_id=" << js.buildId << "\n";
+    }
+    out.flush();
+    return out.good();
 }
 
-// The homebrew launcher swaps sdmc:/hbmenu.nro for OmniLaunch's loader and
-// keeps the player's original beside it.
+// Disables or removes the cleanup authority override directory (0100000000001000)
+bool disableOrRemoveAuthority(const std::string& overrideDir) {
+    const std::string exefs = overrideDir + "/exefs.nsp";
+    const std::string disabled = overrideDir + "/exefs.nsp.disabled";
+    const std::string journal = overrideDir + "/uninstall.journal";
+
+    std::remove(journal.c_str());
+    std::remove(exefs.c_str());
+
+    struct stat st {};
+    if (stat(exefs.c_str(), &st) == 0) {
+        // Direct removal failed; rename to .disabled as fail-open fallback so stock menu boots
+        std::rename(exefs.c_str(), disabled.c_str());
+    }
+    switchu::removeRecursive(overrideDir);
+    return (stat(exefs.c_str(), &st) != 0);
+}
+
+// Restores user's Homebrew Menu safely across all known loader variants
 bool restorePlayerHbmenu(const std::string& root) {
     using namespace switchu::self_uninstall;
     const std::string hbmenu = joinRoot(root, kRelHbmenu);
-    const std::string backup = joinRoot(root, kRelHbmenuBackup);
+    std::string backup = joinRoot(root, kRelHbmenuBackup);
+    const std::string backupPrev = backup + ".prev";
     const std::string parked = joinRoot(root, kRelHbmenuParked);
+    const std::string tmp = hbmenu + ".omnilaunch-tmp";
     const std::string loader = joinRoot(root, kRelLoaderNro);
     const std::string standaloneLoader = joinRoot(root, kRelStandaloneLoaderNro);
 
     struct stat info {};
+    // If backup is missing but .prev exists, restore from .prev
+    if (stat(backup.c_str(), &info) != 0 && stat(backupPrev.c_str(), &info) == 0) {
+        std::rename(backupPrev.c_str(), backup.c_str());
+    }
+    if (stat(tmp.c_str(), &info) == 0)
+        std::remove(tmp.c_str());
+
     if (stat(backup.c_str(), &info) != 0) {
-        // No backup file. If an old parked file exists, remove it.
+        // No backup file. Clean up parked loader if any
         if (stat(parked.c_str(), &info) == 0)
             std::remove(parked.c_str());
         return true;
@@ -116,10 +165,11 @@ bool restorePlayerHbmenu(const std::string& root) {
 
     const bool hbmenuExists = (stat(hbmenu.c_str(), &info) == 0);
 
-    // Case 1: hbmenu already exists and is identical to the backup
+    // Case 1: hbmenu already exists and is identical to backup
     if (hbmenuExists && sameFile(hbmenu, backup)) {
         switchu::FileLog::log("[uninstall] hbmenu.nro already matches original backup; cleaning backup file");
         std::remove(backup.c_str());
+        std::remove(backupPrev.c_str());
         std::remove(parked.c_str());
         return true;
     }
@@ -128,6 +178,7 @@ bool restorePlayerHbmenu(const std::string& root) {
     if (!hbmenuExists) {
         std::remove(parked.c_str());
         const bool ok = (std::rename(backup.c_str(), hbmenu.c_str()) == 0);
+        std::remove(backupPrev.c_str());
         switchu::FileLog::log("[uninstall] hbmenu.nro restored from backup: %s", ok ? "ok" : "FAIL");
         return ok;
     }
@@ -143,6 +194,7 @@ bool restorePlayerHbmenu(const std::string& root) {
         const bool ok = (std::rename(backup.c_str(), hbmenu.c_str()) == 0);
         if (ok) {
             std::remove(parked.c_str());
+            std::remove(backupPrev.c_str());
             switchu::FileLog::log("[uninstall] hbmenu.nro restored over loader: ok");
             return true;
         } else {
@@ -153,10 +205,9 @@ bool restorePlayerHbmenu(const std::string& root) {
         }
     }
 
-    // Case 4: hbmenu exists and is a custom user-installed hbmenu (neither our loader nor the backup).
-    // Preserve the user's hbmenu intact.
-    switchu::FileLog::log("[uninstall] custom user hbmenu.nro preserved; removing loader artifacts");
-    std::remove(backup.c_str());
+    // Case 4: hbmenu exists and is a custom user-installed hbmenu or divergent loader.
+    // Critical safety invariant: PRESERVE user's active hbmenu AND PRESERVE backup!
+    switchu::FileLog::log("[uninstall] custom or divergent hbmenu.nro preserved; backup retained");
     std::remove(parked.c_str());
     return true;
 }
@@ -166,8 +217,8 @@ bool restorePlayerHbmenu(const std::string& root) {
 StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* stats) {
     using namespace switchu::self_uninstall;
 
-    const std::string uninstallDir = joinRoot(root, kRelDirectory);
     const std::string requestFile = joinRoot(root, kRelRequest);
+    const std::string overrideDir = joinRoot(root, kRelOverrideDirectory);
     const std::string journalFile = joinRoot(root, kRelJournal);
     const std::string residualFile = joinRoot(root, kRelResidualReport);
 
@@ -187,6 +238,11 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     JournalState journal{};
     if (journalExists) {
         journal = readJournal(journalFile);
+        if (!journal.valid) {
+            switchu::FileLog::log("[uninstall] invalid journal header; rejecting stale/alien journal");
+            std::remove(journalFile.c_str());
+            return StagedRequestResult::None;
+        }
     } else {
         if (!requestRegular || !requestIsValid(requestFile)) {
             switchu::FileLog::log("[uninstall] invalid or malformed request file rejected");
@@ -194,26 +250,34 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
             return StagedRequestResult::None;
         }
 
-        // CONSUME REQUEST IMMEDIATELY to prevent replay by future or older installations
+        // CRASH-CONSISTENT ORDER:
+        // 1. Write journal inside cleanup authority FIRST
+        journal.valid = true;
+        journal.attempts = 0;
+        journal.buildId = "1.4.1";
+        if (!writeJournal(journalFile, journal) || !switchu::commitSdCard("write uninstall journal")) {
+            switchu::FileLog::log("[uninstall] CRITICAL: could not write journal to SD; failing open");
+            disableOrRemoveAuthority(overrideDir);
+            switchu::commitSdCard("uninstall fail-open commit");
+            if (stats) stats->failedItems++;
+            return StagedRequestResult::AppliedWithResiduals;
+        }
+
+        // 2. Consume request file SECOND so it can never be replayed by older/future installs
         std::remove(requestFile.c_str());
-        journal.attempts = 1;
-        writeJournal(journalFile, journal);
         switchu::commitSdCard("consume uninstall request");
         switchu::FileLog::log("[uninstall] staged request consumed into transaction journal");
     }
 
-    // Prevent unbounded reboot loops
+    // Loop prevention: bound retries
     constexpr int kMaxAttempts = 3;
-    const std::string overrideDir = joinRoot(root, kRelOverrideDirectory);
 
     if (journal.attempts >= kMaxAttempts) {
         switchu::FileLog::log("[uninstall] maximum cleanup attempts reached (%d); finishing with residuals",
                               journal.attempts);
-        std::remove(journalFile.c_str());
 
-        // Remove cleanup authority so console can boot stock HOME menu without infinite loops
-        std::remove((overrideDir + "/exefs.nsp").c_str());
-        switchu::removeRecursive(overrideDir);
+        // Fail-open: disable override so user can boot stock HOME menu without infinite loops
+        disableOrRemoveAuthority(overrideDir);
         switchu::commitSdCard("uninstall final residual commit");
 
         if (stats) stats->failedItems++;
@@ -258,10 +322,12 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
 
     std::atomic<uint64_t> count{0};
     for (const auto& p : nonDaemonPaths) {
-        if (!switchu::removeRecursive(p, &failedPath, &count)) {
+        std::string itemFailed;
+        if (!switchu::removeRecursive(p, &itemFailed, &count)) {
             allRemoved = false;
-            switchu::FileLog::log("[uninstall] failed to remove path: %s", failedPath.c_str());
-            if (stats && stats->firstFailedPath.empty()) stats->firstFailedPath = failedPath;
+            switchu::FileLog::log("[uninstall] failed to remove path: %s", itemFailed.c_str());
+            if (stats && stats->firstFailedPath.empty()) stats->firstFailedPath = itemFailed;
+            if (failedPath.empty()) failedPath = itemFailed;
         }
     }
 
@@ -269,9 +335,11 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     switchu::FileLog::close();
 
     const std::string configDir = joinRoot(root, kRelConfigDirectory);
-    if (!switchu::removeRecursive(configDir, &failedPath, &count)) {
+    std::string configFailed;
+    if (!switchu::removeRecursive(configDir, &configFailed, &count)) {
         allRemoved = false;
-        if (stats && stats->firstFailedPath.empty()) stats->firstFailedPath = failedPath;
+        if (stats && stats->firstFailedPath.empty()) stats->firstFailedPath = configFailed;
+        if (failedPath.empty()) failedPath = configFailed;
         #if defined(__SWITCH__)
         svcOutputDebugString("[OmniLaunch-daemon] config purge incomplete", 43);
         #endif
@@ -291,15 +359,14 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     }
 
     if (allRemoved && !residualsExist) {
-        // Full cleanup succeeded! Remove the cleanup authority (daemon override) last.
-        std::remove((overrideDir + "/exefs.nsp").c_str());
-        switchu::removeRecursive(overrideDir);
+        // Complete cleanup succeeded! Remove cleanup authority (daemon override) last.
+        const bool authorityDisabled = disableOrRemoveAuthority(overrideDir);
         switchu::commitSdCard("self-uninstall complete");
 
         #if defined(__SWITCH__)
         svcOutputDebugString("[OmniLaunch-daemon] full purge applied; stock qlaunch starts now", 61);
         #endif
-        return StagedRequestResult::Applied;
+        return authorityDisabled ? StagedRequestResult::Applied : StagedRequestResult::AppliedWithResiduals;
     }
 
     // Residuals exist:
@@ -308,15 +375,13 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         switchu::commitSdCard("self-uninstall partial progress");
         return StagedRequestResult::Pending;
     } else {
-        // Reached maximum attempts: write residual report, remove cleanup authority, reboot to stock
+        // Reached maximum attempts: write residual report on root, disable cleanup authority, reboot to stock
         std::ofstream resOut(residualFile, std::ios::app);
         if (resOut.is_open()) {
-            resOut << "Uninstall incomplete after max attempts. First failed path: " << failedPath << "\n";
+            resOut << "OmniLaunch self-uninstall incomplete after max attempts.\nFirst failed path: " << failedPath << "\n";
             resOut.close();
         }
-        std::remove(journalFile.c_str());
-        std::remove((overrideDir + "/exefs.nsp").c_str());
-        switchu::removeRecursive(overrideDir);
+        disableOrRemoveAuthority(overrideDir);
         switchu::commitSdCard("self-uninstall residual commit");
 
         if (stats) stats->failedItems++;

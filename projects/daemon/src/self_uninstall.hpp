@@ -4,6 +4,10 @@
 
 namespace switchu::daemon::self_uninstall {
 
+#if !defined(__SWITCH__) || defined(SWITCHU_TEST)
+inline bool (*g_journalWriteFaultHook)() = nullptr;
+#endif
+
 enum class StagedRequestResult {
     None,
     Pending,

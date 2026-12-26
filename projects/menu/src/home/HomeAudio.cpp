@@ -85,8 +85,7 @@ void HomeAudio::startTutorial() {
     waitForLoad();
     audio.initialize();
     audio.setVolume(0.34f);
-    audio.loadTrack(m_assets + "/sounds/wiiu/music/bg4.mp3");
-    audio.play();
+        audio.play();
     audio.setSfxVolume(0.52f);
     static constexpr char chars[] = "abcdefghijklmnopqrstuvwxyz0123456789";
     const std::string base = m_assets + "/sounds/animalese/";

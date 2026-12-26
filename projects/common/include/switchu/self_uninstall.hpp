@@ -16,8 +16,10 @@ inline std::string joinRoot(const std::string& root, const std::string& rel) {
 inline constexpr const char* kRelDirectory = "config/OmniLaunch/uninstall";
 inline constexpr const char* kRelRequest = "config/OmniLaunch/uninstall/request";
 inline constexpr const char* kRelRequestTemporary = "config/OmniLaunch/uninstall/request.tmp";
-inline constexpr const char* kRelJournal = "config/OmniLaunch/uninstall/transaction.journal";
-inline constexpr const char* kRelResidualReport = "config/OmniLaunch/uninstall/residual.log";
+// Journal placed inside cleanup authority so it survives config purge across retries
+inline constexpr const char* kRelJournal = "atmosphere/contents/0100000000001000/uninstall.journal";
+inline constexpr const char* kRelResidualReport = "OmniLaunch-uninstall-residual.txt";
+inline constexpr char kJournalMagic[] = "OmniLaunch uninstall journal v1\n";
 
 inline constexpr char kRequestContents[] = "OmniLaunch self-uninstall request v1\n";
 
@@ -62,8 +64,8 @@ inline constexpr const char* kRelStandaloneLoaderNro = "switch/OmniLaunch-Loader
 inline constexpr const char* kDirectory = "sdmc:/config/OmniLaunch/uninstall";
 inline constexpr const char* kRequest = "sdmc:/config/OmniLaunch/uninstall/request";
 inline constexpr const char* kRequestTemporary = "sdmc:/config/OmniLaunch/uninstall/request.tmp";
-inline constexpr const char* kJournal = "sdmc:/config/OmniLaunch/uninstall/transaction.journal";
-inline constexpr const char* kResidualReport = "sdmc:/config/OmniLaunch/uninstall/residual.log";
+inline constexpr const char* kJournal = "sdmc:/atmosphere/contents/0100000000001000/uninstall.journal";
+inline constexpr const char* kResidualReport = "sdmc:/OmniLaunch-uninstall-residual.txt";
 
 inline constexpr const char* kOverrideDirectory = "sdmc:/atmosphere/contents/0100000000001000";
 inline constexpr const char* kNotifierDirectory = "sdmc:/atmosphere/contents/0100000000001E00";

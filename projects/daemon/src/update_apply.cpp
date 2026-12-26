@@ -4,6 +4,7 @@
 #include <switchu/file_log.hpp>
 #include <switchu/sd_commit.hpp>
 #include <switchu/install_txn.hpp>
+#include <switchu/fs_remove.hpp>
 
 #include <cstdio>
 #include <string>
@@ -102,6 +103,7 @@ void acceptUpdate() {
         return;
     const bool ok = switchu::install_txn::commit(switchu::install_txn::kUpdateBackupRoot);
     switchu::FileLog::log("[update] new version healthy; rollback backup %s", ok ? "dropped" : "could not be removed");
+    cleanObsoleteRuntimeAssets(kCardRoot);
     switchu::commitSdCard("update accepted");
 }
 
@@ -127,6 +129,7 @@ bool recoverInterruptedUpdate() {
             return false;
         }
     }
+    cleanObsoleteRuntimeAssets(kCardRoot);
     return true;
 }
 

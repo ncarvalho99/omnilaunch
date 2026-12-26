@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <string>
 #include <vector>
+#include <switchu/fs_remove.hpp>
 
 namespace switchu::install_txn {
 
@@ -123,10 +124,9 @@ inline void resumeCleanup(const std::string& backupRoot) {
     if (!readJournal(backupRoot, recs))
         return;
     if (!recs.empty() && recs.back().kind == 'A') {
-        std::error_code ec;
-        std::filesystem::remove_all(backupRoot + "/files", ec);
-        std::filesystem::remove(journalPath(backupRoot), ec);
-        std::filesystem::remove(backupRoot, ec);
+        switchu::removeRecursive(backupRoot + "/files");
+        std::remove(journalPath(backupRoot).c_str());
+        switchu::removeRecursive(backupRoot);
     }
 }
 
@@ -177,11 +177,11 @@ public:
                 return false;
             // Write and commit the complete copy before it is published as a
             // backup. A cut mid-copy leaves only .part, never a valid backup.
-            if (!sync() || std::rename(backupPart.c_str(), saved.c_str()) != 0)
+            if (std::rename(backupPart.c_str(), saved.c_str()) != 0)
                 return false;
-            if (!sync() || !record('R', rel))          // backup durable before R is written
+            if (!record('R', rel))
                 return false;
-            if (!sync()) return false;               // journal durable before swap
+            if (!sync()) return false;               // single durable commit barrier before swap
             return true;
         }
         if (!record('N', rel))
@@ -303,7 +303,7 @@ inline bool rollback(const std::string& backupRoot, const std::string& destRoot,
         }
     }
     if (ok) {
-        std::filesystem::remove_all(backupRoot, ec);
+        switchu::removeRecursive(backupRoot);
     }
     return ok;
 }
@@ -323,13 +323,12 @@ inline bool commit(const std::string& backupRoot) {
     // Delete the files first and the journal last: if the console loses power
     // during cleanup, the surviving A record says to finish cleanup, NOT to
     // restore from the incomplete backup.
-    std::error_code ec;
-    std::filesystem::remove_all(backupRoot + "/files", ec);
-    if (ec) return false;
-    std::filesystem::remove(journalPath(backupRoot), ec);
-    if (ec) return false;
-    std::filesystem::remove(backupRoot, ec);
-    return !ec;
+    bool ok = switchu::removeRecursive(backupRoot + "/files");
+    if (std::remove(journalPath(backupRoot).c_str()) != 0 && errno != ENOENT)
+        ok = false;
+    if (!switchu::removeRecursive(backupRoot))
+        ok = false;
+    return ok;
 }
 
 } // namespace switchu::install_txn

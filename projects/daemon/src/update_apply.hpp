@@ -1,4 +1,6 @@
 #pragma once
+#include <string>
+#include <switchu/clean_obsolete.hpp>
 
 namespace switchu::daemon::update {
 
@@ -22,6 +24,11 @@ bool applyStagedUpdate();
 bool backupPending();
 // The new menu proved healthy: drop the backup.
 void acceptUpdate();
+
+inline void cleanObsoleteRuntimeAssets(const std::string& cardRoot = "sdmc:/") {
+    switchu::obsolete::cleanDecommissionedAssets(cardRoot);
+}
+
 // The new menu keeps failing: put the previous files back. True when every
 // file was restored. The caller reboots afterwards.
 bool rollbackUpdate();

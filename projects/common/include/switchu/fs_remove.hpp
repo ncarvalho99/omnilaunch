@@ -11,8 +11,10 @@
 
 namespace switchu {
 
-// Fault injection hook for regression testing failure conditions
+#if !defined(__SWITCH__) || defined(SWITCHU_TEST)
+// Fault injection hook for regression testing failure conditions (host only)
 inline bool (*g_fsRemoveFaultHook)(const std::string& path) = nullptr;
+#endif
 
 // Delete a file or a whole directory tree from the SD card.
 //
@@ -21,8 +23,7 @@ inline bool (*g_fsRemoveFaultHook)(const std::string& path) = nullptr;
 // with openat/fdopendir when it can, and fsdev provides neither for its device
 // paths. remove_all then reports an error nobody was reading, the folder stayed
 // on the card, and a player who removed a live wallpaper got the space back
-// only in the list, never on the card. Reported after several themes had
-// accumulated that way.
+// only in the list, never on the card.
 //
 // failedPath, when given, receives the first path that could not be removed --
 // the caller has the logger, this does not.
@@ -30,10 +31,12 @@ inline bool (*g_fsRemoveFaultHook)(const std::string& path) = nullptr;
 // actually removed, so a caller can drive a progress bar from another thread.
 inline bool removeRecursive(const std::string& path, std::string* failedPath = nullptr,
                             std::atomic<std::uint64_t>* removedCount = nullptr) {
+#if !defined(__SWITCH__) || defined(SWITCHU_TEST)
     if (g_fsRemoveFaultHook && g_fsRemoveFaultHook(path)) {
         if (failedPath && failedPath->empty()) *failedPath = path;
         return false;
     }
+#endif
 
     struct stat st {};
     if (stat(path.c_str(), &st) != 0) {
@@ -45,7 +48,6 @@ inline bool removeRecursive(const std::string& path, std::string* failedPath = n
     }
 
     if (!S_ISDIR(st.st_mode)) {
-        // Clear read-only attribute on FAT32 if present
         chmod(path.c_str(), 0666);
         if (std::remove(path.c_str()) == 0 || errno == ENOENT) {
             if (removedCount) removedCount->fetch_add(1, std::memory_order_relaxed);
