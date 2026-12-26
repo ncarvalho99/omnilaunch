@@ -66,6 +66,9 @@ public:
     bool contains(std::uint64_t titleId) const {
         return std::find(ids_.begin(), ids_.end(), titleId) != ids_.end();
     }
+    void remove(std::uint64_t titleId) {
+        ids_.erase(std::remove(ids_.begin(), ids_.end(), titleId), ids_.end());
+    }
     // The whole queue as one batch, only while the scraper is idle.
     std::vector<std::uint64_t> takeBatch(bool schedulerIdle) {
         if (!schedulerIdle) return {};
@@ -79,19 +82,23 @@ private:
     std::vector<std::uint64_t> ids_;
 };
 
-// What the scraper reports when it goes idle (SteamGridDbManager::Status).
-// The scraper does not expose a service-stop flag, so a stop is recognised by
+// What the scraper reports (SteamGridDbManager::Status). The scraper does not
+// expose a typed stop reason, so an early end is recognised by
 //   - finished with completed < total: the loop broke out early, which happens
 //     on a service-level rejection (401/403/429) and on a cancel; or
 //   - the message the scraper writes when it stops on such a rejection
 //     (SteamGridDbManager.cpp, "Scan stopped: ..."), which also covers a
 //     one-title run, where completed == total after the title is counted as
 //     deferred.
+// Known limit: a cancel observed during the LAST title still reports
+// "Scan complete" and cannot be told apart without a scraper change.
 struct RunEnd {
     bool finished = false;
+    bool running = false;
     int completed = 0;
     int total = 0;
     std::string_view message;
+    std::uint64_t revision = 0;  // Status::revision; identifies one terminal result
 };
 
 constexpr bool startsWith(std::string_view text, std::string_view prefix) noexcept {
@@ -99,7 +106,7 @@ constexpr bool startsWith(std::string_view text, std::string_view prefix) noexce
 }
 
 constexpr bool endedEarly(const RunEnd& end) noexcept {
-    return end.finished &&
+    return end.finished && !end.running &&
            (end.completed < end.total || startsWith(end.message, "Scan stopped:"));
 }
 
@@ -123,54 +130,110 @@ constexpr const char* actionName(Action action) noexcept {
     }
 }
 
-// Per-session memory that keeps automatic triggers from repeating network work.
-class Session {
+// Owns the whole automatic-acquisition policy for one menu session:
+//  - one run is in flight at most, and its terminal result is consumed exactly
+//    once (by Status::revision) before any other batch may start;
+//  - requests made while the scraper is busy (or a terminal result is still
+//    unconsumed, or a manual run owns the scraper) are queued, not dropped;
+//  - a title counts as attempted only after the scraper accepted it, so a title
+//    that never reached the scraper can be retried by a later rebuild;
+//  - a run that ended early clears the queue and blocks automatic submission
+//    until the next explicit trigger.
+class Scheduler {
 public:
-    // A title already submitted this session is not submitted again by an
-    // automatic trigger (a title with no match would otherwise be searched again
-    // on every Metro context rebuild). An explicit trigger is always honoured.
-    bool attempted(std::uint64_t titleId) const { return attempted_.count(titleId) != 0; }
-    void markAttempted(std::uint64_t titleId) { attempted_.insert(titleId); }
+    struct Terminal {
+        bool handled = false;                 // a new terminal result was consumed
+        bool ownedRun = false;                // it ended the run this scheduler started
+        std::vector<std::uint64_t> runTitles; // that run's titles (reload them)
+        bool stoppedEarly = false;
+    };
 
-    // A service-level stop blocks automatic triggers until the next explicit one.
-    bool blocked() const { return blocked_; }
-    void clearBlock() { blocked_ = false; }
-
-    // Called once per finished run. Returns true when the queued titles may be
-    // submitted; false when the run stopped early, in which case the queue is
-    // cleared and automatic submission stays blocked.
-    bool noteRunEnd(const RunEnd& end, PendingQueue& queue) {
-        if (!endedEarly(end)) return true;
-        blocked_ = true;
-        queue.clear();
-        attempted_.clear();  // the next explicit trigger may retry everything
-        return false;
+    // The scraper may take a new automatic batch only when it is not running,
+    // no manual run owns it, and the previous automatic run was consumed.
+    bool idle(bool scraperRunning, bool manualActive) const {
+        return !scraperRunning && !manualActive && !runActive_;
     }
+
+    // One trigger decision. Queues the title itself on Action::Queued; on
+    // Action::Start the caller collects it into a batch and reports the outcome
+    // with started() or startRefused().
+    Decision trigger(std::uint64_t titleId, Need need, Origin origin,
+                     bool scraperRunning, bool manualActive) {
+        if (titleId == 0) return {Action::Skip, "no-title"};
+        if (need == Need::None) return {Action::Skip, "not-needed"};
+        if (origin == Origin::Explicit) {
+            blocked_ = false;
+        } else {
+            if (blocked_) return {Action::Skip, "blocked"};
+            if (attempted_.count(titleId)) return {Action::Skip, "attempted"};
+        }
+        if (!idle(scraperRunning, manualActive)) {
+            if (queue_.contains(titleId)) return {Action::Skip, "already-queued"};
+            queue_.enqueue(titleId);
+            return {Action::Queued, ""};
+        }
+        queue_.remove(titleId);
+        return {Action::Start, ""};
+    }
+
+    // The scraper accepted the batch.
+    void started(const std::vector<std::uint64_t>& ids) {
+        for (const std::uint64_t id : ids) attempted_.insert(id);
+        runTitles_ = ids;
+        runActive_ = true;
+    }
+    // The scraper refused it (it started in the meantime): nothing was attempted.
+    void startRefused(const std::vector<std::uint64_t>& ids) {
+        for (const std::uint64_t id : ids) queue_.enqueue(id);
+    }
+
+    // A manual run took over the scraper before this run's terminal result was
+    // consumed: the result now visible is not ours. Returns the run's titles so
+    // the caller still reloads their artwork.
+    std::vector<std::uint64_t> abandonRun() {
+        runActive_ = false;
+        return std::exchange(runTitles_, {});
+    }
+
+    // Consumes a terminal scraper result exactly once. Runs for manual runs
+    // too, so a service rejection recorded by any run blocks automatic work.
+    Terminal onStatus(const RunEnd& end) {
+        Terminal t;
+        if (!end.finished || end.running || end.revision == handledRevision_) return t;
+        handledRevision_ = end.revision;
+        t.handled = true;
+        if (runActive_) {
+            t.ownedRun = true;
+            t.runTitles = std::exchange(runTitles_, {});
+            runActive_ = false;
+        }
+        t.stoppedEarly = endedEarly(end);
+        if (t.stoppedEarly) {
+            blocked_ = true;
+            queue_.clear();
+            attempted_.clear();  // the next explicit trigger may retry everything
+        }
+        return t;
+    }
+
+    // The queued titles as one batch, only when the scraper may take it.
+    std::vector<std::uint64_t> takeQueued(bool scraperRunning, bool manualActive) {
+        return queue_.takeBatch(idle(scraperRunning, manualActive) && !blocked_);
+    }
+
+    bool runActive() const { return runActive_; }
+    bool blocked() const { return blocked_; }
+    bool attempted(std::uint64_t titleId) const { return attempted_.count(titleId) != 0; }
+    std::size_t queued() const { return queue_.size(); }
+    bool isQueued(std::uint64_t titleId) const { return queue_.contains(titleId); }
 
 private:
+    PendingQueue queue_;
     std::unordered_set<std::uint64_t> attempted_;
+    std::vector<std::uint64_t> runTitles_;
+    bool runActive_ = false;
     bool blocked_ = false;
+    std::uint64_t handledRevision_ = 0;
 };
-
-// One trigger decision. Updates the session but never the queue: the caller
-// enqueues on Action::Queued so it can log and handle a refused start.
-inline Decision decide(Session& session, const PendingQueue& queue, std::uint64_t titleId,
-                       Need need, Origin origin, bool schedulerIdle) {
-    if (titleId == 0) return {Action::Skip, "no-title"};
-    if (need == Need::None) return {Action::Skip, "not-needed"};
-    if (origin == Origin::Explicit) {
-        session.clearBlock();
-    } else {
-        if (session.blocked()) return {Action::Skip, "blocked"};
-        if (session.attempted(titleId)) return {Action::Skip, "attempted"};
-    }
-    if (!schedulerIdle) {
-        if (queue.contains(titleId)) return {Action::Skip, "already-queued"};
-        session.markAttempted(titleId);
-        return {Action::Queued, ""};
-    }
-    session.markAttempted(titleId);
-    return {Action::Start, ""};
-}
 
 }  // namespace switchu::menu::metro_art

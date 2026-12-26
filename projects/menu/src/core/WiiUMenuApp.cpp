@@ -2987,9 +2987,9 @@ void WiiUMenuApp::updateGridMetroContext() {
 }
 
 // Decides, for one expanded tile, whether it needs a scrape and whether that
-// scrape starts now, waits for the busy scraper, or is skipped. The decision
-// itself is pure and host-tested (core/MetroArtworkTrigger.hpp); this function
-// only gathers the inputs and logs. No URL, key or header is ever logged.
+// scrape starts now or waits behind a busy scraper. The decision is made by the
+// pure Scheduler (core/MetroArtworkTrigger.hpp, host-tested); this function only
+// gathers the inputs and logs. No URL, key or header is ever logged.
 void WiiUMenuApp::evaluateMetroArtwork(std::uint64_t titleId, int spanW, int spanH,
                                        switchu::menu::metro_art::Origin origin,
                                        std::vector<AppEntry>& startBatch) {
@@ -3010,18 +3010,15 @@ void WiiUMenuApp::evaluateMetroArtwork(std::uint64_t titleId, int spanW, int spa
 
     art::Decision decision;
     if (entry == nullptr && need != art::Need::None) {
-        // The app list may not be loaded yet at boot; do not consume the one
-        // automatic attempt this session allows for the title.
+        // The app list may not be loaded yet at boot; nothing is recorded, so a
+        // later rebuild can still act on the title.
         decision = {art::Action::Skip, "no-app"};
     } else {
-        decision = art::decide(m_metroArtSession, m_metroArtQueue, titleId, need, origin,
-                               !m_steamGridDb.running());
+        decision = m_metroArt.trigger(titleId, need, origin, m_steamGridDb.running(),
+                                      m_steamGridDbWasRunning);
     }
-    if (decision.action == art::Action::Start) {
+    if (decision.action == art::Action::Start && entry != nullptr)
         startBatch.push_back(*entry);
-    } else if (decision.action == art::Action::Queued) {
-        m_metroArtQueue.enqueue(titleId);
-    }
     if (decision.action == art::Action::Skip) {
         DebugLog::log("[metro-art] tid=%016llX span=%dx%d need=%s hero=%d icon=%d proxy=%d origin=%s action=skip:%s",
                       static_cast<unsigned long long>(titleId), spanW, spanH, art::needName(need),
@@ -3036,76 +3033,97 @@ void WiiUMenuApp::evaluateMetroArtwork(std::uint64_t titleId, int spanW, int spa
 }
 
 // Starts one scrape for the whole batch. A refused start (a scraper that began
-// in the meantime) queues the titles instead of dropping them.
+// in the meantime) queues the titles instead of dropping them, and records no
+// attempt.
 void WiiUMenuApp::submitMetroArtwork(std::vector<AppEntry> apps) {
     if (apps.empty()) return;
     std::vector<std::uint64_t> ids;
     ids.reserve(apps.size());
     for (const auto& app : apps) ids.push_back(app.titleId);
     if (!m_steamGridDb.start(m_config.steamGridDbApiKey, apps, m_config.steamGridDbLanguage)) {
-        for (const std::uint64_t id : ids) m_metroArtQueue.enqueue(id);
+        m_metroArt.startRefused(ids);
         DebugLog::log("[metro-art] start refused; queued n=%zu", ids.size());
         return;
     }
-    m_metroArtRunActive = true;
-    m_metroArtRunTitles = std::move(ids);
-    // A repeat run of the same title must still reload its textures; the
-    // completion handler skips a title equal to the last one it reported.
-    m_steamGridDbLastCompletedTitleId = 0;
-    DebugLog::log("[metro-art] started n=%zu", m_metroArtRunTitles.size());
+    m_metroArt.started(ids);
+    DebugLog::log("[metro-art] started n=%zu", ids.size());
 }
 
-// Called once per frame after the scraper status was processed. On the idle
-// transition of an automatic run it reloads the run's titles; whatever run just
-// ended (manual or automatic), it then drains the queue into one scrape, unless
-// that run stopped early (service rejection or cancel): then the queue is
-// cleared and nothing is resubmitted until the next explicit trigger.
-void WiiUMenuApp::drainMetroArtwork(const SteamGridDbManager::Status&) {
-    namespace art = switchu::menu::metro_art;
-    if (m_steamGridDb.running()) return;
-    if (!m_metroArtRunActive && m_metroArtQueue.empty()) return;
-    const auto st = m_steamGridDb.status();
-    if (st.running || !st.finished) return;
-
-    if (m_metroArtRunActive) {
-        m_metroArtRunActive = false;
-        // The per-title reload in syncSteamGridDb() sees only the last title a
-        // batch completed. Titles that already hold uploaded textures are
-        // detached from their tiles and released behind the same GPU-idle
-        // barrier the release path uses; the rest are requested directly.
-        std::vector<std::uint64_t> stale;
-        for (const std::uint64_t id : m_metroArtRunTitles) {
-            if (m_gameArtwork.count(id)) stale.push_back(id);
+// Releases the uploaded textures of the given titles, and drops any decode that
+// could still publish pre-scrape pixels for them. Every holder is detached
+// BEFORE the GPU wait and the erase: the tiles, and the move-mode ghost, which
+// copies the same texture pointers. The ordering matches the release path in
+// syncWidgetPageAssets(): no texture is destroyed while a frame may use it, and
+// no pointer to a destroyed texture stays reachable.
+void WiiUMenuApp::invalidateGameArtworkTextures(const std::vector<std::uint64_t>& ids) {
+    if (ids.empty()) return;
+    const auto has = [&ids](std::uint64_t id) {
+        return std::find(ids.begin(), ids.end(), id) != ids.end();
+    };
+    // A decode that read the files before the scrape finished must not publish.
+    if (m_gameArtworkDecode && has(m_gameArtworkDecode->titleId))
+        m_gameArtworkDecode->cancelled.store(true);
+    if (m_gameArtworkReady && has(m_gameArtworkReady->titleId)) {
+        m_gameArtworkReady.reset();
+        m_gameArtworkUploadTextures = {};
+        m_gameArtworkUploadStage = 0;
+    }
+    bool resident = false;
+    for (const std::uint64_t id : ids) {
+        if (m_gameArtwork.count(id)) { resident = true; break; }
+    }
+    if (!resident) return;
+    if (m_grid) {
+        for (const auto& icon : m_grid->allIcons()) {
+            if (icon && has(icon->titleId()))
+                icon->setWideGameTextures(nullptr, nullptr, nullptr);
         }
-        if (!stale.empty()) {
-            if (m_grid) {
-                for (const auto& icon : m_grid->allIcons()) {
-                    if (icon && std::find(stale.begin(), stale.end(), icon->titleId()) != stale.end())
-                        icon->setWideGameTextures(nullptr, nullptr, nullptr);
-                }
-            }
-            app().gpu().waitIdle();
-            for (const std::uint64_t id : stale) m_gameArtwork.erase(id);
+    }
+    if (m_editGhostIcon && has(m_editGhostIcon->titleId()))
+        m_editGhostIcon->setWideGameTextures(nullptr, nullptr, nullptr);
+    app().gpu().waitIdle();
+    for (const std::uint64_t id : ids) m_gameArtwork.erase(id);
 #ifdef NXUI_BACKEND_DEKO3D
-            app().renderer().reclaimReleasedTextureSlotsAfterIdle();
+    app().renderer().reclaimReleasedTextureSlotsAfterIdle();
 #endif
-        }
-        for (const std::uint64_t id : m_metroArtRunTitles) {
+}
+
+// Called once per frame by syncSteamGridDb() with the SAME status snapshot it
+// just processed, so a manual run's terminal result is never overwritten by a
+// start made in this call. The scheduler consumes each terminal result exactly
+// once, whoever started the run: it reloads an automatic run's titles, records
+// an early stop (service rejection or cancel) even when nothing is queued, and
+// only then submits the queued titles as one batch.
+void WiiUMenuApp::drainMetroArtwork(const SteamGridDbManager::Status& st) {
+    namespace art = switchu::menu::metro_art;
+    if (m_steamGridDbWasRunning && m_metroArt.runActive()) {
+        // A manual run took the scraper before our terminal result was consumed.
+        const std::vector<std::uint64_t> abandoned = m_metroArt.abandonRun();
+        invalidateGameArtworkTextures(abandoned);
+        for (const std::uint64_t id : abandoned) {
             ensureGameArtwork(id);
             syncGameArtworkTextures(id);
         }
-        m_metroArtRunTitles.clear();
     }
-    if (m_metroArtQueue.empty()) return;
+    const art::RunEnd end{st.finished, st.running, st.completed, st.total, st.message,
+                          st.revision};
+    const auto terminal = m_metroArt.onStatus(end);
+    if (terminal.handled) {
+        if (terminal.ownedRun) {
+            invalidateGameArtworkTextures(terminal.runTitles);
+            for (const std::uint64_t id : terminal.runTitles) {
+                ensureGameArtwork(id);
+                syncGameArtworkTextures(id);
+            }
+        }
+        DebugLog::log("[metro-art] run ended owned=%d early=%d completed=%d total=%d queued=%zu",
+                      terminal.ownedRun ? 1 : 0, terminal.stoppedEarly ? 1 : 0, st.completed,
+                      st.total, m_metroArt.queued());
+    }
+    if (st.running || m_steamGridDb.running()) return;
 
-    const art::RunEnd end{st.finished, st.completed, st.total, st.message};
-    const std::size_t waiting = m_metroArtQueue.size();
-    if (!m_metroArtSession.noteRunEnd(end, m_metroArtQueue)) {
-        DebugLog::log("[metro-art] drained n=0 skip:run-stopped-early waiting=%zu", waiting);
-        return;
-    }
     std::vector<AppEntry> apps;
-    for (const std::uint64_t id : m_metroArtQueue.takeBatch(true)) {
+    for (const std::uint64_t id : m_metroArt.takeQueued(false, m_steamGridDbWasRunning)) {
         const auto span = m_config.metroTileSpans.find(id);
         if (span == m_config.metroTileSpans.end()) continue;
         const bool proxy = m_config.steamGridDbApiKey.empty();
@@ -3122,7 +3140,7 @@ void WiiUMenuApp::drainMetroArtwork(const SteamGridDbManager::Status&) {
             if (app.titleId == id) { apps.push_back(app); break; }
         }
     }
-    DebugLog::log("[metro-art] drained n=%zu", apps.size());
+    if (!apps.empty()) DebugLog::log("[metro-art] drained n=%zu", apps.size());
     submitMetroArtwork(std::move(apps));
 }
 

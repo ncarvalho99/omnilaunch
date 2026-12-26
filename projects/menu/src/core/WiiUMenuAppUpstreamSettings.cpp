@@ -657,7 +657,10 @@ void WiiUMenuApp::syncSteamGridDb() {
         if (state.lastCompletedTitleId != 0
             && state.lastCompletedTitleId != m_steamGridDbLastCompletedTitleId) {
             m_steamGridDbLastCompletedTitleId = state.lastCompletedTitleId;
-            m_gameArtwork.erase(state.lastCompletedTitleId);
+            // Detach every holder before the textures are destroyed (tiles and
+            // the move-mode ghost), then wait for the GPU: erasing the cache entry
+            // alone left expanded tiles pointing at freed textures.
+            invalidateGameArtworkTextures({state.lastCompletedTitleId});
             ensureGameArtwork(state.lastCompletedTitleId);
             syncGameArtworkTextures(state.lastCompletedTitleId);
             if (m_grid && m_grid->focusManager().current()) {
@@ -683,6 +686,12 @@ void WiiUMenuApp::syncSteamGridDb() {
         // invalidated here so the artwork appears without restarting the menu.
         if (state.matched > 0) {
             m_recentWidgetAssetTitleId = 0;
+            {
+                std::vector<std::uint64_t> resident;
+                resident.reserve(m_gameArtwork.size());
+                for (const auto& entry : m_gameArtwork) resident.push_back(entry.first);
+                invalidateGameArtworkTextures(resident);
+            }
             m_gameArtwork.clear();
             if (m_grid) {
                 for (const auto& icon : m_grid->allIcons()) {
