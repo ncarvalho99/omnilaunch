@@ -112,9 +112,9 @@ bool sameIdentity(const SourceStamp& a, const SourceStamp& b) {
     return a.valid && b.valid && a.size == b.size && a.writeTime == b.writeTime;
 }
 
-// Writes the sidecar under `<cache>.tmp` with the identity the pixels were read
-// from. Nothing is visible at the cache path until publishSidecar() re-validates
-// that identity and renames it.
+// Writes the sidecar under `<cache>.tmp.<sequence>` with the identity the pixels
+// were read from. Nothing is visible at the cache path until publishSidecar()
+// re-validates that identity and renames it.
 bool stageSidecar(const std::string& source, int width, int height,
                   const std::vector<std::uint8_t>& rgba, const SourceStamp& readStamp,
                   std::string& temporaryPath) {

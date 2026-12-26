@@ -3073,8 +3073,13 @@ void WiiUMenuApp::invalidateGameArtworkTextures(const std::vector<std::uint64_t>
         return std::find(ids.begin(), ids.end(), id) != ids.end();
     };
     // A decode that read the files before the scrape finished must not publish.
-    if (m_gameArtworkDecode && has(m_gameArtworkDecode->titleId))
-        m_gameArtworkDecode->cancelled.store(true);
+    // The cancel takes only the job mutex, never TitleGuard, and waits for any
+    // publication already holding it.
+    if (m_gameArtworkDecode && has(m_gameArtworkDecode->titleId)) {
+        const auto decode = m_gameArtworkDecode;
+        std::lock_guard<std::mutex> lk(decode->commitMutex);
+        decode->cancelled.store(true);
+    }
     if (m_gameArtworkReady && has(m_gameArtworkReady->titleId)) {
         m_gameArtworkReady.reset();
         m_gameArtworkUploadTextures = {};
@@ -3978,8 +3983,11 @@ void WiiUMenuApp::refreshRecentActivityDuration() {
 void WiiUMenuApp::ensureRecentWidgetAssets(std::uint64_t titleId) {
     if (titleId == 0 || m_recentWidgetAssetTitleId == titleId ||
         m_appLayoutMode == AppLayoutMode::Xmb || isCarouselLayout() || isListLayout()) return;
-    if (m_recentWidgetAssetDecode)
-        m_recentWidgetAssetDecode->cancelled.store(true);
+    if (m_recentWidgetAssetDecode) {
+        const auto decode = m_recentWidgetAssetDecode;
+        std::lock_guard<std::mutex> lk(decode->commitMutex);
+        decode->cancelled.store(true);
+    }
     m_recentWidgetAssetTitleId = titleId;
     const std::string heroPath = SteamGridDbManager::heroPath(titleId);
     const std::string logoPath = SteamGridDbManager::validLogoPath(titleId);
@@ -3996,11 +4004,20 @@ void WiiUMenuApp::ensureRecentWidgetAssets(std::uint64_t titleId) {
     // a cancelled decode, or one whose title was rebound while it ran, must not
     // stamp the disk cache -- and with per-staging temporaries it can no longer
     // publish or remove another job's staged bytes either.
+    //
+    // A cancel sets cancelled under commitMutex. The cancel
+    // cannot return while this section holds that mutex, and once it returns
+    // cancelled is true, so this job never publishes again. Lock order is always
+    // TitleGuard then commitMutex; the UI takes only commitMutex, so no cycle
+    // exists and the UI waits at most for one in-progress publication of this
+    // job (a bounded source stat, cache remove and rename in publishSidecar).
     const steamgriddb::artwork::CommitSection commitSection =
         [state, titleId, bindingGeneration](
             const steamgriddb::artwork::PublishAction& publish) {
             if (state->cancelled.load()) return false;
             SteamGridDbManager::TitleGuard titleGuard(titleId);
+            std::lock_guard<std::mutex> lk(state->commitMutex);
+            if (state->cancelled.load()) return false;
             if (SteamGridDbManager::currentBindingGeneration(titleId) != bindingGeneration)
                 return false;
             return publish();
@@ -4176,10 +4193,19 @@ void WiiUMenuApp::startNextGameArtworkDecode() {
     // guard the artwork replacement path holds, so a replacement cannot land
     // between the source-identity check and the rename. A cancelled job's pixels
     // never reach the disk cache.
+    //
+    // The cancelled check and the publish are serialized by
+    // commitMutex. The cancel site holds only that mutex; this section takes
+    // TitleGuard first and commitMutex second, and no path takes them in the
+    // opposite order. A cancel that returns therefore guarantees this job can
+    // no longer publish, and it waits for at most the publication in progress
+    // (a bounded source stat, cache remove and rename in publishSidecar).
     const steamgriddb::artwork::CommitSection commitSection =
         [state, titleId](const steamgriddb::artwork::PublishAction& publish) {
             if (state->cancelled.load()) return false;
             SteamGridDbManager::TitleGuard titleGuard(titleId);
+            std::lock_guard<std::mutex> lk(state->commitMutex);
+            if (state->cancelled.load()) return false;
             if (SteamGridDbManager::currentBindingGeneration(titleId) !=
                 state->bindingGeneration) {
                 return false;
@@ -4924,10 +4950,17 @@ void WiiUMenuApp::syncWidgetPageAssets() {
             }),
         m_gameArtworkDecodeQueue.end());
     if (m_gameArtworkDecode &&
-        !currentGameArtwork.count(m_gameArtworkDecode->titleId) &&
-        !m_gameArtworkDecode->cancelled.exchange(true)) {
-        DebugLog::log("[game-artwork] cancelled tid=%016llX",
-                      static_cast<unsigned long long>(m_gameArtworkDecode->titleId));
+        !currentGameArtwork.count(m_gameArtworkDecode->titleId)) {
+        const auto decode = m_gameArtworkDecode;
+        bool wasCancelled = false;
+        {
+            std::lock_guard<std::mutex> lk(decode->commitMutex);
+            wasCancelled = decode->cancelled.exchange(true);
+        }
+        if (!wasCancelled) {
+            DebugLog::log("[game-artwork] cancelled tid=%016llX",
+                          static_cast<unsigned long long>(decode->titleId));
+        }
     }
     // A title that left the page is no longer wanted: drop its deferred request
     // and its retry budget, so the backoff state stays bounded by the page.

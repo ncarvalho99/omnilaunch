@@ -943,6 +943,11 @@ private:
         steamgriddb::artwork::DecodedImage logo;
         IconStreamer::DecodedIcon icon;
         std::atomic<bool> cancelled{false};
+        // Serializes cancel with publication for this job.
+        // The commit section takes TitleGuard, then this mutex, then checks
+        // cancelled and publishes; every cancel site sets cancelled under only
+        // this mutex, so after a cancel returns the job cannot publish.
+        std::mutex commitMutex;
         std::int64_t elapsedMs = 0;
     };
     std::shared_ptr<RecentWidgetAssetDecodeState> m_recentWidgetAssetDecode;
@@ -964,6 +969,11 @@ private:
         steamgriddb::artwork::DecodedImage logo;
         steamgriddb::artwork::DecodedImage icon;
         std::atomic<bool> cancelled{false};
+        // Serializes cancel with publication for this job.
+        // Lock order is TitleGuard then commitMutex; the UI takes only this
+        // mutex, so no cycle exists and after a cancel returns no publication
+        // can start or continue.
+        std::mutex commitMutex;
         std::int64_t elapsedMs = 0;
     };
     std::vector<std::uint64_t> m_gameArtworkDecodeQueue;
