@@ -116,6 +116,31 @@ inline bool pending(const std::string& backupRoot) {
     return recs.empty() || recs.back().kind != 'A';
 }
 
+// True when the update was accepted: the rollback must never be rearmed, and
+// only cleanup remains.
+inline bool accepted(const std::string& backupRoot) {
+    std::vector<Record> recs;
+    if (!readJournal(backupRoot, recs))
+        return false;
+    return !recs.empty() && recs.back().kind == 'A';
+}
+
+// Records acceptance WITHOUT dropping the backup: the caller still has
+// post-acceptance cleanup (retired assets) to do, and a cleanup that must be
+// retried after a reboot needs the journal to survive. Idempotent.
+inline bool accept(const std::string& backupRoot) {
+    if (accepted(backupRoot))
+        return true;
+    std::FILE* j = std::fopen(journalPath(backupRoot).c_str(), "ab");
+    if (!j)
+        return false;
+    const bool wrote = std::fputs("A\n", j) >= 0 && std::fflush(j) == 0;
+    const bool closed = std::fclose(j) == 0;
+    if (!wrote || !closed)
+        return false;
+    return sync();
+}
+
 // Finish a leftover cleanup (an accepted update whose backup directory removal
 // was not completed). Safe to call unconditionally at boot: no-op when there
 // is nothing to clean.

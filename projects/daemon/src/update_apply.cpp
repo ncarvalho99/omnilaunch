@@ -97,14 +97,23 @@ bool backupPending() {
     return switchu::install_txn::pending(switchu::install_txn::kUpdateBackupRoot);
 }
 
-void acceptUpdate() {
+bool acceptUpdate() {
     installSyncHook();
     if (!backupPending())
-        return;
-    const bool ok = switchu::install_txn::commit(switchu::install_txn::kUpdateBackupRoot);
-    switchu::FileLog::log("[update] new version healthy; rollback backup %s", ok ? "dropped" : "could not be removed");
-    cleanObsoleteRuntimeAssets(kCardRoot);
+        return true;
+    // Acceptance is recorded before any deletion. From here rollback is disarmed
+    // even if the cleanup below fails, and the surviving A record is what lets
+    // the next boot finish that cleanup instead of restoring old files.
+    if (!switchu::install_txn::accept(switchu::install_txn::kUpdateBackupRoot)) {
+        switchu::FileLog::log("[update] could not record acceptance; backup kept, rollback still armed");
+        switchu::commitSdCard("update accept failed");
+        return false;
+    }
+    const bool cleaned = resumeAcceptedCleanup(switchu::install_txn::kUpdateBackupRoot, kCardRoot);
+    switchu::FileLog::log("[update] new version healthy; rollback disarmed; cleanup %s",
+                          cleaned ? "complete" : "pending for the next boot");
     switchu::commitSdCard("update accepted");
+    return cleaned;
 }
 
 bool rollbackUpdate() {
@@ -118,6 +127,10 @@ bool recoverInterruptedUpdate() {
     // update is still staged. Without this the console would run a mix of old
     // and new files.
     installSyncHook();
+    // An accepted update whose cleanup was cut short is finished here, before the
+    // interrupted-pass check: the journal ends in A, so this can only clean up,
+    // never restore.
+    resumeAcceptedCleanup(switchu::install_txn::kUpdateBackupRoot, kCardRoot);
     switchu::install_txn::resumeCleanup(switchu::install_txn::kUpdateBackupRoot);
     if (switchu::install_txn::interrupted(switchu::install_txn::kUpdateBackupRoot)) {
         switchu::FileLog::log("[update] found an interrupted update pass; rolling back to the previous version");

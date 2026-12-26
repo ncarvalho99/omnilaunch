@@ -1,6 +1,9 @@
 #pragma once
 #include <string>
+#include <vector>
 #include <switchu/clean_obsolete.hpp>
+#include <switchu/install_txn.hpp>
+#include <switchu/sd_commit.hpp>
 
 namespace switchu::daemon::update {
 
@@ -22,11 +25,34 @@ bool applyStagedUpdate();
 //
 // True while a backup of a completed update is held.
 bool backupPending();
-// The new menu proved healthy: drop the backup.
-void acceptUpdate();
+// The new menu proved healthy: drop the backup and finish the post-acceptance
+// cleanup. False when the cleanup could not complete; the acceptance record is
+// already durable, so rollback stays disarmed and the next boot retries.
+bool acceptUpdate();
 
-inline void cleanObsoleteRuntimeAssets(const std::string& cardRoot = "sdmc:/") {
-    switchu::obsolete::cleanDecommissionedAssets(cardRoot);
+// Retired-asset removal is recorded as product state, so it runs once per
+// installation rather than re-hashing the same files at every boot.
+inline bool cleanObsoleteRuntimeAssets(const std::string& cardRoot = "sdmc:/") {
+    std::vector<std::string> problems;
+    const bool ok = switchu::obsolete::cleanDecommissionedAssets(cardRoot, &problems);
+    for (const auto& problem : problems)
+        switchu::FileLog::log("[update] retired-asset cleanup problem: %s", problem.c_str());
+    return ok;
+}
+
+// The retryable part of an accepted update. Runs the retired-asset sweep before
+// the journal is dropped: while the journal still ends in A the next boot retries
+// cleanup, and `pending()` is already false so the rollback is never rearmed.
+inline bool resumeAcceptedCleanup(const std::string& backupRoot = switchu::install_txn::kUpdateBackupRoot,
+                                  const std::string& cardRoot = "sdmc:/") {
+    if (!switchu::install_txn::accepted(backupRoot))
+        return true;
+    if (!cleanObsoleteRuntimeAssets(cardRoot)) {
+        switchu::FileLog::log("[update] accepted cleanup incomplete; retrying at the next boot");
+        return false;
+    }
+    switchu::install_txn::resumeCleanup(backupRoot);
+    return true;
 }
 
 // The new menu keeps failing: put the previous files back. True when every

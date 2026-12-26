@@ -494,10 +494,35 @@ target("SwitchU")
 
     if has_config("homebrew") then
         add_defines("SWITCHU_HOMEBREW")
+        -- Proprietary Wii U recordings are excluded from every distribution. The
+        -- sysmodule package drops them after install (tools/build-inside.sh); a
+        -- homebrew .nro embeds romfs at link time, so they are staged out of a
+        -- build-only copy instead. shaders are excluded too: the rule below
+        -- generates the .dksh into this same tree, and the committed ones must
+        -- not win over an edited .glsl.
+        local romfs_src = path.join(os.projectdir(), "romfs")
+        local romfs_dst = path.join(os.projectdir(), "build/homebrew-romfs")
+        os.tryrm(romfs_dst)
+        os.mkdir(romfs_dst)
+        for _, entry in ipairs(os.dirs(path.join(romfs_src, "*"))) do
+            local name = path.basename(entry)
+            if name ~= "sounds" and name ~= "shaders" then
+                os.cp(path.join(entry, "*"), path.join(romfs_dst, name))
+            end
+        end
+        for _, entry in ipairs(os.dirs(path.join(romfs_src, "sounds", "*"))) do
+            local name = path.basename(entry)
+            if name ~= "wiiu" then
+                os.cp(path.join(entry, "*"), path.join(romfs_dst, "sounds", name))
+            end
+        end
+        for _, entry in ipairs(os.files(path.join(romfs_src, "*"))) do
+            os.cp(entry, romfs_dst)
+        end
         set_values("switch.name",    "OmniLaunch")
         set_values("switch.author",  "ncarvalho99")
         set_values("switch.version", version)
-        set_values("switch.romfs",   "romfs")
+        set_values("switch.romfs",   "build/homebrew-romfs")
         set_values("switch.tid",     "0100000000001000")
         set_values("switch.json",    "OmniLaunch.json")
         set_values("switch.format",  "nro")
