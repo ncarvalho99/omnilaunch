@@ -59,8 +59,13 @@ package("libsdl")
                 cprint("${color.build.target}using cached${clear} SDL2 audout (sha256 verified)")
                 os.cp(cached_pkg, package_path)
             else
-                cprint("${color.warning}discarding corrupt cached SDL2 audout (%s)", cached_pkg)
-                try { function () os.tryrm(cached_pkg) end }
+                if cache_disabled then
+                    -- Read-only use of an explicit store: never modify it, just ignore the bad entry and fall back.
+                    cprint("${color.warning}ignoring corrupt cached SDL2 audout (%s); cache is read-only", cached_pkg)
+                else
+                    cprint("${color.warning}discarding corrupt cached SDL2 audout (%s)", cached_pkg)
+                    try { function () os.tryrm(cached_pkg) end }
+                end
             end
         end
 
