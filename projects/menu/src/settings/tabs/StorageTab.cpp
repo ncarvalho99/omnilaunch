@@ -21,6 +21,7 @@
 #include <fstream>
 #include <system_error>
 #include <unordered_map>
+#include <unordered_set>
 #include <fmt/format.h>
 
 namespace {
@@ -198,8 +199,14 @@ std::string applicationStorageLocation(uint64_t titleId, const nxui::I18n& i18n,
 }
 
 std::string applicationStorageLocation(uint64_t titleId, const nxui::I18n& i18n) {
+#ifdef SWITCHU_MENU
     const auto usbTitles = switchu::nexus_usb::loadUsbTitleIds();
     return applicationStorageLocation(titleId, i18n, usbTitles);
+#else
+    // No Nexus USB sysmodule in the homebrew variant; the callee ignores the set
+    // (see SWITCHU_HOMEBREW above) and reports no location.
+    return applicationStorageLocation(titleId, i18n, {});
+#endif
 }
 
 std::string formatAppOption(const std::string& title,
