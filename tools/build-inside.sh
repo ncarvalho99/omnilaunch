@@ -232,6 +232,22 @@ else
     else
         echo "pronto: $BUILD_ROOT/cross/aarch64/$XMAKE_MODE/SwitchU.nro"
     fi
+    # Evidence for the romfs rule. A homebrew .nro embeds romfs at link time and
+    # the runner does not return the binary, so the staged tree the hook left
+    # (the exact bytes the link embedded) and the artifact digest are recorded
+    # here: that is what shows the Wii U recordings are absent and the compiled
+    # shaders were kept.
+    ROMFS_STAGE="$PWD/build/homebrew-romfs"
+    {
+        echo "variant=homebrew mode=$MODE"
+        echo "romfs_stage=$ROMFS_STAGE"
+        if [ -d "$ROMFS_STAGE" ]; then
+            ( cd "$ROMFS_STAGE" && find . -type f -printf '%P %s\n' | LC_ALL=C sort )
+        else
+            echo "MISSING $ROMFS_STAGE"
+        fi
+        echo "nro_sha256 $(sha256sum "$BUILD_ROOT/cross/aarch64/$XMAKE_MODE/SwitchU.nro" | cut -d' ' -f1)"
+    } > artifacts/OmniLaunch-homebrew-romfs.txt || exit $?
 fi
 
 MANIFEST_PATH="artifacts/OmniLaunch-${VARIANT}-${MODE}.manifest.json"
