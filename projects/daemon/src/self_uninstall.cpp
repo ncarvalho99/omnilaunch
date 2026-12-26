@@ -505,21 +505,23 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     }
 
     const auto neutralise = [&](const char* reason) {
-        std::string failed;
-        if (journalExists && !renameAside(journalFile, staleJournalFile)) failed = journalFile;
-        // A cut can leave only the temporary copy; it is ambiguous state too and
-        // must not survive as a replayable record.
-        if (failed.empty() && stat((journalFile + ".tmp").c_str(), &tmpStat) == 0 &&
-            !renameAside(journalFile + ".tmp", staleJournalFile + ".tmp")) {
-            failed = journalFile + ".tmp";
+        // Every path is handled only when it exists: a truncated temporary copy
+        // with no journal must not turn every boot into a permanent Blocked.
+        std::vector<std::string> failed;
+        const auto moveAside = [&](const std::string& from, const std::string& to) {
+            if (stat(from.c_str(), &tmpStat) != 0) return;
+            if (!renameAside(from, to)) failed.push_back(from);
+        };
+        if (journalExists) {
+            moveAside(journalFile, staleJournalFile);
+            moveAside(journalFile + ".tmp", staleJournalFile + ".tmp");
         }
-        if (requestExists && !renameAside(requestFile, unresolvedRequestFile) && failed.empty())
-            failed = requestFile;
+        if (requestExists) moveAside(requestFile, unresolvedRequestFile);
         switchu::FileLog::log("[uninstall] %s; no destructive work performed", reason);
         if (!failed.empty()) {
             switchu::FileLog::log("[uninstall] CRITICAL: could not neutralise %s: %s",
-                                   failed.c_str(), strerror(errno));
-            stats->firstFailedPath = failed;
+                                   failed.front().c_str(), strerror(errno));
+            stats->firstFailedPath = failed.front();
             stats->phase = "neutralise";
             return StagedRequestResult::Blocked;
         }
@@ -538,6 +540,28 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         if (!sameInstallation) return neutralise("journal belongs to another or unverifiable installation");
         if (kind == RequestKind::V2 && !(requested == installed))
             return neutralise("request identity does not match this installation");
+
+        // Bytes alone do not separate a resumed transaction from a reinstall of
+        // the same release: a player who re-extracts the identical zip keeps the
+        // journal and would have the fresh copy purged. The timestamp is read by
+        // the daemon on both sides of the transaction (never by the menu), so a
+        // difference means the installation was written again. A new v2 request
+        // is fresh authorisation and re-keys the transaction; without one the
+        // destructive work stops with a diagnostic instead of guessing.
+        const bool boundaryMoved = installed.mtime != journal.identity.mtime;
+        if (boundaryMoved) {
+            if (!requestIsAuthority) {
+                switchu::FileLog::log("[uninstall] installation changed since this transaction started "
+                                       "(journal=%lld installed=%lld); not purging; confirm removal again",
+                                       static_cast<long long>(journal.identity.mtime),
+                                       static_cast<long long>(installed.mtime));
+                stats->phase = "installation-changed";
+                return StagedRequestResult::Blocked;
+            }
+            switchu::FileLog::log("[uninstall] installation changed; a new request re-authorises the transaction");
+            journalExists = false;
+            journal = JournalState{};
+        }
     }
 
     if (!journalExists) {

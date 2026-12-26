@@ -171,6 +171,11 @@ public:
     Txn& operator=(const Txn&) = delete;
 
     bool begin() {
+        // Never append a pass to an accepted journal: prepareReplace would keep
+        // the older backup and a later rollback would restore two versions at
+        // once. The menu stages passes too, so the refusal lives here.
+        if (accepted(m_backup))
+            return false;
         std::error_code ec;
         std::filesystem::create_directories(m_backup + "/files", ec);
         if (ec)

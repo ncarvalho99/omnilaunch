@@ -112,12 +112,14 @@ bool acceptUpdate() {
     // A is durable: drop the backup and journal now, then sweep. The sweep has
     // its own marker, so a failure here is retried at the next boot without
     // keeping an accepted journal that a later update could append to.
-    switchu::install_txn::resumeCleanup(switchu::install_txn::kUpdateBackupRoot);
+    const bool backupDropped = switchu::install_txn::resumeCleanup(switchu::install_txn::kUpdateBackupRoot);
     const bool cleaned = cleanObsoleteRuntimeAssets(kCardRoot);
+    if (!backupDropped)
+        switchu::FileLog::log("[update] accepted backup still present; rollback stays disarmed");
     switchu::FileLog::log("[update] new version healthy; rollback disarmed; retired-asset cleanup %s",
                           cleaned ? "complete" : "pending for the next boot");
     switchu::commitSdCard("update accepted");
-    return cleaned;
+    return backupDropped && cleaned;
 }
 
 bool rollbackUpdate() {
