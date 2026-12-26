@@ -8611,13 +8611,17 @@ void WiiUMenuApp::onUpdate(float dt) {
     if (m_background) {
         // Exit can be requested on this tick while a decoded poster is ready.
         // Discard it before the pump so it cannot publish during shutdown.
-        if (switchu::startup::discardPendingStillBeforePump(app().isRunning())) {
+        const bool exitRequested =
+            switchu::startup::discardPendingStillBeforePump(app().isRunning());
+        if (exitRequested) {
             if (!m_deferredStillRequestedPath.empty() || m_themeStartupGate.pending())
                 DebugLog::log("[theme-apply] pending background still cancelled on requested exit");
             m_background->cancelPendingStill();
+            m_background->cancelVideoRecovery();
             m_deferredStillRequestedPath.clear();
             m_themeStartupGate.cancel();
         }
+        if (!exitRequested) {
         m_background->pumpImageSequence(app().gpu(), app().renderer());
         // Update loaded-state only from the completion of the still requested
         // after confirmation, and only if that path is still the current
@@ -8654,6 +8658,7 @@ void WiiUMenuApp::onUpdate(float dt) {
                 m_themeVideoOutcomeFailed = true;
                 maybeTryThemeSequenceFallback();
             }
+        }
         }
     }
     switchu::menu::frame_probe::mark("bg-image-seq");

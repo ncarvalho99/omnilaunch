@@ -149,6 +149,11 @@ public:
         m_videoFailureState.forgetRejected();
         m_videoPlayer.clearFailedPath();
     }
+    void cancelVideoRecovery() {
+        m_activeVideoPath.clear();
+        m_videoRetryCount = 3;
+    }
+    bool hasFrameSequenceLoaded() const { return !m_frames.empty(); }
     bool hasAnimatedBackground() const { return m_frames.size() > 1 || isVideoActive(); }
     const nxui::Texture* currentBackground() const;
     // The frame after the current one, and how far along we are between the two.

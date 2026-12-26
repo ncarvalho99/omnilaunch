@@ -3028,7 +3028,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     // and the wallpaper came up blank. The gate has to know about the sequence
     // as well as the single image.
     const bool wantsFrames = !preset.background.imageFrames.empty();
-    const bool hasFramesLoaded = m_background && m_background->hasAnimatedBackground();
+    const bool hasFramesLoaded = m_background && m_background->hasFrameSequenceLoaded();
     const bool backgroundImageNeedsReload = forceResourceReload
         || m_loadedBackgroundImagePath != desiredBackgroundImagePath
         || m_backgroundImageLoaded != wantsBackgroundImage
@@ -3319,8 +3319,8 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 m_themeSequenceFallbackFps = preset.background.imageFps;
                 m_themeSequenceFallbackStatePath = !posterPath.empty() ? posterPath
                                                                        : backgroundImagePath;
-                m_themeSequenceFallbackPending = !sequenceAttempted && !sequenceLoaded &&
-                                                 !hasFramesLoaded;
+                m_themeSequenceFallbackPending = switchu::startup::armThemeSequenceFallback(
+                    wantsVideo, true, sequenceAttempted, sequenceLoaded, hasFramesLoaded);
             }
             if (!imageLoaded && !m_themeStartupGate.pending() && !preservePendingStill)
                 imageLoaded = imageExists && m_background->loadImage(

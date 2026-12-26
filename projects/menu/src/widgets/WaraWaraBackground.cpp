@@ -577,8 +577,10 @@ void WaraWaraBackground::pumpImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
     }
     if (m_videoPlayer.isOpened()) {
         m_videoPlayer.tick(gpu, ren);
-        if (!m_videoPlayer.failedPath().empty())
-            m_videoFailureState.recordFailure(m_videoPlayer.failedPath());
+        if (!m_videoPlayer.failedPath().empty()) {
+            const bool canRecover = !m_activeVideoPath.empty() && m_videoRetryCount < 3;
+            m_videoFailureState.recordFailure(m_videoPlayer.failedPath(), !canRecover);
+        }
     } else if (!m_activeVideoPath.empty() && m_videoRetryCount < 3) {
         const auto now = std::chrono::steady_clock::now();
         if (now >= m_videoRetryDeadline) {
@@ -589,6 +591,8 @@ void WaraWaraBackground::pumpImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
             m_videoPlayer.open(m_activeVideoPath, true, false);
         }
     }
+    if (m_videoRetryCount > 0 && isVideoActive())
+        m_videoFailureState.markRecovered();
 
     if (!m_frameSequencePending)
         return;

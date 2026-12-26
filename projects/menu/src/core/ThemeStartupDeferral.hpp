@@ -122,11 +122,12 @@ inline bool videoRequestAllowed(bool videoExists, bool videoKnownBad) {
 // rejected-clip record; only an explicit theme-switch forget clears both.
 class VideoFailureState {
 public:
-    void recordFailure(const std::string& path) {
+    void recordFailure(const std::string& path, bool terminal) {
         if (path.empty())
             return;
         rejectedPath_ = path;
-        notification_ = path;
+        if (terminal)
+            notification_ = path;
     }
     const std::string& rejectedPath() const { return rejectedPath_; }
     bool isKnownBad(const std::string& path) const {
@@ -141,6 +142,10 @@ public:
         rejectedPath_.clear();
         notification_.clear();
     }
+    void markRecovered() {
+        rejectedPath_.clear();
+        notification_.clear();
+    }
     bool requestAllowed(bool videoExists, const std::string& path) const {
         return videoExists && !isKnownBad(path);
     }
@@ -149,6 +154,16 @@ private:
     std::string rejectedPath_;
     std::string notification_;
 };
+
+// Arm a video theme's sequence fallback only when no frame sequence is
+// already loaded; an active video alone must not look like loaded frames on a
+// same-path re-apply with a still poster pending.
+inline bool armThemeSequenceFallback(bool videoTheme, bool hasResolvedFrames,
+                                     bool sequenceAttempted, bool sequenceLoaded,
+                                     bool hasFramesLoaded) {
+    return videoTheme && hasResolvedFrames && !sequenceAttempted &&
+           !sequenceLoaded && !hasFramesLoaded;
+}
 
 // A video theme's frame sequence may be attempted only once, while running,
 // after both its poster and its video failed, and with neither outcome still
