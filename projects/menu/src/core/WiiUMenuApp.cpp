@@ -4009,8 +4009,11 @@ void WiiUMenuApp::ensureRecentWidgetAssets(std::uint64_t titleId) {
     // cannot return while this section holds that mutex, and once it returns
     // cancelled is true, so this job never publishes again. Lock order is always
     // TitleGuard then commitMutex; the UI takes only commitMutex, so no cycle
-    // exists and the UI waits at most for one in-progress publication of this
-    // job (a bounded source stat, cache remove and rename in publishSidecar).
+    // exists. The UI wait is the critical section after commitMutex: the
+    // binding-generation read (metadata mutex) and publishSidecar (source stat,
+    // cache remove/rename, temporary cleanup on failure). That is the scope of
+    // work, not a wall-clock guarantee; publish telemetry runs after this commit
+    // section returns, outside both locks.
     const steamgriddb::artwork::CommitSection commitSection =
         [state, titleId, bindingGeneration](
             const steamgriddb::artwork::PublishAction& publish) {
@@ -4198,8 +4201,11 @@ void WiiUMenuApp::startNextGameArtworkDecode() {
     // commitMutex. The cancel site holds only that mutex; this section takes
     // TitleGuard first and commitMutex second, and no path takes them in the
     // opposite order. A cancel that returns therefore guarantees this job can
-    // no longer publish, and it waits for at most the publication in progress
-    // (a bounded source stat, cache remove and rename in publishSidecar).
+    // no longer publish. The UI wait is the critical section after commitMutex:
+    // the binding-generation read (metadata mutex) and publishSidecar (source
+    // stat, cache remove/rename, temporary cleanup on failure). That is the
+    // scope of work, not a wall-clock guarantee; publish telemetry runs after
+    // this commit section returns, outside both locks.
     const steamgriddb::artwork::CommitSection commitSection =
         [state, titleId](const steamgriddb::artwork::PublishAction& publish) {
             if (state->cancelled.load()) return false;

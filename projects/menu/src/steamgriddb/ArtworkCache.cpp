@@ -149,11 +149,21 @@ bool stageSidecar(const std::string& source, int width, int height,
     return true;
 }
 
+struct SidecarPublishReport {
+    std::string cachePath;
+    std::uint64_t expectedBytes = 0;
+    long elapsedMs = 0;
+    bool completed = false;
+};
+
 // Publishes a staged sidecar only while the source still has the identity it was
 // read from. The caller holds the artwork-replacement synchronization around
-// this call, so the check and the rename cannot be split by a replacement.
+// this call, so the check and the rename cannot be split by a replacement. The
+// function does no logging: telemetry runs after the caller's commit section
+// returns, so a UI cancel waiting for the job mutex never waits on FileLog.
 bool publishSidecar(const std::string& source, int width, int height,
-                    const SourceStamp& readStamp, const std::string& temporaryPath) {
+                    const SourceStamp& readStamp, const std::string& temporaryPath,
+                    SidecarPublishReport* report) {
     std::error_code ec;
     if (temporaryPath.empty()) return false;
     if (!sameIdentity(sourceStamp(source), readStamp)) {
@@ -171,10 +181,13 @@ bool publishSidecar(const std::string& source, int width, int height,
     }
     const std::uint64_t expected = static_cast<std::uint64_t>(width)
                                  * static_cast<std::uint64_t>(height) * 4ULL;
-    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-        std::chrono::steady_clock::now() - started).count();
-    DebugLog::log("[steamgriddb-ui] raw cache saved path=%s bytes=%llu write=%ldms",
-                  cachePath.c_str(), static_cast<unsigned long long>(expected), elapsed);
+    if (report) {
+        report->cachePath = cachePath;
+        report->expectedBytes = expected;
+        report->elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - started).count();
+        report->completed = true;
+    }
     return true;
 }
 
@@ -186,13 +199,22 @@ void commitSidecar(const std::string& source, int width, int height,
                    const steamgriddb::artwork::CommitSection& commitSection) {
     std::string temporaryPath;
     if (!stageSidecar(source, width, height, rgba, readStamp, temporaryPath)) return;
+    SidecarPublishReport report;
     const steamgriddb::artwork::PublishAction publish = [&]() {
-        return publishSidecar(source, width, height, readStamp, temporaryPath);
+        return publishSidecar(source, width, height, readStamp, temporaryPath, &report);
     };
     const bool published = commitSection ? commitSection(publish) : publish();
     if (!published) {
         std::error_code ec;
         std::filesystem::remove(temporaryPath, ec);
+    }
+    // The commit section (TitleGuard plus the job mutex) has returned, so this
+    // telemetry is outside both locks. FileLog may flush and commit the card; a
+    // cancellation awaiting the job mutex must not wait for it.
+    if (report.completed) {
+        DebugLog::log("[steamgriddb-ui] raw cache saved path=%s bytes=%llu write=%ldms",
+                      report.cachePath.c_str(), static_cast<unsigned long long>(report.expectedBytes),
+                      report.elapsedMs);
     }
 }
 
