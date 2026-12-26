@@ -53,6 +53,17 @@ package("libsdl")
             end
         end
 
+        -- Read-only use of an explicit cache: the build output directory must not be, or live inside, that cache
+        -- (otherwise the "copy out of the cache" and download steps below would write into it).
+        if cache_disabled and cached_pkg then
+            local function norm(q) return (path.absolute(q):gsub("\\", "/"):gsub("/+$", "")) end
+            local cache_root = norm(os.getenv("OMNILAUNCH_PKG_CACHE_DIR") or "")
+            local out_root = norm(root)
+            if cache_root ~= "" and (out_root == cache_root or out_root:sub(1, #cache_root + 1) == cache_root .. "/") then
+                raise("OMNILAUNCH_PKG_CACHE_DIR must not contain the build output directory when package-cache writing is disabled")
+            end
+        end
+
         os.mkdir(root)
         if not os.isfile(package_path) and cached_pkg and os.isfile(cached_pkg) then
             if hash.sha256(cached_pkg) == package_sha256 then
