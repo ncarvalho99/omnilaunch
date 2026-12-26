@@ -17,6 +17,17 @@ rule("ensure_maps_dir")
 rule_end()
 add_rules("ensure_maps_dir")
 
+local function resolve_lto_flag()
+    local lto_jobs = tonumber(os.getenv("OMNILAUNCH_LTO_JOBS"))
+    if not lto_jobs or lto_jobs < 1 then
+        lto_jobs = tonumber(os.getenv("OMNILAUNCH_ADMITTED_CPUS"))
+    end
+    if lto_jobs and lto_jobs >= 1 then
+        return "-flto=" .. tostring(math.floor(lto_jobs))
+    end
+    return "-flto=auto"
+end
+
 -- OmniLaunch versioning
 local version = "1.4.0"
 local upstream_version = "SwitchU + sLaunch"
@@ -195,17 +206,6 @@ target("espeak-ng")
     add_defines('PATH_ESPEAK_DATA="romfs:/espeak-ng-data"')
     add_cflags("-fwrapv", "-fvisibility=hidden", {force = true})
 target_end()
-
-local function resolve_lto_flag()
-    local lto_jobs = tonumber(os.getenv("OMNILAUNCH_LTO_JOBS"))
-    if not lto_jobs or lto_jobs < 1 then
-        lto_jobs = tonumber(os.getenv("OMNILAUNCH_ADMITTED_CPUS"))
-    end
-    if lto_jobs and lto_jobs >= 1 then
-        return "-flto=" .. tostring(math.floor(lto_jobs))
-    end
-    return "-flto=auto"
-end
 
 local function resolve_admitted_jobs(option_jobs)
     local env_jobs = tonumber(os.getenv("OMNILAUNCH_ADMITTED_CPUS"))
