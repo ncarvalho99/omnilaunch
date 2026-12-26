@@ -27,8 +27,13 @@ package("libsdl")
         if not cache_disabled then
             local cache_base = os.getenv("OMNILAUNCH_PKG_CACHE_DIR")
             if not cache_base or cache_base == "" then
+                -- xmake treats XMAKE_GLOBALDIR as the PARENT of its ".xmake" global directory
+                -- (packages/, cache/, repositories/ live in $XMAKE_GLOBALDIR/.xmake), so the package
+                -- cache belongs under $XMAKE_GLOBALDIR/.xmake, matching the unset default ~/.xmake.
                 local xg = os.getenv("XMAKE_GLOBALDIR")
-                if not xg or xg == "" then
+                if xg and xg ~= "" then
+                    xg = path.join(xg, ".xmake")
+                else
                     local home = os.getenv("HOME") or os.getenv("USERPROFILE") or ""
                     if home ~= "" then
                         xg = path.join(home, ".xmake")
