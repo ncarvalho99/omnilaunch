@@ -6,6 +6,7 @@
 #include <memory>
 #include <nxui/core/GpuQuiesce.hpp>
 #include <nxui/core/BackingStore.hpp>
+#include <nxui/core/FrameUniformSlots.hpp>
 #include <nxui/core/ResourcePolicy.hpp>
 #include <nxui/core/UploadDiagnostics.hpp>
 
@@ -128,14 +129,19 @@ public:
     static constexpr int VS_UBO_SIZE    = 256;
     static constexpr int FS_UBO_SIZE    = 256;
 
-    // Fragment uniforms are written per draw call. With a single buffer every
-    // pushConstants overwrote memory the previous draw was still reading, so
-    // the GPU had to finish each draw before the next could be set up — no
-    // pipelining at all. Measured at roughly 0.9ms per draw call on the
-    // settings overlay, which is what put it at 31ms a frame.
+    // Fragment uniforms change per draw call, so consecutive draws need distinct
+    // memory: with a single buffer the GPU had to finish each draw before the
+    // next could be set up, roughly 0.9ms per draw on the settings overlay.
     //
-    // A ring of slots lets consecutive draws use distinct memory. 512 covers
-    // the busiest measured frame (137 draws) with room to spare, at 128 KB.
+    // The CPU writes each block straight into its slot, as it already does for
+    // vertices and the projection matrix. Writing them from the command list
+    // instead (pushConstants) was associated with a GPU page fault on the second
+    // frame, at cold boot or on the return to HOME. It was not sufficient by
+    // itself, and the driver or hardware mechanism is not known.
+    //
+    // 512 slots (128 KB) per frame cover the busiest measured frames with room to
+    // spare. A busier frame grows in chunks and never reuses a slot, see
+    // FrameUniformSlots.
     static constexpr int FS_UBO_RING    = 512;
     // The projection matrix has exactly the same hazard and never got the same
     // treatment. updateProjection() and bindRenderTarget() both memcpy a
@@ -149,6 +155,11 @@ public:
     static constexpr int VS_UBO_RING    = 32;
     static constexpr int CMD_BUF_SIZE   = 256 * 1024;
     static constexpr int CODE_POOL_SIZE = 256 * 1024;
+    // Every block is bound once, which takes 5 command words. The command list
+    // therefore runs out before these chunks do, whatever the frame draws.
+    static constexpr uint32_t FS_UBO_BIND_BYTES = 5 * 4;
+    static constexpr uint32_t FS_UBO_MAX_CHUNKS =
+        (CMD_BUF_SIZE / FS_UBO_BIND_BYTES - FS_UBO_RING + FS_UBO_RING - 1) / FS_UBO_RING;
 
     bool initialize();
     void shutdown();
@@ -266,18 +277,17 @@ public:
     void*     vsUboCpuAddr(int frame) const { return m_dataPool.cpuAddr(m_vsUboOff[frame]); }
     DkGpuAddr fsUboGpuAddr(int frame) const { return m_dataPool.gpuAddr(m_fsUboOff[frame]); }
     void*     fsUboCpuAddr(int frame) const { return m_dataPool.cpuAddr(m_fsUboOff[frame]); }
-    // Next free slot in this frame's fragment-uniform ring. Wraps rather than
-    // overflowing; a frame busy enough to wrap simply reintroduces the old
-    // aliasing for its tail instead of corrupting memory.
-    DkGpuAddr nextFsUboGpuAddr(int frame) {
-        const uint32_t idx = m_fsUboRingPos[frame];
-        m_fsUboRingPos[frame] = (idx + 1u) % FS_UBO_RING;
-        return m_dataPool.gpuAddr(m_fsUboOff[frame] + idx * FS_UBO_SIZE);
-    }
-    void resetFsUboRing(int frame) { m_fsUboRingPos[frame] = 0; }
+    // Memory for one fragment-uniform block that no recorded draw uses. False
+    // when the frame outgrew its slots and the heap had no memory for more: the
+    // caller must then skip the draw, never bind an older block. A failure inside
+    // deko3d itself is still fatal, see BackingStore.hpp.
+    bool takeFsUniformSlot(int frame, void*& cpu, DkGpuAddr& gpu);
+    // After beginFrame() waited for this frame slot's fence.
+    void resetFsUniformSlots(int frame) { m_fsUniforms.beginFrame(frame); }
 
-    // Same contract as the fragment ring above, for the projection matrix.
-    // Returns the CPU and GPU address of a slot no recorded draw is still
+    // Slots for the projection matrix, written by the CPU the same way, but in a
+    // ring that still wraps after VS_UBO_RING changes in one frame. Until then it
+    // returns the CPU and GPU address of a slot no recorded draw is still
     // pointing at, so a mid-frame projection change cannot rewrite the matrix
     // an earlier draw in the same frame was recorded with.
     uint32_t nextVsUboSlot(int frame) {
@@ -542,7 +552,13 @@ private:
     uint32_t m_idxOff[NUM_FB] {};
     uint32_t m_vsUboOff[NUM_FB] {};
     uint32_t m_fsUboOff[NUM_FB] {};
-    uint32_t m_fsUboRingPos[NUM_FB] {};
+    struct FsUniformChunk {
+        DkBackedBlock mem;
+        explicit operator bool() const { return static_cast<bool>(mem); }
+    };
+    FsUniformChunk growFsUniforms();
+    FrameUniformSlots<NUM_FB, FS_UBO_RING, FS_UBO_RING, FS_UBO_MAX_CHUNKS, FsUniformChunk> m_fsUniforms;
+    bool m_fsUniformGrowthFailed = false;
     uint32_t m_vsUboRingPos[NUM_FB] {};
     uint32_t m_imgDescOff = 0;
     uint32_t m_samDescOff = 0;

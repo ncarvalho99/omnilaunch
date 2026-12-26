@@ -222,6 +222,7 @@ GpuDevice::FlushSink GpuDevice::s_flushSink = nullptr;
 
 bool GpuDevice::initialize() {
     m_bulkTeardown = false;
+    m_fsUniformGrowthFailed = false;
     m_uploadSlot = 0;
     m_uploadBatchOpen = false;
     m_frameUploads = 0;
@@ -1006,6 +1007,47 @@ void GpuDevice::leakAllGpuObjects() {
     leakHandle(m_dev);
 }
 
+GpuDevice::FsUniformChunk GpuDevice::growFsUniforms() {
+    constexpr uint32_t bytes = FS_UBO_RING * FS_UBO_SIZE;
+    static_assert(bytes % kGpuAlign == 0 && kGpuAlign % DK_UNIFORM_BUF_ALIGNMENT == 0);
+    FsUniformChunk chunk;
+    BackingStatus status = BackingStatus::Ok;
+    chunk.mem = DkBackedBlock::create(
+        bytes, kGpuAlign,
+        [this](void* storage, uint32_t sz) {
+            return dk::UniqueMemBlock(dk::MemBlockMaker{m_dev, sz}
+                .setFlags(DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuCached)
+                .setStorage(storage)
+                .create());
+        },
+        status);
+    // Growth is rare and kept, so it logs each time; a failure logs once.
+    if (s_debugSink && (chunk || !m_fsUniformGrowthFailed)) {
+        char line[128];
+        std::snprintf(line, sizeof(line), "[GpuDevice] fragment uniforms: +%u slots %s",
+                      (unsigned)FS_UBO_RING, chunk ? "ok" : "FAILED, draws will be skipped");
+        s_debugSink(line);
+    }
+    if (!chunk) m_fsUniformGrowthFailed = true;
+    return chunk;
+}
+
+bool GpuDevice::takeFsUniformSlot(int frame, void*& cpu, DkGpuAddr& gpu) {
+    static_assert(FS_UBO_SIZE % DK_UNIFORM_BUF_ALIGNMENT == 0);
+    decltype(m_fsUniforms)::Slot slot;
+    if (!m_fsUniforms.take(frame, [this] { return growFsUniforms(); }, slot))
+        return false;
+    const uint32_t off = slot.index * FS_UBO_SIZE;
+    if (slot.chunk) {
+        cpu = static_cast<uint8_t*>(slot.chunk->mem.block().getCpuAddr()) + off;
+        gpu = slot.chunk->mem.block().getGpuAddr() + off;
+    } else {
+        cpu = m_dataPool.cpuAddr(m_fsUboOff[frame] + off);
+        gpu = m_dataPool.gpuAddr(m_fsUboOff[frame] + off);
+    }
+    return true;
+}
+
 void GpuDevice::beginBulkTeardown() {
     if (m_bulkTeardown)
         return;
@@ -1399,6 +1441,7 @@ void GpuDevice::shutdown() {
         m_uploadCopyCount[i] = 0;
     }
     m_codePool    = {};
+    m_fsUniforms.release(); // abandons its blocks instead while memory is pinned
     m_dataPool  = {};
     m_imagePool = {};
     m_dev       = {};

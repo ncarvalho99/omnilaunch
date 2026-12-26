@@ -354,6 +354,11 @@ private:
     bool m_fsCacheValid = false;
     int  m_boundTexSlot = kTexSlotUnset;
     bool m_vtxBufferBound = false;
+    // The last block had no memory: what is bound belongs to another draw.
+    bool m_fsConstantsMissing = false;
+#ifdef NXUI_BACKEND_DEKO3D
+    void writeFsConstants(const void* data, uint32_t size);
+#endif
 
     // Emits `quad` with the corner mask active, then clears it. A non-zero
     // thickness strokes a band inside the edge instead of filling the shape.

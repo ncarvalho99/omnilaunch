@@ -334,13 +334,25 @@ void Renderer::useShader(ShaderProgram prog) {
     cmd.bindShaders(DkStageFlag_GraphicsMask, {&m_vertShaders[idx], &m_fragShaders[idx]});
 }
 
+// The block is written by the CPU, not by the command list:
+//  - lifetime: the slot is used once per frame and only after beginFrame() waited
+//    for the fence of the frame that used it before;
+//  - visibility: the memory is CPU-uncached, the write precedes the submission of
+//    this frame's list, and deko3d invalidates the GPU's constant and L2 caches
+//    ahead of each submission. Vertices and the projection matrix rely on the same.
+void Renderer::writeFsConstants(const void* data, uint32_t size) {
+    static_assert(sizeof(FsUniforms) <= GpuDevice::FS_UBO_SIZE);
+    void* cpu = nullptr;
+    DkGpuAddr gpu = 0;
+    m_fsConstantsMissing = !m_gpu.takeFsUniformSlot(m_gpu.slot(), cpu, gpu);
+    if (m_fsConstantsMissing) return;
+    std::memcpy(cpu, data, size);
+    m_gpu.cmdBuf().bindUniformBuffer(DkStage_Fragment, 1, gpu, GpuDevice::FS_UBO_SIZE);
+}
+
 void Renderer::pushFsUniforms(const FsUniforms& fs) {
     flush();
-    int slot = m_gpu.slot();
-    auto cmd = m_gpu.cmdBuf();
-    auto fsUboAddr = m_gpu.nextFsUboGpuAddr(slot);
-    cmd.pushConstants(fsUboAddr, GpuDevice::FS_UBO_SIZE, 0, sizeof(fs), &fs);
-    cmd.bindUniformBuffer(DkStage_Fragment, 1, fsUboAddr, GpuDevice::FS_UBO_SIZE);
+    writeFsConstants(&fs, sizeof(fs));
     // A caller wrote the whole block behind flush()'s back, so what it thinks
     // is bound is no longer what is bound.
     m_fsCacheValid = false;
@@ -361,7 +373,8 @@ void Renderer::beginFrame() {
     m_peakVtxCount = 0;
     m_frameBlurPasses = 0;
     m_frameCaptures = 0;
-    m_gpu.resetFsUboRing(slot);
+    m_gpu.resetFsUniformSlots(slot);
+    m_fsConstantsMissing = false;
     m_gpu.resetVsUboRing(slot);
     m_curTexSlot = -1;
     m_texturing  = false;
@@ -626,11 +639,17 @@ void Renderer::flush() {
         // rebind has to happen.
         if (!m_fsCacheValid || std::memcmp(m_fsCache, &fs, kFsPushBytes) != 0) {
             std::memcpy(m_fsCache, &fs, kFsPushBytes);
-            m_fsCacheValid = true;
-            auto fsUboAddr = m_gpu.nextFsUboGpuAddr(slot);
-            cmd.pushConstants(fsUboAddr, GpuDevice::FS_UBO_SIZE, 0, kFsPushBytes, &fs);
-            cmd.bindUniformBuffer(DkStage_Fragment, 1, fsUboAddr, GpuDevice::FS_UBO_SIZE);
+            writeFsConstants(&fs, kFsPushBytes);
+            m_fsCacheValid = !m_fsConstantsMissing;
         }
+    }
+
+    // No memory for this block (GpuDevice logs the failed growth). Drawing would
+    // use another draw's constants, so this batch is skipped.
+    if (m_fsConstantsMissing) {
+        --m_frameDrawCalls;
+        m_vtxBatchStart = m_vtxCount;
+        return;
     }
 
     int texSlot = (m_texturing && m_curTexSlot >= 0) ? m_curTexSlot : WHITE_TEX_SLOT;
