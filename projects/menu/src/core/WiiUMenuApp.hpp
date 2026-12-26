@@ -1129,8 +1129,9 @@ private:
     // Optional custom-theme poster/still held until the first HOME frame is
     // GPU-confirmed on an application-hosted return.
     switchu::startup::ThemeStartupGate m_themeStartupGate;
-    // Path requested after confirmation; loaded-state is published only when
-    // the background widget reports this exact still's texture publication.
+    // In-flight async still request path (deferred first-frame release or
+    // ordinary video-theme poster); loaded state and poster outcome update
+    // only when the background widget reports this exact texture publication.
     std::string m_deferredStillRequestedPath;
     // Frame-sequence fallback for the current video theme, used only when its
     // deferred poster and video both fail; cleared on every theme apply.

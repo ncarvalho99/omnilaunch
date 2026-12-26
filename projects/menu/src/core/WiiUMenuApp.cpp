@@ -8642,11 +8642,11 @@ void WiiUMenuApp::onUpdate(float dt) {
                     m_backgroundImageLoaded = true;
                     m_loadedBackgroundImagePath = completedStillPath;
                     m_themeVideoPosterOutcomeFailed = false;
-                    DebugLog::log("[theme-apply] deferred poster/still background published: %s",
+                    DebugLog::log("[theme-apply] async poster/still background published: %s",
                                   completedStillPath.c_str());
                 } else {
                     m_themeVideoPosterOutcomeFailed = true;
-                    DebugLog::log("[theme-apply] deferred poster/still background failed: %s",
+                    DebugLog::log("[theme-apply] async poster/still background failed: %s",
                                   completedStillPath.c_str());
                 }
                 m_deferredStillRequestedPath.clear();
