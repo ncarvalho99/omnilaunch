@@ -89,9 +89,22 @@ else
     BOOT_GUARD_TEST_ARG=--boot_guard_test=n
 fi
 
+JOBS="${OMNILAUNCH_ADMITTED_CPUS:-$(nproc)}"
+case "$JOBS" in
+    ''|*[!0-9]*) JOBS="$(nproc)" ;;
+esac
+if [ "$JOBS" -lt 1 ]; then JOBS=1; fi
+
+if [ "${CCACHE_DISABLE:-0}" != "1" ] && [ -n "${CCACHE_DIR:-}" ]; then
+    export CCACHE_SLOPPINESS="${CCACHE_SLOPPINESS:-pch_defines,time_macros}"
+fi
+
 mkdir -p build/maps
-xmake f --yes -p cross -m "$MODE" -a aarch64 --toolchain=devkita64 "$HOMEBREW" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --root || exit $?
-xmake --root -j"$(nproc)" || exit $?
+xmake f --yes -p cross -m "$MODE" -a aarch64 --toolchain=devkita64 "$HOMEBREW" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --ccache=n --root || exit $?
+if [ "$VARIANT" = sysmodule ]; then
+    xmake --root -j"$JOBS" atmosphere-stratosphere || exit $?
+fi
+xmake --root -j"$JOBS" || exit $?
 
 DIST="dist/$VARIANT/$MODE"
 rm -rf "$DIST"

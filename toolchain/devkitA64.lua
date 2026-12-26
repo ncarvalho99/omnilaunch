@@ -9,9 +9,27 @@ toolchain("devkita64")
         local bin      = path.join(DKA64, "bin")
         local pre      = "aarch64-none-elf-"
 
+        local function resolve_compiler(tool_name, fallback_path)
+            if os.getenv("CCACHE_DISABLE") ~= "1" then
+                local ccache_dir = os.getenv("CCACHE_DIR")
+                if ccache_dir and ccache_dir ~= "" then
+                    local path_env = os.getenv("PATH") or ""
+                    for _, dir in ipairs(path_env:split(":")) do
+                        if dir ~= "" and path.normalize(dir) ~= path.normalize(bin) then
+                            local cand = path.join(dir, tool_name)
+                            if os.isfile(cand) then
+                                return cand
+                            end
+                        end
+                    end
+                end
+            end
+            return fallback_path
+        end
+
         -- Compiler tools
-        toolchain:set("toolset", "cc",     path.join(bin, pre .. "gcc"))
-        toolchain:set("toolset", "cxx",    path.join(bin, pre .. "g++"))
+        toolchain:set("toolset", "cc",     resolve_compiler(pre .. "gcc", path.join(bin, pre .. "gcc")))
+        toolchain:set("toolset", "cxx",    resolve_compiler(pre .. "g++", path.join(bin, pre .. "g++")))
         toolchain:set("toolset", "ld",     path.join(bin, pre .. "g++"))
         toolchain:set("toolset", "sh",     path.join(bin, pre .. "g++"))
         toolchain:set("toolset", "ar",     path.join(bin, pre .. "gcc-ar"))

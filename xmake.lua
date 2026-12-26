@@ -6,7 +6,7 @@ add_repositories("switch-repo https://github.com/PoloNX/switch-repo.git")
 includes("toolchain/*.lua")
 add_rules("mode.debug", "mode.release")
 
--- Ensure build/maps directory exists for targets requesting linker map output
+-- Ensure the linker map directory exists for targets requesting map output
 rule("ensure_maps_dir")
     before_link(function (target)
         local map_dir = path.join(os.projectdir(), "build/maps")
@@ -196,20 +196,68 @@ target("espeak-ng")
     add_cflags("-fwrapv", "-fvisibility=hidden", {force = true})
 target_end()
 
+local function resolve_admitted_jobs(option_jobs)
+    local env_jobs = tonumber(os.getenv("OMNILAUNCH_ADMITTED_CPUS"))
+    local opt_jobs = tonumber(option_jobs)
+    local cpu_jobs = tonumber(os.cpuinfo("ncpu")) or 4
+    local jobs = opt_jobs or env_jobs or cpu_jobs
+    if env_jobs and env_jobs >= 1 and jobs > env_jobs then
+        jobs = env_jobs
+    end
+    if jobs < 1 then
+        jobs = 1
+    end
+    return math.floor(jobs)
+end
+
+local function resolve_ccache_wrapper(tool_name)
+    if os.getenv("CCACHE_DISABLE") == "1" then
+        return nil
+    end
+    local ccache_dir = os.getenv("CCACHE_DIR")
+    if not ccache_dir or ccache_dir == "" then
+        return nil
+    end
+    local devkitpro = os.getenv("DEVKITPRO") or "/opt/devkitpro"
+    local dka_bin = path.normalize(path.join(devkitpro, "devkitA64", "bin"))
+    local path_env = os.getenv("PATH") or ""
+    for _, dir in ipairs(path_env:split(":")) do
+        if dir ~= "" and path.normalize(dir) ~= dka_bin then
+            local cand = path.join(dir, tool_name)
+            if os.isfile(cand) then
+                return cand
+            end
+        end
+    end
+    return nil
+end
+
 target("atmosphere-stratosphere")
     set_kind("phony")
     set_default(false)
     if not is_plat("cross") then return end
 
     on_build(function (target)
-        -- libstratosphere is by far the longest step in a sysmodule build:
-        -- ~20 minutes of a 21 minute CI run, against ~90 seconds for this
-        -- project's own sources. It was being made serially, so hand make the
-        -- core count.
         import("core.base.option")
-        local jobs = option.get("jobs") or os.cpuinfo("ncpu") or 4
-        os.execv("make", {"-C", "lib/Atmosphere-libs/libstratosphere",
-                          "-j" .. tostring(jobs), "nx_release"})
+        local make_jobs = tonumber(os.getenv("OMNILAUNCH_MAKE_JOBS"))
+        if not make_jobs or make_jobs < 1 then
+            make_jobs = resolve_admitted_jobs(option.get("jobs"))
+        else
+            local admitted = resolve_admitted_jobs(nil)
+            if os.getenv("OMNILAUNCH_ADMITTED_CPUS") and make_jobs > admitted then
+                make_jobs = admitted
+            end
+            make_jobs = math.floor(make_jobs)
+        end
+        local make_args = {"-C", "lib/Atmosphere-libs/libstratosphere", "-j" .. tostring(make_jobs)}
+        local cc_wrap = resolve_ccache_wrapper("aarch64-none-elf-gcc")
+        local cxx_wrap = resolve_ccache_wrapper("aarch64-none-elf-g++")
+        if cc_wrap and cxx_wrap then
+            table.insert(make_args, "CC=" .. cc_wrap)
+            table.insert(make_args, "CXX=" .. cxx_wrap)
+        end
+        table.insert(make_args, "nx_release")
+        os.execv("make", make_args)
     end)
 target_end()
 
@@ -423,7 +471,7 @@ target("SwitchU")
             "-DSONIC_LIB=/usr/lib/libm.so",
             "-DSONIC_INC=/usr/include"
         })
-        os.vrunv("cmake", {"--build", build_dir, "--target", "data"})
+        os.vrunv("cmake", {"--build", build_dir, "--target", "data", "--parallel", tostring(resolve_admitted_jobs(nil))})
 
         if not os.isfile(path.join(data_dir, "phondata")) or
            not os.isfile(path.join(data_dir, "fr_dict")) then
