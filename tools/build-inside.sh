@@ -102,38 +102,14 @@ fi
 mkdir -p build/maps
 xmake f --yes -p cross -m "$MODE" -a aarch64 --toolchain=devkita64 "$HOMEBREW" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --ccache=n --root || exit $?
 if [ "$VARIANT" = sysmodule ] && [ "$JOBS" -ge 4 ]; then
-    # Strategy 2 (bounded shared concurrency): run libstratosphere Make and independent
-    # Xmake targets concurrently within the single admitted CPU budget JOBS, then run
-    # full-budget Phase 2 for switchu-daemon + SwitchU once libstratosphere.a is ready.
-    MAKE_JOBS=$(( (JOBS * 10 + 7) / 14 ))
+    MAKE_JOBS=$(( (JOBS * 8 + 7) / 14 ))
     if [ "$MAKE_JOBS" -ge "$JOBS" ]; then MAKE_JOBS=$((JOBS - 1)); fi
     if [ "$MAKE_JOBS" -lt 1 ]; then MAKE_JOBS=1; fi
-    XMAKE_PRE_JOBS=$((JOBS - MAKE_JOBS))
-    STRAT_CC_ARGS=()
-    if [ "${CCACHE_DISABLE:-0}" != "1" ] && [ -n "${CCACHE_DIR:-}" ]; then
-        CC_WRAP="$(command -v aarch64-none-elf-gcc || true)"
-        CXX_WRAP="$(command -v aarch64-none-elf-g++ || true)"
-        if [ -n "$CC_WRAP" ] && [ -n "$CXX_WRAP" ] && [ "$CC_WRAP" != "/opt/devkitpro/devkitA64/bin/aarch64-none-elf-gcc" ]; then
-            STRAT_CC_ARGS=("CC=$CC_WRAP" "CXX=$CXX_WRAP")
-        fi
-    fi
-    make -C lib/Atmosphere-libs/libstratosphere -j"$MAKE_JOBS" "${STRAT_CC_ARGS[@]}" nx_release &
-    STRAT_PID=$!
-    PRE_RC=0
-    for PRE_TGT in SwitchU-Manager haze espeak-ng OmniLaunch-Loader omnilaunch-notifier; do
-        if ! xmake --root -j"$XMAKE_PRE_JOBS" "$PRE_TGT"; then
-            PRE_RC=$?
-            break
-        fi
-    done
-    STRAT_RC=0
-    wait "$STRAT_PID" || STRAT_RC=$?
-    if [ "$PRE_RC" -ne 0 ]; then exit "$PRE_RC"; fi
-    if [ "$STRAT_RC" -ne 0 ]; then exit "$STRAT_RC"; fi
-elif [ "$VARIANT" = sysmodule ]; then
-    xmake --root -j"$JOBS" atmosphere-stratosphere || exit $?
+    XMAKE_JOBS=$((JOBS - MAKE_JOBS + 1))
+    OMNILAUNCH_MAKE_JOBS="$MAKE_JOBS" xmake --root -j"$XMAKE_JOBS" || exit $?
+else
+    OMNILAUNCH_MAKE_JOBS="$JOBS" xmake --root -j"$JOBS" || exit $?
 fi
-xmake --root -j"$JOBS" || exit $?
 
 DIST="dist/$VARIANT/$MODE"
 rm -rf "$DIST"

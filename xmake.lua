@@ -239,12 +239,17 @@ target("atmosphere-stratosphere")
 
     on_build(function (target)
         import("core.base.option")
+        local admitted = resolve_admitted_jobs(option.get("jobs"))
         local make_jobs = tonumber(os.getenv("OMNILAUNCH_MAKE_JOBS"))
         if not make_jobs or make_jobs < 1 then
-            make_jobs = resolve_admitted_jobs(option.get("jobs"))
+            local tgt = option.get("target")
+            if tgt == "atmosphere-stratosphere" or tgt == "switchu-daemon" then
+                make_jobs = admitted
+            else
+                make_jobs = math.max(1, math.floor((admitted * 8 + 7) / 14))
+            end
         else
-            local admitted = resolve_admitted_jobs(nil)
-            if os.getenv("OMNILAUNCH_ADMITTED_CPUS") and make_jobs > admitted then
+            if make_jobs > admitted then
                 make_jobs = admitted
             end
             make_jobs = math.floor(make_jobs)
@@ -489,8 +494,6 @@ target("SwitchU")
         set_values("switch.json",    "OmniLaunch.json")
         set_values("switch.format",  "nro")
     else
-        add_deps("switchu-daemon")
-
         add_defines("SWITCHU_MENU")
         if has_config("termination_queue_test") then
             add_defines("SWITCHU_TERMINATION_QUEUE_TEST")
