@@ -9,7 +9,7 @@ add_rules("mode.debug", "mode.release")
 -- Ensure the linker map directory exists for targets requesting map output
 rule("ensure_maps_dir")
     before_link(function (target)
-        local map_dir = path.join(os.projectdir(), "build/maps")
+        local map_dir = vformat("$(buildir)/maps")
         if not os.isdir(map_dir) then
             os.mkdir(map_dir)
         end
@@ -449,7 +449,7 @@ end
 target("SwitchU")
     set_kind("binary")
     -- Output-only: a linker map matching this exact ELF (does not change code).
-    add_ldflags("-Wl,-Map=build/maps/SwitchU.map", {force = true})
+    add_ldflags("-Wl,-Map=$(buildir)/maps/SwitchU.map", {force = true})
     if not is_plat("cross") then return end
 
     set_toolchains("devkita64")
@@ -570,7 +570,7 @@ target_end()
 target("SwitchU-Manager")
     set_kind("binary")
     -- Output-only: a linker map matching this exact ELF (does not change code).
-    add_ldflags("-Wl,-Map=build/maps/SwitchU-Manager.map", {force = true})
+    add_ldflags("-Wl,-Map=$(buildir)/maps/SwitchU-Manager.map", {force = true})
     if not is_plat("cross") then return end
 
     set_toolchains("devkita64")
@@ -631,7 +631,7 @@ target_end()
 target("OmniLaunch-Loader")
     set_kind("binary")
     -- Output-only: a linker map matching this exact ELF (does not change code).
-    add_ldflags("-Wl,-Map=build/maps/OmniLaunch-Loader.map", {force = true})
+    add_ldflags("-Wl,-Map=$(buildir)/maps/OmniLaunch-Loader.map", {force = true})
     if not is_plat("cross") then return end
 
     set_toolchains("devkita64")
@@ -653,7 +653,7 @@ target_end()
 target("omnilaunch-notifier")
     set_kind("binary")
     -- Output-only: a linker map matching this exact ELF (does not change code).
-    add_ldflags("-Wl,-Map=build/maps/omnilaunch-notifier.map", {force = true})
+    add_ldflags("-Wl,-Map=$(buildir)/maps/omnilaunch-notifier.map", {force = true})
     add_defines(version_define)
     if not is_plat("cross") then return end
     set_default(not has_config("homebrew"))
@@ -680,7 +680,7 @@ target_end()
 target("switchu-daemon")
     set_kind("binary")
     -- Output-only: a linker map matching this exact ELF (does not change code).
-    add_ldflags("-Wl,-Map=build/maps/switchu-daemon.map", {force = true})
+    add_ldflags("-Wl,-Map=$(buildir)/maps/switchu-daemon.map", {force = true})
     add_defines(version_define)
     if not is_plat("cross") then return end
     set_default(not has_config("homebrew"))
