@@ -165,6 +165,20 @@ inline bool armThemeSequenceFallback(bool videoTheme, bool hasResolvedFrames,
            !sequenceLoaded && !hasFramesLoaded;
 }
 
+// Frames declared by a video theme are a fallback; they are pending work only
+// when no healthy video owns the background or no sequence has loaded yet.
+inline bool framesNeedWork(bool wantsFrames, bool wantsVideo, bool videoHealthy,
+                           bool hasFramesLoaded) {
+    return wantsFrames && !hasFramesLoaded && (!wantsVideo || !videoHealthy);
+}
+
+// Whether a video failure is terminal under the widget's retry budget: no
+// active path to retry, or all three recovery attempts are used. Used for both
+// asynchronous worker failures and synchronous open() failures.
+inline bool videoFailureIsTerminal(bool hasActivePath, int retryCount) {
+    return !hasActivePath || retryCount >= 3;
+}
+
 // A video theme's frame sequence may be attempted only once, while running,
 // after both its poster and its video failed, and with neither outcome still
 // pending (or the theme changed and cleared the fallback state).

@@ -578,8 +578,9 @@ void WaraWaraBackground::pumpImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
     if (m_videoPlayer.isOpened()) {
         m_videoPlayer.tick(gpu, ren);
         if (!m_videoPlayer.failedPath().empty()) {
-            const bool canRecover = !m_activeVideoPath.empty() && m_videoRetryCount < 3;
-            m_videoFailureState.recordFailure(m_videoPlayer.failedPath(), !canRecover);
+            const bool terminal = switchu::startup::videoFailureIsTerminal(
+                !m_activeVideoPath.empty(), m_videoRetryCount);
+            m_videoFailureState.recordFailure(m_videoPlayer.failedPath(), terminal);
         }
     } else if (!m_activeVideoPath.empty() && m_videoRetryCount < 3) {
         const auto now = std::chrono::steady_clock::now();
@@ -588,7 +589,13 @@ void WaraWaraBackground::pumpImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
             m_videoRetryDeadline = now + std::chrono::seconds(5);
             DebugLog::log("[background] attempting video recovery (attempt %d/3) path=%s",
                           m_videoRetryCount, m_activeVideoPath.c_str());
-            m_videoPlayer.open(m_activeVideoPath, true, false);
+            if (!m_videoPlayer.open(m_activeVideoPath, true, false)) {
+                // Synchronous open() failure uses the same recovery budget;
+                // only notify when this last attempt leaves no retry.
+                const bool terminal = switchu::startup::videoFailureIsTerminal(
+                    true, m_videoRetryCount);
+                m_videoFailureState.recordFailure(m_activeVideoPath, terminal);
+            }
         }
     }
     if (m_videoRetryCount > 0 && isVideoActive())
@@ -712,7 +719,13 @@ bool WaraWaraBackground::loadVideo(const std::string& path, bool loop) {
         m_backgroundImage = nxui::Texture{};
         return false;
     }
-    return m_videoPlayer.open(path, loop, false);
+    if (m_videoPlayer.open(path, loop, false))
+        return true;
+    // Synchronous thread/open failure enters the same retry/recovery state as
+    // an asynchronous worker failure; the pump will retry and notify only on
+    // terminal exhaustion.
+    m_videoFailureState.recordFailure(path, false);
+    return true;
 }
 
 bool WaraWaraBackground::isVideoActive() const {

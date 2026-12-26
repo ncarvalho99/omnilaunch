@@ -3029,10 +3029,12 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     // as well as the single image.
     const bool wantsFrames = !preset.background.imageFrames.empty();
     const bool hasFramesLoaded = m_background && m_background->hasFrameSequenceLoaded();
+    const bool framesWorkNeeded = switchu::startup::framesNeedWork(
+        wantsFrames, wantsVideo, isVideoLoaded, hasFramesLoaded);
     const bool backgroundImageNeedsReload = forceResourceReload
         || m_loadedBackgroundImagePath != desiredBackgroundImagePath
         || m_backgroundImageLoaded != wantsBackgroundImage
-        || wantsFrames != hasFramesLoaded
+        || framesWorkNeeded
         || wantsVideo != isVideoLoaded;
 
     // Reconcile an in-flight deferred still on every apply, including a new
@@ -3065,7 +3067,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     const bool backgroundReloadNeeded = backgroundImageNeedsReload
         && !switchu::startup::pendingStillOnlyBackgroundWork(
                preservePendingStill, forceResourceReload,
-               wantsVideo != isVideoLoaded, wantsFrames != hasFramesLoaded);
+               wantsVideo != isVideoLoaded, framesWorkNeeded);
 
     const bool needsGpuResourceReload = regularFontNeedsReload
         || smallFontNeedsReload
@@ -3281,7 +3283,9 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 } else {
                     const bool videoLoaded = m_background->loadVideo(backgroundVideoPath, true);
                     imageLoaded = videoLoaded;
-                    m_themeVideoOutcomeFailed = !videoLoaded;
+                    // Failure is reported only by the widget's terminal
+                    // notification after synchronous or worker recovery
+                    // attempts are exhausted; do not signal it here.
                     DebugLog::log("[theme-apply] background hardware video wallpaper: path=%s loaded=%d",
                                   safeLogPath(backgroundVideoPath), videoLoaded ? 1 : 0);
                 }

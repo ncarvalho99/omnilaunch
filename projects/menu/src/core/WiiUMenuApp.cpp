@@ -8296,10 +8296,9 @@ void WiiUMenuApp::onUpdate(float dt) {
                     loaded = m_background->loadVideo(m_deferredVideoWallpaperPath, true);
                     DebugLog::log("[video] deferred video wallpaper loaded: %d", loaded ? 1 : 0);
                 }
-                m_themeVideoOutcomeFailed = !loaded;
+                // Failure reaches the app only through the widget's terminal
+                // failure notification after recovery attempts exhaust.
                 m_deferredVideoWallpaperPath.clear();
-                if (!loaded)
-                    maybeTryThemeSequenceFallback();
             }
         }
     }
