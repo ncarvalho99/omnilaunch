@@ -1571,9 +1571,21 @@ bool SteamGridDbManager::start(const std::string& apiKey,
         m_status.progress01 = 0.f;
         m_status.revision = nextRevision;
     }
+    // The search title travels inside `apps`; the binding generation that it
+    // belongs to is captured here, at submission. A later edit of the port's
+    // search title or platform advances the generation, so the worker can tell
+    // that the inputs it holds were superseded before it searches with them.
+    std::unordered_map<std::uint64_t, std::uint64_t> submittedGenerations;
+    submittedGenerations.reserve(apps.size());
+    for (const auto& app : apps) {
+        if (app.titleId != 0)
+            submittedGenerations[app.titleId] = currentBindingGeneration(app.titleId);
+    }
     m_task = std::async(std::launch::async,
-                        [this, apiKey, apps, language, scope, isPortPredicate]() mutable {
-                            scrape(std::move(apiKey), std::move(apps), language, scope, isPortPredicate);
+                        [this, apiKey, apps, language, scope, isPortPredicate,
+                         submittedGenerations]() mutable {
+                            scrape(std::move(apiKey), std::move(apps), language, scope, isPortPredicate,
+                                   std::move(submittedGenerations));
                         });
     return true;
 }
@@ -1784,7 +1796,8 @@ void SteamGridDbManager::updateStatus(const std::function<void(Status&)>& change
 
 void SteamGridDbManager::scrape(std::string apiKey, std::vector<AppEntry> apps, std::string language,
                                 ScrapeScope scope,
-                                std::function<bool(std::uint64_t)> isPortPredicate) {
+                                std::function<bool(std::uint64_t)> isPortPredicate,
+                                std::unordered_map<std::uint64_t, std::uint64_t> submittedGenerations) {
     (void)scope;
     const Backend backend = makeBackend(apiKey);
 
@@ -1840,7 +1853,26 @@ void SteamGridDbManager::scrape(std::string apiKey, std::vector<AppEntry> apps, 
                 ? static_cast<float>(s.completed) / static_cast<float>(s.total) : 0.f;
         });
 
-        const std::uint64_t expectedGen = currentBindingGeneration(app.titleId);
+        // The generation the submitted inputs (search title, platform) belong to.
+        // A title that was not captured at submission falls back to the current one.
+        const std::uint64_t currentAtStart = currentBindingGeneration(app.titleId);
+        const auto submitted = submittedGenerations.find(app.titleId);
+        const std::uint64_t expectedGen =
+            submitted != submittedGenerations.end() ? submitted->second : currentAtStart;
+        if (currentAtStart != expectedGen) {
+            // The port was edited after this batch was submitted: its search title
+            // is stale. Searching with it would bind the old query to the new
+            // generation. Count it as deferred; a later request carries fresh inputs.
+            DebugLog::log("[steamgriddb] skipped tid=%016llX reason=inputs-superseded",
+                          static_cast<unsigned long long>(app.titleId));
+            updateStatus([](Status& s) {
+                ++s.completed;
+                ++s.deferred;
+                s.progress01 = s.total > 0
+                    ? static_cast<float>(s.completed) / static_cast<float>(s.total) : 1.f;
+            });
+            continue;
+        }
         bool matched = false;
 
         static std::atomic<std::uint64_t> s_scrapeSeq{0};

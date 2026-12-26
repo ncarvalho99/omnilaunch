@@ -257,7 +257,8 @@ public:
 private:
     void scrape(std::string apiKey, std::vector<AppEntry> apps, std::string language = "auto",
                 ScrapeScope scope = ScrapeScope::GlobalIncremental,
-                std::function<bool(std::uint64_t)> isPortPredicate = nullptr);
+                std::function<bool(std::uint64_t)> isPortPredicate = nullptr,
+                std::unordered_map<std::uint64_t, std::uint64_t> submittedGenerations = {});
     void selectNext(std::string apiKey, std::uint64_t titleId,
                     std::string title, ArtworkKind kind, int direction);
     void updateStatus(const std::function<void(Status&)>& change);
