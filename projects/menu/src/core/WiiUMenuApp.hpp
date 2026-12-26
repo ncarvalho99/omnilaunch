@@ -1129,6 +1129,9 @@ private:
     // Optional custom-theme poster/still held until the first HOME frame is
     // GPU-confirmed on an application-hosted return.
     switchu::startup::ThemeStartupGate m_themeStartupGate;
+    // Path requested after confirmation; loaded-state is published only when
+    // the background widget reports this exact still's texture publication.
+    std::string m_deferredStillRequestedPath;
     bool m_mtpStarted = false;
     bool m_deferredStaticTextures = false;
     int m_deferredProfileFrames = 0;

@@ -2899,6 +2899,7 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
     finishAudioLoad(true);
     // A new apply cancels any still deferred from the previous theme/start.
     m_themeStartupGate.cancel();
+    m_deferredStillRequestedPath.clear();
     // A trilha do tema decidida aqui, e nao no caminho de aplicar manualmente.
     // Este e o unico ponto por onde os dois passam: no boot o tema e carregado
     // direto por aqui, entao a musica so trocava quando alguem aplicava a mao,
@@ -3206,7 +3207,9 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                                   safeLogPath(backgroundVideoPath), imageLoaded ? 1 : 0);
                 }
             }
-            if (!imageLoaded && !m_themeStartupGate.pending() && !preset.background.imageFrames.empty()) {
+            const bool deferredStillPending = m_themeStartupGate.pending();
+            if (!imageLoaded && !preset.background.imageFrames.empty()
+                && !(wantsVideo && deferredStillPending)) {
                 std::vector<std::string> framePaths;
                 framePaths.reserve(preset.background.imageFrames.size());
                 for (const auto& rel : preset.background.imageFrames) {
@@ -3221,6 +3224,8 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                               preset.background.imageFrames.size(),
                               framePaths.size(), imageLoaded ? 1 : 0);
             }
+            if (m_themeStartupGate.pending() && !m_themeStartupGate.settleAfterSequence(imageLoaded))
+                DebugLog::log("[theme-apply] deferred poster/still background superseded by a loaded frame sequence");
             if (!imageLoaded && !m_themeStartupGate.pending())
                 imageLoaded = imageExists && m_background->loadImage(
                     gpu, ren, backgroundImagePath,

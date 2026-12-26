@@ -275,10 +275,13 @@ void WaraWaraBackground::dropPrefetchedStill() {
 void WaraWaraBackground::requestStillAsync(nxui::ThreadPool& pool, const std::string& path,
                                            switchu::wallpaper::StillContext ctx) {
     m_pendingStill.reset();
+    m_completedStillPath.clear();
+    m_completedStillPublished = false;
     if (path.empty())
         return;
     if (auto prefetched = takePrefetchedStill(path, ctx); prefetched.valid()) {
         auto job = std::make_shared<PendingStill>();
+        job->path = path;
         job->prefetched = std::move(prefetched);
         m_pendingStill = job;
         rememberStill(path);
@@ -288,6 +291,7 @@ void WaraWaraBackground::requestStillAsync(nxui::ThreadPool& pool, const std::st
         return;
     rememberStill(path);
     auto job = std::make_shared<PendingStill>();
+    job->path = path;
     m_pendingStill = job;
     const int maxSide = switchu::wallpaper::stillMaxSide(ctx);
     pool.submit([job, path, maxSide]() {
@@ -296,10 +300,22 @@ void WaraWaraBackground::requestStillAsync(nxui::ThreadPool& pool, const std::st
     });
 }
 
+bool WaraWaraBackground::takeStillCompletion(std::string& path, bool& published) {
+    if (m_completedStillPath.empty())
+        return false;
+    path = std::move(m_completedStillPath);
+    published = m_completedStillPublished;
+    m_completedStillPath.clear();
+    m_completedStillPublished = false;
+    return true;
+}
+
 bool WaraWaraBackground::loadImage(nxui::GpuDevice& gpu, nxui::Renderer& ren, const std::string& path,
                                    switchu::wallpaper::StillContext ctx) {
     m_arenaGpu = &gpu;
     m_pendingStill.reset();
+    m_completedStillPath.clear();
+    m_completedStillPublished = false;
     if (path.empty()) {
         clearImage();
         return false;
@@ -531,11 +547,16 @@ void WaraWaraBackground::pumpImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
         auto job = std::move(m_pendingStill);
         m_pendingStill.reset();
         // Always preserve the still background as a stable fallback in case video fails or stops
+        bool published = false;
         if (m_frames.empty() && job->image.valid()) {
             nxui::Texture still;
-            if (still.loadFromDecoded(gpu, ren, job->image))
+            if (still.loadFromDecoded(gpu, ren, job->image)) {
                 m_backgroundImage = std::move(still);
+                published = true;
+            }
         }
+        m_completedStillPath = job->path;
+        m_completedStillPublished = published;
     }
     if (m_videoPlayer.isOpened()) {
         m_videoPlayer.tick(gpu, ren);
@@ -639,6 +660,8 @@ void WaraWaraBackground::clearImage() {
     m_videoPlayer.close();
     m_frameSequencePending = false;
     m_pendingStill.reset();
+    m_completedStillPath.clear();
+    m_completedStillPublished = false;
     m_backgroundImage = nxui::Texture{};
     m_frames.clear();
     // Their memory lives in the arena, chunked 8 MB at a time (issue #2

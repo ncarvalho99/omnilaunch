@@ -38,6 +38,7 @@
 #include <iterator>
 #include <memory>
 #include "core/FrameProbe.hpp"
+#include "core/ThemeStartupDeferral.hpp"
 
 namespace {
 constexpr size_t kMenuAppletHeapSize = 224u * 1024u * 1024u;
@@ -430,6 +431,13 @@ int main(int argc, char* argv[]) {
         nxui::Application app;
         homeCore.setRequestExit([&app] { app.requestExit(); });
         homeCore.config().load();
+#ifdef SWITCHU_MENU
+        // The launcher's suspended-homebrew identity feeds the startup still
+        // prefetch decision below; initialise it before any frontend work.
+        homeCore.setStartMode(startMode);
+        homeCore.setStartupStatus(sysStatus);
+        homeCore.setMenuMainTrace(menuMainTick, menuMainCore);
+#endif
         // Frontends apply the safe-mode configuration during onCreate. Use
         // the incoming flag here without mutating their shared configuration.
         bool recoveryRequested = false;
@@ -448,17 +456,30 @@ int main(int argc, char* argv[]) {
             // Same rule WiiUMenuApp uses for m_fastReturnRequested: a return with a
             // suspended title is the only context the bounded decode is meant for.
             bool fastReturn = false;
+            bool suspendedHomebrewApplication = false;
 #ifdef SWITCHU_MENU
             const bool coldBoot =
                 sysStatus.transition_reason == switchu::smi::MenuTransitionReason::StartupBoot ||
                 sysStatus.transition_reason == switchu::smi::MenuTransitionReason::Unknown ||
                 startMode == switchu::smi::MenuStartMode::StartupBoot;
             fastReturn = !coldBoot || sysStatus.suspended_app_id != 0;
+            suspendedHomebrewApplication =
+                homeCore.launcher().suspendedTitleId() != 0 &&
+                !homeCore.launcher().runningHomebrew().empty();
 #endif
-            WaraWaraBackground::prefetchStill(
-                WaraWaraBackground::stillHint(),
-                fastReturn ? switchu::wallpaper::StillContext::PressuredStart
-                           : switchu::wallpaper::StillContext::Ordinary);
+            // The same production deferral predicate: an optional still that
+            // will be released only after first-frame confirmation must not be
+            // prefetched (read and decoded) before that boundary either.
+            const bool deferPrefetch = switchu::startup::ThemeStartupGate::shouldDefer(
+                fastReturn, suspendedHomebrewApplication, recoveryRequested);
+            if (!deferPrefetch) {
+                WaraWaraBackground::prefetchStill(
+                    WaraWaraBackground::stillHint(),
+                    fastReturn ? switchu::wallpaper::StillContext::PressuredStart
+                               : switchu::wallpaper::StillContext::Ordinary);
+            } else {
+                DebugLog::log("[background] still prefetch deferred until first-frame confirmation (suspended homebrew return)");
+            }
         }
         iconpack::setActive(recoveryRequested ? std::string() : homeCore.config().iconPack);
         // Classic's sidebar icons, decoded while either frontend starts, so
@@ -515,9 +536,6 @@ int main(int argc, char* argv[]) {
         homeCore.runShutdownPhase(home::ShutdownPhase::Audio);
         homeCore.runShutdownPhase(home::ShutdownPhase::ProcessExit);
 #else
-        homeCore.setStartMode(startMode);
-        homeCore.setStartupStatus(sysStatus);
-        homeCore.setMenuMainTrace(menuMainTick, menuMainCore);
         // C7: every frontend comes from home::makeFrontend, reading the style
         // from config at the moment it is built (the tutorial hands off later).
         auto makeMenuActivity = [&homeCore](bool fromTutorial = false) -> std::unique_ptr<nxui::Activity> {

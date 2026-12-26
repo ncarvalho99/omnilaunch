@@ -863,14 +863,19 @@ bool WiiUMenuApp::onCreate() {
     app().setFirstFrameCallback([this](uint64_t firstInputTick, uint64_t firstFrameTick) {
         m_fastReturnRequested = false;
         // Application invokes this callback only after confirmLastFrame()
-        // proved the first frame on a healthy queue; a queue fault or an early
-        // exit never reaches here, so the deferred still below cannot run.
+        // proved the first frame on a healthy queue; a queue fault never
+        // reaches here. A requested exit can still reach this same tick, so
+        // drop the optional work in that case as well; the first-frame
+        // notification below stays unchanged.
         const std::string deferredStill = m_themeStartupGate.confirm(true);
-        if (!deferredStill.empty() && m_background) {
+        if (!app().isRunning()) {
+            m_themeStartupGate.cancel();
+            if (!deferredStill.empty())
+                DebugLog::log("[theme-apply] deferred poster/still background dropped: exit requested before first frame");
+        } else if (!deferredStill.empty() && m_background) {
             m_background->requestStillAsync(m_threadPool, deferredStill,
                                              switchu::wallpaper::StillContext::PressuredStart);
-            m_backgroundImageLoaded = true;
-            m_loadedBackgroundImagePath = deferredStill;
+            m_deferredStillRequestedPath = deferredStill;
             DebugLog::log("[theme-apply] deferred poster/still background requested after first-frame confirmation: %s",
                           deferredStill.c_str());
         }
@@ -969,6 +974,7 @@ void WiiUMenuApp::quiesceWritersForPowerAction() {
 void WiiUMenuApp::onDestroy() {
     // Teardown/early exit cancels any first-frame-deferred poster/still.
     m_themeStartupGate.cancel();
+    m_deferredStillRequestedPath.clear();
     m_homeCore.setFrontendQuiesce(nullptr);
     // The look overrides are Classic's; Cards draws with its own glass.
     nxui::Appearance::get().reset();
@@ -8562,8 +8568,29 @@ void WiiUMenuApp::onUpdate(float dt) {
     // Ler os 71 MB onde o tema e aplicado custava 3.4 dos 4.1 segundos de
     // retorno de um jogo; agora o menu abre no primeiro quadro e o resto chega
     // enquanto ele ja esta na mao de quem usa.
-    if (m_background)
+    if (m_background) {
         m_background->pumpImageSequence(app().gpu(), app().renderer());
+        // Update loaded-state only from the completion of the still requested
+        // after confirmation, and only if that path is still the current
+        // request; a failed decode/upload leaves reload possible.
+        std::string completedStillPath;
+        bool completedStillPublished = false;
+        if (m_background->takeStillCompletion(completedStillPath, completedStillPublished)) {
+            if (!m_deferredStillRequestedPath.empty() &&
+                completedStillPath == m_deferredStillRequestedPath) {
+                if (completedStillPublished) {
+                    m_backgroundImageLoaded = true;
+                    m_loadedBackgroundImagePath = completedStillPath;
+                    DebugLog::log("[theme-apply] deferred poster/still background published: %s",
+                                  completedStillPath.c_str());
+                } else {
+                    DebugLog::log("[theme-apply] deferred poster/still background failed: %s",
+                                  completedStillPath.c_str());
+                }
+                m_deferredStillRequestedPath.clear();
+            }
+        }
+    }
     switchu::menu::frame_probe::mark("bg-image-seq");
 
     // A capa personalizada do jogo em foco chega por aqui. O trabalho caro --

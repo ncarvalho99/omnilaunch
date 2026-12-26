@@ -46,6 +46,15 @@ public:
         m_confirmed = false;
     }
 
+    // A theme may carry a frame sequence (tried first) plus a still fallback.
+    // If the sequence loaded, the deferred still is no longer wanted; if it
+    // failed, the still stays armed for the first-frame release.
+    bool settleAfterSequence(bool sequenceLoaded) {
+        if (sequenceLoaded)
+            cancel();
+        return m_armed;
+    }
+
     // Called at the first-frame readiness boundary. A failed confirmation
     // cancels; a successful one returns the deferred path exactly once.
     std::string confirm(bool gpuConfirmed) {

@@ -80,6 +80,10 @@ public:
     // there first. A 720p JPEG decode was ~100 ms of the Classic switch frame.
     void requestStillAsync(nxui::ThreadPool& pool, const std::string& path,
                            switchu::wallpaper::StillContext ctx = switchu::wallpaper::StillContext::Ordinary);
+    // Reports the last asynchronous still that finished in pumpImageSequence,
+    // once: its path and whether its texture was actually published. Callers
+    // must update "loaded" state only from this completed outcome.
+    bool takeStillCompletion(std::string& path, bool& published);
 
     // Start-up still prefetch. A new menu process (every HOME return) decoded
     // the theme's 1080p still on the render thread inside onCreate (~200 ms).
@@ -205,10 +209,14 @@ private:
     struct PendingStill {
         nxui::DecodedImage image;
         std::atomic<bool> done{false};
+        // Request identity for the completion reported to the caller.
+        std::string path;
         // Set instead of `image` when the start-up prefetch decodes it.
         std::future<nxui::DecodedImage> prefetched;
     };
     std::shared_ptr<PendingStill> m_pendingStill;
+    std::string m_completedStillPath;
+    bool m_completedStillPublished = false;
     switchu::video::VideoPlayer m_videoPlayer;
     std::string m_activeVideoPath;
     std::string m_persistedFailedVideoPath;
