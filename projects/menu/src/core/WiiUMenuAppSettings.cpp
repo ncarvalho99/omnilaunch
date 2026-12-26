@@ -3386,9 +3386,10 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                         true, wantsVideo, true, sequenceAttempted, sequenceLoaded,
                         framesLoadedAfterReload);
             }
-            if (!imageLoaded && !videoRequestHandled &&
-                !m_themeStartupGate.pending() && !preservePendingStill &&
-                !posterRequestPending)
+            if (switchu::startup::fallbackStillMayLoad(
+                    imageLoaded, videoRequestHandled, desiredPosterIsStill,
+                    m_themeStartupGate.pending(), preservePendingStill,
+                    posterRequestPending))
                 imageLoaded = imageExists && m_background->loadImage(
                     gpu, ren, backgroundImagePath,
                     m_fastReturnRequested ? switchu::wallpaper::StillContext::PressuredStart

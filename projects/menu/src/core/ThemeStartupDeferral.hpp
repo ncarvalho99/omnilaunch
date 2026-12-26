@@ -276,6 +276,16 @@ inline std::string posterStillPathForApply(bool desiredPosterIsStill,
     return desiredPosterIsStill ? desiredPath : std::string();
 }
 
+// Generic still fallback may load only a real desired still, never a video
+// path, and only when no video request handled the apply and no deferred or
+// pending poster owns the background.
+inline bool fallbackStillMayLoad(bool imageLoaded, bool videoRequestHandled,
+                                 bool desiredPosterIsStill, bool startupGatePending,
+                                 bool preservePendingStill, bool posterRequestPending) {
+    return !imageLoaded && !videoRequestHandled && desiredPosterIsStill &&
+           !startupGatePending && !preservePendingStill && !posterRequestPending;
+}
+
 // Whether a video failure is terminal under the widget's retry budget: no
 // active path to retry, or all three recovery attempts are used. Used for both
 // asynchronous worker failures and synchronous open() failures.
