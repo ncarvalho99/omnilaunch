@@ -134,6 +134,15 @@ export CCACHE_COMPILERCHECK="${CCACHE_COMPILERCHECK:-content}"
 export OMNILAUNCH_CCACHE_GENERATION="${OMNILAUNCH_CCACHE_GENERATION:-gen2-strict}"
 export OMNILAUNCH_CCACHE_PROFILE="cross-aarch64-${XMAKE_MODE}"
 
+# If /root/.xmake is mounted read-only (required for secret-bearing builds),
+# copy it into a job-private writable directory so xmake can update its local repo
+# metadata without touching a shared persistent cache volume.
+if [ -d /root/.xmake ] && [ ! -w /root/.xmake ]; then
+    rm -rf /tmp/job-xmake-global
+    cp -a /root/.xmake /tmp/job-xmake-global || exit $?
+    export XMAKE_GLOBALDIR=/tmp/job-xmake-global
+fi
+
 mkdir -p build/maps "$BUILD_ROOT/maps"
 xmake f --yes -p cross -m "$XMAKE_MODE" -a aarch64 --toolchain=devkita64 -o "$BUILD_ROOT" "$HOMEBREW" "$DEV_FAST_ARG" "$DISABLE_PKG_CACHE_ARG" "$ALLOW_NO_KEY_ARG" "$TERMINATION_QUEUE_TEST_ARG" "$PREFLIGHT_MATRIX_TEST_ARG" "$PREFLIGHT_EDGE_TEST_ARG" "$RESUME_FAILURE_TEST_ARG" "$BOOT_GUARD_TEST_ARG" --ccache=n --root || exit $?
 export OMNILAUNCH_ADMITTED_CPUS="$JOBS"

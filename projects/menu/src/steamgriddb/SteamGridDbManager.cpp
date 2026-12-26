@@ -1992,6 +1992,7 @@ void SteamGridDbManager::scrape(std::string apiKey, std::vector<AppEntry> apps, 
                                     ArtworkKind kind,
                                     const std::string& destination,
                                     float phaseStart, float phaseSpan) {
+                if (m_cancelRequested.load() || serviceStop) return false;
                 try {
                     const auto images = listArtwork(backend, gameId, kind);
                     const auto ranked = rankedImages(images, !portrait);
@@ -2011,7 +2012,7 @@ void SteamGridDbManager::scrape(std::string apiKey, std::vector<AppEntry> apps, 
                     cleanupStagedAndCaches(stagedPath);
 
                     for (const auto* cand : ranked) {
-                        if (m_cancelRequested.load()) break;
+                        if (m_cancelRequested.load() || serviceStop) break;
                         const std::string url = cand->value("url", std::string());
                         if (url.empty()) continue;
                         const int reportedW = cand->value("width", 0);

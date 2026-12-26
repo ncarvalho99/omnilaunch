@@ -59,8 +59,6 @@ inline constexpr size_t kDiagLineMax = 320;
 struct UploadDiagnostics {
     DiagRing<UploadDiagRecord, kDiagRingSize> uploads;
     DiagRing<ImageDiagRecord, kDiagRingSize> images;
-    ImageDiagRecord pendingImage {};   // geometry announced by Texture before its upload
-    bool hasPendingImage = false;
     uint32_t largeUploadsSeen = 0;
 };
 
