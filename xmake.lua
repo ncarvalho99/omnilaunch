@@ -33,7 +33,7 @@ local function resolve_lto_flag(cap_jobs)
 end
 
 -- OmniLaunch versioning
-local version = "1.4.0"
+local version = "1.4.1"
 local upstream_version = "SwitchU + sLaunch"
 local version_define = string.format('SWITCHU_VERSION="%s"', version)
 local upstream_define = string.format('SWITCHU_UPSTREAM_VERSION="%s"', upstream_version)

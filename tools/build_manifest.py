@@ -171,7 +171,7 @@ def build_doc(mode, variant, build_root, xmake_mode, cred_free, lto_jobs, slop, 
     doc = {
         "schema": "omnilaunch.build-manifest.v2",
         "product": "OmniLaunch",
-        "version": "1.4.0",
+        "version": "1.4.1",
         "profile": mode,
         "variant": variant,
         "distributable": (mode == "release" and variant == "sysmodule" and not cred_free),

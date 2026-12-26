@@ -440,7 +440,7 @@ Build scripts use the approved build wrapper and container:
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-image.ps1 -PullBase
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build-local.ps1 -Mode release -Variant sysmodule -SkipConsoleDeploy
 ```
-The compiled package is output under `artifacts/OmniLaunch-1.4.0.zip`.
+The compiled package is output under `artifacts/OmniLaunch-1.4.1.zip`.
 
 ---
 

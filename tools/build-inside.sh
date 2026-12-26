@@ -45,7 +45,7 @@ if [ "$MODE" = dev-fast ]; then
     XMAKE_MODE=release
     DEV_FAST_ARG=--dev_fast=y
     BUILD_ROOT="build/dev-fast"
-    ZIP_TAG="1.4.0-dev-fast"
+    ZIP_TAG="1.4.1-dev-fast"
 else
     XMAKE_MODE="$MODE"
     DEV_FAST_ARG=--dev_fast=n
@@ -215,7 +215,7 @@ if [ "$VARIANT" = sysmodule ]; then
     # Proprietary Wii U audio recordings are legally excluded from all release distributions
     rm -rf "$DIST/switch/OmniLaunch/sounds/wiiu"
     if [ "$MODE" = dev-fast ]; then
-        printf '{"product":"OmniLaunch","version":"1.4.0","profile":"dev-fast","distributable":false}\n' > "$DIST/switch/OmniLaunch/build-profile.json"
+        printf '{"product":"OmniLaunch","version":"1.4.1","profile":"dev-fast","distributable":false}\n' > "$DIST/switch/OmniLaunch/build-profile.json"
     fi
     mkdir -p artifacts
     ZIP="$PWD/artifacts/OmniLaunch-${ZIP_TAG}.zip"
