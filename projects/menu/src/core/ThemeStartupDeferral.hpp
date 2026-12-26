@@ -199,9 +199,15 @@ inline bool videoFailureMatchesTheme(bool videoExpected,
 
 // Frames declared by a video theme are a fallback; they are pending work only
 // when no healthy video owns the background or no sequence has loaded yet.
+// A sequence that is already loaded is also work when the next theme wants
+// neither frames nor video (for example a static image at the same fallback
+// path), so the old animation is retired instead of keeping priority over the
+// new background.
 inline bool framesNeedWork(bool wantsFrames, bool wantsVideo, bool videoHealthy,
                            bool hasFramesLoaded) {
-    return wantsFrames && !hasFramesLoaded && (!wantsVideo || !videoHealthy);
+    const bool loadFrames = wantsFrames && !hasFramesLoaded && (!wantsVideo || !videoHealthy);
+    const bool retireLoadedFrames = hasFramesLoaded && !wantsFrames && !wantsVideo;
+    return loadFrames || retireLoadedFrames;
 }
 
 // Whether a video failure is terminal under the widget's retry budget: no
