@@ -3334,10 +3334,15 @@ void WiiUMenuApp::applyThemeResources(const ThemePreset& preset) {
                 m_themeSequenceFallbackFps = preset.background.imageFps;
                 m_themeSequenceFallbackStatePath = !posterPath.empty() ? posterPath
                                                                        : backgroundImagePath;
+                // Video replacement above retires the previous theme's loaded
+                // frames; arm the fallback from the frames actually present
+                // after this apply rather than the pre-apply snapshot.
+                const bool framesLoadedAfterReload =
+                    m_background && m_background->hasFrameSequenceLoaded();
                 m_themeSequenceFallbackPending =
                     switchu::startup::themeVideoFallbackArmedForApply(
                         true, wantsVideo, true, sequenceAttempted, sequenceLoaded,
-                        hasFramesLoaded);
+                        framesLoadedAfterReload);
             }
             if (!imageLoaded && !m_themeStartupGate.pending() && !preservePendingStill)
                 imageLoaded = imageExists && m_background->loadImage(

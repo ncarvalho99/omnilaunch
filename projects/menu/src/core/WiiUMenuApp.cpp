@@ -8294,6 +8294,14 @@ void WiiUMenuApp::onUpdate(float dt) {
                 bool loaded = false;
                 if (m_background) {
                     loaded = m_background->loadVideo(m_deferredVideoWallpaperPath, true);
+                    // Deferred replacement retires frames left from the previous
+                    // theme; re-arm the current theme's sequence fallback from
+                    // the post-replacement widget state.
+                    if (!m_themeSequenceFallbackPaths.empty())
+                        m_themeSequenceFallbackPending =
+                            switchu::startup::armThemeSequenceFallback(
+                                m_themeVideoExpected, true, false, false,
+                                m_background->hasFrameSequenceLoaded());
                     DebugLog::log("[video] deferred video wallpaper loaded: %d", loaded ? 1 : 0);
                 }
                 // Failure reaches the app only through the widget's terminal
