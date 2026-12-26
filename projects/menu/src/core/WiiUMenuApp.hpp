@@ -8,6 +8,7 @@
 #include <nxui/Theme.hpp>
 #include "widgets/IconGrid.hpp"
 #include "core/GridModel.hpp"
+#include "core/MetroArtworkTrigger.hpp"
 #include "home/HomeCore.hpp"
 #include "widgets/SelectionCursor.hpp"
 #include "widgets/WaraWaraBackground.hpp"
@@ -324,6 +325,12 @@ private:
     void pollRecentWidgetAssets();
     void syncRecentWidgetTextures();
     void ensureGameArtwork(std::uint64_t titleId);
+    // Expanded Metro tile artwork acquisition (see core/MetroArtworkTrigger.hpp).
+    void evaluateMetroArtwork(std::uint64_t titleId, int spanW, int spanH,
+                              switchu::menu::metro_art::Origin origin,
+                              std::vector<AppEntry>& startBatch);
+    void submitMetroArtwork(std::vector<AppEntry> apps);
+    void drainMetroArtwork(const SteamGridDbManager::Status& state);
     void startNextGameArtworkDecode();
     void pollGameArtworkAssets();
     void syncGameArtworkTextures(std::uint64_t titleId);
@@ -1004,6 +1011,10 @@ private:
     std::uint64_t m_steamGridDbUiRevision = 0;
     std::uint64_t m_steamGridDbLastCompletedTitleId = 0;
     bool m_steamGridDbWasRunning = false;
+    switchu::menu::metro_art::Session m_metroArtSession;
+    switchu::menu::metro_art::PendingQueue m_metroArtQueue;
+    std::vector<std::uint64_t> m_metroArtRunTitles; // titles of the last automatic run
+    bool m_metroArtRunActive = false;               // an automatic run awaits its idle transition
     bool m_newGamePromptChecked = false;
     bool m_autoNtpSynced = false;
     float m_ntpCheckTimer = 0.f;

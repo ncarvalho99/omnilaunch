@@ -729,6 +729,11 @@ void WiiUMenuApp::syncSteamGridDb() {
                   + std::to_string(state.failed) + " missing.", 3.2f);
         }
     }
+
+    // Idle transition for automatic runs as well as manual ones (the branch
+    // above is keyed on m_steamGridDbWasRunning, which only the manual path
+    // sets): drain titles that were queued while the scraper was busy.
+    drainMetroArtwork(state);
 }
 
 bool WiiUMenuApp::steamGridDbArtworkAllowedHere() const {
