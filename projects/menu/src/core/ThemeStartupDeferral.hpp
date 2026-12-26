@@ -110,6 +110,13 @@ inline bool discardPendingStillBeforePump(bool applicationRunning) {
     return !applicationRunning;
 }
 
+// A video is admitted on theme apply only when the clip exists and the player
+// has not already rejected it. Consuming a failure notification for fallback
+// must leave that rejected-clip record intact.
+inline bool videoRequestAllowed(bool videoExists, bool videoKnownBad) {
+    return videoExists && !videoKnownBad;
+}
+
 // A video theme's frame sequence may be attempted only once, while running,
 // after both its poster and its video failed, and with neither outcome still
 // pending (or the theme changed and cleared the fallback state).

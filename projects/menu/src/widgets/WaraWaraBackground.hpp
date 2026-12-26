@@ -137,8 +137,16 @@ public:
     const std::string& failedVideoPath() const {
         return m_videoPlayer.failedPath().empty() ? m_persistedFailedVideoPath : m_videoPlayer.failedPath();
     }
+    // One-shot notification that a terminal video failure happened; consuming
+    // it must not erase the rejected-clip record used by theme apply policy.
+    std::string takeFailedVideoNotification() {
+        std::string path = std::move(m_failedVideoNotification);
+        m_failedVideoNotification.clear();
+        return path;
+    }
     void forgetFailedVideo() {
         m_persistedFailedVideoPath.clear();
+        m_failedVideoNotification.clear();
         m_videoPlayer.clearFailedPath();
     }
     bool hasAnimatedBackground() const { return m_frames.size() > 1 || isVideoActive(); }
@@ -225,6 +233,7 @@ private:
     switchu::video::VideoPlayer m_videoPlayer;
     std::string m_activeVideoPath;
     std::string m_persistedFailedVideoPath;
+    std::string m_failedVideoNotification;
     std::chrono::steady_clock::time_point m_videoRetryDeadline{};
     int m_videoRetryCount = 0;
 

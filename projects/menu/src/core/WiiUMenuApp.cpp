@@ -8646,9 +8646,10 @@ void WiiUMenuApp::onUpdate(float dt) {
         // The video worker reports an invalid/abandoned file only after the
         // asynchronous open attempt. Forward that terminal failure to the
         // current theme's fallback state, correlated to its requested path.
-        const std::string failedVideo = m_background->failedVideoPath();
+        // Consume only the one-shot notification; the rejected-clip record
+        // stays so re-applying the same theme does not reopen a known-bad clip.
+        const std::string failedVideo = m_background->takeFailedVideoNotification();
         if (!failedVideo.empty()) {
-            m_background->forgetFailedVideo();
             if (m_themeVideoExpected && failedVideo == m_themeVideoExpectedPath) {
                 m_themeVideoOutcomeFailed = true;
                 maybeTryThemeSequenceFallback();

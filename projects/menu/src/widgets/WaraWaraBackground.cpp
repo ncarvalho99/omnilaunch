@@ -577,8 +577,10 @@ void WaraWaraBackground::pumpImageSequence(nxui::GpuDevice& gpu, nxui::Renderer&
     }
     if (m_videoPlayer.isOpened()) {
         m_videoPlayer.tick(gpu, ren);
-        if (!m_videoPlayer.failedPath().empty())
+        if (!m_videoPlayer.failedPath().empty()) {
             m_persistedFailedVideoPath = m_videoPlayer.failedPath();
+            m_failedVideoNotification = m_persistedFailedVideoPath;
+        }
     } else if (!m_activeVideoPath.empty() && m_videoRetryCount < 3) {
         const auto now = std::chrono::steady_clock::now();
         if (now >= m_videoRetryDeadline) {
