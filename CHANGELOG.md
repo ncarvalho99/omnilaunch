@@ -1,3 +1,57 @@
+# OmniLaunch 1.4.1
+
+Update for OmniLaunch 1.4.0.
+
+**Maintenance and Reliability Update.** Reworks uninstall, reinstall and interrupted updates so stale operations cannot replay over a new installation, improves artwork acquisition for Metro and Cards, keeps cancelled or stale artwork from replacing the right cover, and makes the updater reject packages that are not meant for distribution. Fresh installations start silent by default after the Wii U recordings were removed, and the updater now requires the published `sha256:` checksum format.
+
+If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+
+## English
+
+### Installation, updates and recovery
+- **Full uninstall and clean reinstalls**: uninstalling removes the product's files and returns HOME to stock while leaving unrelated homebrew and user files alone. An interrupted removal is cancelled safely when the launcher is reinstalled or rewritten, so it cannot delete the new installation.
+- **Interrupted operations stay contained**: removal and update records are tied to the installation and confirmation that created them. Unreadable or inconsistent state stops destructive work instead of guessing, and an accepted update keeps retrying its leftover cleanup after a reboot without restoring the old version.
+- **Safer retired audio cleanup**: updates remove the retired Wii U sound recordings only when they are the original unmodified files; custom replacements are preserved.
+
+### Updates and package checks
+- **Non-distributable packages refused**: every updater path now rejects development or otherwise non-distributable packages before staging them.
+- **Explicit checksum format**: release checksums must use the published `sha256:<digest>` form.
+
+### Artwork
+- **Metro and Cards artwork**: expanding a Metro tile now requests artwork using the same title and size it displays, marked game ports also trigger artwork, and port artwork is shown in Metro and Cards.
+- **Correct artwork after cancellation**: cancelling a decode or editing a title's search input, platform or custom name now prevents the old job from publishing stale artwork; cache files are staged per job and only published when the title still matches.
+- **Less repeated work**: artwork already refreshed in a run is no longer decoded twice, and repeated decode failures retry a bounded number of times before falling back to the placeholder.
+
+### Audio
+- **Silent fresh installs**: fresh installations start silently by default (the former proprietary Wii U recordings are not included), while tutorial sounds and your own music or audio-enabled themes continue to work.
+
+### General
+- **Version identity**: the menu, manager and update package now report OmniLaunch 1.4.1.
+
+## Português
+
+### Instalação, atualizações e recuperação
+- **Desinstalação completa e reinstalação limpa**: desinstalar remove os arquivos do produto e devolve o HOME ao original, sem tocar em homebrews e arquivos pessoais não relacionados. Uma remoção interrompida é cancelada com segurança quando o launcher é reinstalado ou reescrito, então não pode apagar a nova instalação.
+- **Operações interrompidas ficam contidas**: registros de remoção e atualização ficam ligados à instalação e à confirmação que os criou. Estado ilegível ou inconsistente interrompe o trabalho destrutivo em vez de adivinhar, e uma atualização aceita continua tentando limpar o que sobrou depois de reiniciar, sem restaurar a versão antiga.
+- **Limpeza mais segura de áudios retirados**: atualizações removem as gravações de som do Wii U retiradas apenas quando são os arquivos originais sem modificação; substituições personalizadas são preservadas.
+
+### Atualizações e pacotes
+- **Pacotes não distribuíveis recusados**: todos os caminhos do atualizador agora rejeitam pacotes de desenvolvimento ou de outra forma não distribuíveis antes de prepará-los.
+- **Formato de checksum explícito**: os checksums das versões devem usar a forma publicada `sha256:<resumo>`.
+
+### Artes
+- **Artes no Metro e no Cards**: expandir um bloco do Metro agora busca arte usando o mesmo título e tamanho que ele exibe, ports de jogos marcados também disparam a busca de arte, e artes de ports aparecem no Metro e no Cards.
+- **Arte correta após cancelamento**: cancelar uma decodificação ou editar a busca, a plataforma ou o nome personalizado de um título agora impede que o trabalho antigo publique arte desatualizada; arquivos de cache são preparados por trabalho e só são publicados quando o título ainda corresponde.
+- **Menos trabalho repetido**: artes já atualizadas em uma mesma execução não são decodificadas duas vezes, e falhas repetidas de decodificação tentam novamente um número limitado de vezes antes de usar a imagem substituta.
+
+### Áudio
+- **Instalações novas em silêncio**: instalações novas começam em silêncio por padrão (as antigas gravações proprietárias do Wii U não estão incluídas), enquanto os sons do tutorial e suas próprias músicas ou temas com áudio continuam funcionando.
+
+### Geral
+- **Identidade da versão**: o menu, o gerenciador e o pacote de atualização agora informam OmniLaunch 1.4.1.
+
+---
+
 # OmniLaunch 1.4.0
 
 Changes since 1.3.4 / Alterações desde a versão 1.3.4.

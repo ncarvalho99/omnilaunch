@@ -312,7 +312,7 @@ ffmpeg -i input.mkv -an -c:v libx264 -preset slow -crf 22 -pix_fmt yuv420p -vf "
 
 ## Installation & Upgrades
 
-OmniLaunch 1.4.0 was verified on a Nintendo Switch running **firmware 23.5.0 with Atmosphère 1.12.2**.
+OmniLaunch 1.4.1 was verified on a Nintendo Switch running **firmware 23.5.0 with Atmosphère 1.12.2**.
 
 ### Recommended: In-App Automatic Updater
 For existing OmniLaunch installations, the built-in updater is the easiest and safest update path:
@@ -323,9 +323,9 @@ For existing OmniLaunch installations, the built-in updater is the easiest and s
 5. *Note:* The in-app updater refreshes the menu, background daemon, and primary loader. To perform a full standalone refresh of secondary tools (such as the standalone Homebrew Menu loader copy), use the manual SD card archive method.
 
 ### Fresh Installation
-1. Download the latest `OmniLaunch-1.4.0.zip` from the [Releases](https://github.com/ncarvalho99/omnilaunch/releases) page and verify its SHA-256 checksum against `SHA256SUMS.txt`.
+1. Download the latest `OmniLaunch-1.4.1.zip` from the [Releases](https://github.com/ncarvalho99/omnilaunch/releases) page and verify its SHA-256 checksum against `SHA256SUMS.txt`.
 2. Power off your Nintendo Switch and insert your microSD card into your computer.
-3. Extract the contents of `OmniLaunch-1.4.0.zip` directly to the root of your microSD card, merging folders and overwriting existing files when prompted:
+3. Extract the contents of `OmniLaunch-1.4.1.zip` directly to the root of your microSD card, merging folders and overwriting existing files when prompted:
    - `atmosphere/contents/0100000000001000/exefs.nsp` (Background daemon sysmodule)
    - `atmosphere/contents/0100000000001E00/exefs.nsp` (In-game notification module)
    - `switch/OmniLaunch/` (Launcher binaries, assets, fonts, and licenses)
@@ -336,7 +336,7 @@ For existing OmniLaunch installations, the built-in updater is the easiest and s
 
 ### Manual SD Card Upgrade & Rollback
 1. **Back up** `sdmc:/config/OmniLaunch` and `sdmc:/atmosphere/contents/0100000000001000` to your PC before upgrading.
-2. Extract the `OmniLaunch-1.4.0.zip` archive to the SD card root, allowing files to overwrite. The archive does not delete user configuration, custom music, or downloaded themes.
+2. Extract the `OmniLaunch-1.4.1.zip` archive to the SD card root, allowing files to overwrite. The archive does not delete user configuration, custom music, or downloaded themes.
 3. **Rollback:** If you ever need to revert to a previous release, restore your backed up `atmosphere/contents/0100000000001000` folder and extract the previous release archive over the SD card root.
 
 ### Audio Notice for Fresh Installations
