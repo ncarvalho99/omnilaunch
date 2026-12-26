@@ -108,12 +108,14 @@ if [ "$VARIANT" = sysmodule ]; then
     # BrowseNX is not shipped: the Cards Browser tile downloads it from the
     # author's release on first use. Never leave a stale copy in the package.
     rm -rf "$DIST/switch/OmniLaunch/apps"
+    # Proprietary Wii U audio recordings are legally excluded from all release distributions
+    rm -rf "$DIST/switch/OmniLaunch/sounds/wiiu"
     mkdir -p artifacts
-    ZIP="$PWD/artifacts/OmniLaunch-1.4.0.zip"
+    ZIP="$PWD/artifacts/OmniLaunch-1.4.1.zip"
     rm -f "$ZIP" "$PWD/artifacts/OmniLaunch-sysmodule-$MODE.zip"
     ( cd "$DIST" && zip -qr "$ZIP" atmosphere switch ) || exit $?
     cp -f "$ZIP" "$PWD/artifacts/OmniLaunch-sysmodule-$MODE.zip"
-    echo "pronto: artifacts/OmniLaunch-1.4.0.zip ($(du -h "$ZIP" | cut -f1))"
+    echo "pronto: artifacts/OmniLaunch-1.4.1.zip ($(du -h "$ZIP" | cut -f1))"
     echo "copie atmosphere/ e switch/ do zip para a raiz do cartao SD"
 else
     echo "pronto: build/cross/aarch64/$MODE/SwitchU.nro"
