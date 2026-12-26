@@ -25,10 +25,16 @@ bool containsDevFastMarker(const std::string& text);
 // - an absent `distributable` means true, as in the Manager.
 bool isNonDistributableProfileManifest(const std::string& path, const std::string& bytes);
 
-// Reads both profile locations from a staged archive without extracting it and
-// applies the rule above. Returns true when the package must be refused and
-// fills `reason` with a user-facing sentence. A profile entry that is present
+// Reads the one profile location a Menu/Cards package may carry,
+// switch/OmniLaunch/build-profile.json, from a staged archive without extracting
+// it and applies the rule above. Returns true when the package must be refused
+// and fills `reason` with a user-facing sentence. A profile entry that is present
 // but cannot be read also refuses: an unverifiable package is not distributable.
+//
+// The Manager also accepts a root build-profile.json. The Menu stager policy
+// (atmosphere/ and switch/ roots) refuses every root-level entry before this
+// check, and no producer writes a root profile, so root profiles are refused
+// by that policy rather than by this function.
 bool stagedPackageRefused(const std::string& archivePath, std::string& reason);
 
 // Release-level refusal, before any asset is considered. The Manager rejects the

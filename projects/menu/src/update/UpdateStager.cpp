@@ -118,6 +118,13 @@ void stageVerified(const UpdateClient::Release& release,
     // dev-fast package must never reach the ready marker or be unpacked, even if
     // it was renamed and its release metadata looks ordinary. The profile is read
     // from the archive still on the card; nothing is extracted to check it.
+    //
+    // The Menu/Cards package is defined by the two required
+    // roots above. A root build-profile.json that the Manager accepts is refused
+    // by inspectZipFile as a root-level entry before this line, which is why the
+    // stager checks only the recognized switch/OmniLaunch/build-profile.json.
+    // No producer writes a root profile; opening extraction to one would add a
+    // policy the daemon apply would also have to honour, so it stays refused.
     std::string profileReason;
     if (rules::stagedPackageRefused(kUpdateArchive, profileReason))
         throw std::runtime_error(profileReason);

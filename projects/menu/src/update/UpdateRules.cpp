@@ -22,9 +22,11 @@ std::string normalizedProfilePath(std::string path) {
     return path;
 }
 
-// Lower-case hex, 64 characters. Non-hex characters make the digest invalid.
+// Lower-case hex, 64 characters. The GitHub API digest must carry its
+// algorithm prefix; a bare value is not accepted.
 bool normalizeSha256(std::string& digest) {
-    if (digest.rfind("sha256:", 0) == 0) digest.erase(0, 7);
+    if (digest.rfind("sha256:", 0) != 0) return false;
+    digest.erase(0, 7);
     if (digest.size() != 64) return false;
     for (char& c : digest) {
         if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
@@ -55,9 +57,14 @@ bool isNonDistributableProfileManifest(const std::string& path, const std::strin
 }
 
 bool stagedPackageRefused(const std::string& archivePath, std::string& reason) {
+    // Menu/Cards packages are defined by the stager's atmosphere/ and switch/
+    // roots. The Manager accepts a root build-profile.json too, but the Menu
+    // stager refuses every root-level entry in inspectZipFile before this check,
+    // and no producer writes a root profile (tools/build-inside.sh). The one
+    // recognized location here is therefore the switch/ path; keeping the root
+    // path in this loop only claimed a check the production order never reached.
     static const char* const kProfilePaths[] = {
         "switch/OmniLaunch/build-profile.json",
-        "build-profile.json",
     };
     for (const char* path : kProfilePaths) {
         const themeshop::ZipEntryReadResult entry =
@@ -102,8 +109,9 @@ bool selectReleaseAsset(const nlohmann::json& assets, SelectedAsset& out, std::s
             return false;
         }
         std::string sha = digest->get<std::string>();
+        const bool prefixed = sha.rfind("sha256:", 0) == 0;
         if (!normalizeSha256(sha)) {
-            error = sha.rfind("sha256:", 0) == 0 || sha.size() == 64
+            error = prefixed
                         ? "release ZIP has an invalid SHA-256 checksum"
                         : "release ZIP checksum is not SHA-256";
             return false;
