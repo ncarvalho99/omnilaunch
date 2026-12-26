@@ -552,11 +552,39 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
 
     bool requestExists = false;
     const bool requestRegular = inspectRegularFile(requestFile.c_str(), requestExists);
+    // Only ENOENT means the journal is absent. A non-ENOENT
+    // stat error (EIO, ENOTDIR, ...) or a path that exists but is not a regular
+    // file leaves it unverified; that is never a fresh start. It is the same
+    // conservative rule as inspectRegularFile and the legacy precondition.
     bool journalExists = false;
+    bool journalUnreadable = false;
+    std::string journalErrorPath;
     {
-        struct stat info {};
-        journalExists = (stat(journalFile.c_str(), &info) == 0 && S_ISREG(info.st_mode)) ||
-                        (stat((journalFile + ".tmp").c_str(), &info) == 0 && S_ISREG(info.st_mode));
+        bool exists = false;
+        if (inspectRegularFile(journalFile.c_str(), exists)) {
+            journalExists = true;
+        } else if (exists) {
+            journalExists = true;
+            journalUnreadable = true;
+            journalErrorPath = journalFile;
+        } else {
+            exists = false;
+            const std::string journalTemporary = journalFile + ".tmp";
+            if (inspectRegularFile(journalTemporary.c_str(), exists)) {
+                journalExists = true;
+            } else if (exists) {
+                journalExists = true;
+                journalUnreadable = true;
+                journalErrorPath = journalTemporary;
+            }
+        }
+    }
+    if (journalUnreadable) {
+        switchu::FileLog::log("[uninstall] CRITICAL: uninstall journal is unreadable: %s",
+                              strerror(errno));
+        stats->phase = "journal-stat";
+        stats->firstFailedPath = journalErrorPath;
+        return StagedRequestResult::Blocked;
     }
     if (!requestExists && !journalExists) return StagedRequestResult::None;
 
