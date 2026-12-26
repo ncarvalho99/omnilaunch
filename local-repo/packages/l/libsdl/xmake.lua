@@ -24,7 +24,12 @@ package("libsdl")
 
         local cache_disabled = (os.getenv("OMNILAUNCH_PKG_CACHE_DISABLE") == "1") or (get_config and get_config("disable_pkg_cache") == true)
         local cached_pkg = nil
-        if not cache_disabled then
+        -- "Disabled" forbids WRITING a persistent package cache. A cache directory that was given EXPLICITLY
+        -- (OMNILAUNCH_PKG_CACHE_DIR, e.g. the job-private copy of a verified read-only dependency store) is still
+        -- read, and its content is sha256-verified below, so a secret-bearing offline build needs no download.
+        local explicit_cache = os.getenv("OMNILAUNCH_PKG_CACHE_DIR")
+        local read_cache = (not cache_disabled) or (explicit_cache ~= nil and explicit_cache ~= "")
+        if read_cache then
             local cache_base = os.getenv("OMNILAUNCH_PKG_CACHE_DIR")
             if not cache_base or cache_base == "" then
                 -- xmake treats XMAKE_GLOBALDIR as the PARENT of its ".xmake" global directory
@@ -79,7 +84,7 @@ package("libsdl")
             os.tryrm(package_path)
             raise("unexpected checksum for " .. package_name)
         end
-        if cached_pkg and not os.isfile(cached_pkg) then
+        if (not cache_disabled) and cached_pkg and not os.isfile(cached_pkg) then
             try { function ()
                 local cdir = path.directory(cached_pkg)
                 os.mkdir(cdir)
