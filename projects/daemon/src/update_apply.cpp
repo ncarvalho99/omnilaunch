@@ -129,7 +129,6 @@ bool recoverInterruptedUpdate() {
             return false;
         }
     }
-    cleanObsoleteRuntimeAssets(kCardRoot);
     return true;
 }
 

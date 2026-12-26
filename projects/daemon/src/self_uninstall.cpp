@@ -108,7 +108,8 @@ bool writeJournal(const std::string& journalPath, const JournalState& js) {
 #if !defined(__SWITCH__) || defined(SWITCHU_TEST)
     if (g_journalWriteFaultHook && g_journalWriteFaultHook()) return false;
 #endif
-    std::ofstream out(journalPath, std::ios::trunc);
+    const std::string tmpPath = journalPath + ".tmp";
+    std::ofstream out(tmpPath, std::ios::trunc | std::ios::binary);
     if (!out.is_open()) return false;
     out << kJournalMagic;
     out << "attempts=" << js.attempts << "\n";
@@ -116,7 +117,21 @@ bool writeJournal(const std::string& journalPath, const JournalState& js) {
         out << "build_id=" << js.buildId << "\n";
     }
     out.flush();
-    return out.good();
+    const bool ok = out.good();
+    out.close();
+    if (!ok) {
+        std::remove(tmpPath.c_str());
+        return false;
+    }
+    if (!switchu::commitSdCard("write journal tmp")) {
+        std::remove(tmpPath.c_str());
+        return false;
+    }
+    if (std::rename(tmpPath.c_str(), journalPath.c_str()) != 0) {
+        std::remove(tmpPath.c_str());
+        return false;
+    }
+    return switchu::commitSdCard("commit journal rename");
 }
 
 // Disables or removes the cleanup authority override directory (0100000000001000)
@@ -125,16 +140,25 @@ bool disableOrRemoveAuthority(const std::string& overrideDir) {
     const std::string disabled = overrideDir + "/exefs.nsp.disabled";
     const std::string journal = overrideDir + "/uninstall.journal";
 
-    std::remove(journal.c_str());
+    // 1. Remove or disable exefs.nsp FIRST
     std::remove(exefs.c_str());
-
     struct stat st {};
     if (stat(exefs.c_str(), &st) == 0) {
-        // Direct removal failed; rename to .disabled as fail-open fallback so stock menu boots
         std::rename(exefs.c_str(), disabled.c_str());
     }
-    switchu::removeRecursive(overrideDir);
-    return (stat(exefs.c_str(), &st) != 0);
+    switchu::commitSdCard("disable authority");
+
+    const bool exefsGone = (stat(exefs.c_str(), &st) != 0 && errno == ENOENT);
+
+    // 2. Delete journal ONLY AFTER authority is confirmed gone
+    if (exefsGone) {
+        std::remove(journal.c_str());
+        std::remove(disabled.c_str());
+        switchu::removeRecursive(overrideDir);
+        switchu::commitSdCard("authority purge");
+    }
+
+    return exefsGone;
 }
 
 // Restores user's Homebrew Menu safely across all known loader variants
@@ -239,9 +263,9 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
     if (journalExists) {
         journal = readJournal(journalFile);
         if (!journal.valid) {
-            switchu::FileLog::log("[uninstall] invalid journal header; rejecting stale/alien journal");
-            std::remove(journalFile.c_str());
-            return StagedRequestResult::None;
+            switchu::FileLog::log("[uninstall] torn journal detected; recovering and continuing purge");
+            journal.valid = true;
+            journal.attempts = 2; // proceed to finish and avoid abandoning uninstall in progress
         }
     } else {
         if (!requestRegular || !requestIsValid(requestFile)) {
@@ -257,6 +281,7 @@ StagedRequestResult applyStagedRequest(const std::string& root, ExecutionStats* 
         journal.buildId = "1.4.1";
         if (!writeJournal(journalFile, journal) || !switchu::commitSdCard("write uninstall journal")) {
             switchu::FileLog::log("[uninstall] CRITICAL: could not write journal to SD; failing open");
+            std::remove(requestFile.c_str());
             disableOrRemoveAuthority(overrideDir);
             switchu::commitSdCard("uninstall fail-open commit");
             if (stats) stats->failedItems++;
