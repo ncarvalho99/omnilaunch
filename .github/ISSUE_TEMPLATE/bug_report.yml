@@ -1,6 +1,7 @@
 name: "Bug Report / Relato de Bug"
 description: "Report a problem, crash, or unexpected behavior in OmniLaunch"
-title: "[Bug Report]: "
+title: "[Bug]: "
+labels: ["bug"]
 body:
   - type: markdown
     attributes:
@@ -11,7 +12,7 @@ body:
         **Antes de publicar logs, capturas ou vídeos, remova tokens, credenciais (chaves de API, senhas, cookies) e dados pessoais.**
         **Before posting logs, screenshots or videos, remove tokens, credentials (API keys, passwords, cookies) and personal data.**
 
-        - 📄 **Logs úteis quando aplicáveis / Useful logs when applicable:** `menu.log` e `daemon.log` (e rotações) em `sdmc:/config/OmniLaunch/`; `manager.log` em `sdmc:/switch/OmniLaunch-Manager/` / `menu.log` and `daemon.log` (and rotations) under `sdmc:/config/OmniLaunch/`; `manager.log` under `sdmc:/switch/OmniLaunch-Manager/`
+        - 📄 **Logs recomendados quando disponíveis / Recommended logs when available:** `menu.log` e `daemon.log` (e rotações) em `sdmc:/config/OmniLaunch/`; `manager.log` em `sdmc:/switch/OmniLaunch-Manager/` / `menu.log` and `daemon.log` (and rotations) under `sdmc:/config/OmniLaunch/`; `manager.log` under `sdmc:/switch/OmniLaunch-Manager/`
         - 💥 **Em caso de crash que gere relatório / For a crash that produces a report:** `sdmc:/atmosphere/crash_reports/`
         - ℹ️ **Nem todo problema gera logs** (por exemplo, problemas visuais ou de uso). Descreva o que puder e anexe apenas os logs disponíveis. / **Not every problem produces logs** (for example, visual or usage issues). Describe what you can and attach only the logs you have.
 
@@ -99,7 +100,7 @@ body:
         Attach or paste the logs you have (`menu.log` and `daemon.log` under `sdmc:/config/OmniLaunch/`, `manager.log` under `sdmc:/switch/OmniLaunch-Manager/` and rotated files) and, if the problem produced a crash report, the matching file from `sdmc:/atmosphere/crash_reports/`.
 
         **Remova tokens, credenciais e dados pessoais antes de publicar / Remove tokens, credentials and personal data before posting.**
-        Logs não são obrigatórios para todos os tipos de problema; envie apenas o que estiver disponível. / Logs are not mandatory for every kind of problem; submit only what is available.
+        Logs são recomendados, mas não obrigatórios; envie apenas o que estiver disponível. / Logs are recommended, but not mandatory; submit only what is available.
       placeholder: |
         Cole os logs aqui ou arraste o arquivo para esta caixa. / Paste logs here or drop the file into this field.
     validations:
