@@ -448,9 +448,14 @@ The compiled package is output under `artifacts/OmniLaunch-1.4.1.zip`.
 
 OmniLaunch is an active project following a comprehensive process of implementations and refinements. While rigorously tested, unexpected edge cases and bugs may still occur.
 
-If you encounter any issues:
-- **Telegram:** Reach out directly to the developer at [https://t.me/ncarvalho99](https://t.me/ncarvalho99)
-- **GitHub Issues:** Open an issue following the template at [GitHub Issues](https://github.com/ncarvalho99/omnilaunch/issues). **Console logs (`sdmc:/config/OmniLaunch/menu.log` or `log.txt`) and Atmosphère crash reports are strictly required.** Issues opened without logs cannot be diagnosed.
+**GitHub Issues is the only official support and bug-report channel:** [https://github.com/ncarvalho99/omnilaunch/issues](https://github.com/ncarvalho99/omnilaunch/issues).
+
+When opening an issue, use the provided template and include:
+- OmniLaunch version, Horizon OS firmware version and Atmosphère version.
+- Steps to reproduce, expected behavior and observed behavior.
+- Relevant logs when available: `menu.log` and `daemon.log` (and rotations) under `sdmc:/config/OmniLaunch/`, `manager.log` under `sdmc:/switch/OmniLaunch-Manager/`, and the matching crash report from `sdmc:/atmosphere/crash_reports/` when a crash produces one. Not every problem produces logs; include the logs you have.
+
+**Before posting logs, screenshots or videos, remove tokens, credentials and personal data.**
 
 ---
 

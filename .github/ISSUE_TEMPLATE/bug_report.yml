@@ -1,45 +1,80 @@
 name: "Bug Report / Relato de Bug"
-description: "Report an issue, crash, or unexpected behavior in OmniLaunch"
-title: "[Bug]: "
-labels: ["bug"]
+description: "Report a problem, crash, or unexpected behavior in OmniLaunch"
+title: "[Bug Report]: "
 body:
   - type: markdown
     attributes:
       value: |
-        ### ⚠️ Regra Obrigatória / Mandatory Requirement
-        **Todos os relatos de bug precisam obrigatoriamente incluir os logs do console.**
-        Relatos contendo apenas descrições, fotos ou vídeos sem o arquivo de log **serão fechados automaticamente**.
-        
-        **All bug reports must include the console log.**
-        Issues opened with only descriptions, screenshots, or videos without logs **will be automatically closed**.
-        
-        - 📄 **Caminho do log / Log file path:** `sdmc:/config/OmniLaunch/menu.log` (ou `sdmc:/config/OmniLaunch/log.txt`)
-        - 💥 **Em caso de crash / In case of crash:** anexe também o relatório em `sdmc:/atmosphere/crash_reports/`
+        Obrigado por relatar um problema no OmniLaunch! Preencha o máximo que puder.
+        Thanks for reporting an OmniLaunch problem! Please provide as much as you can.
+
+        **Antes de publicar logs, capturas ou vídeos, remova tokens, credenciais (chaves de API, senhas, cookies) e dados pessoais.**
+        **Before posting logs, screenshots or videos, remove tokens, credentials (API keys, passwords, cookies) and personal data.**
+
+        - 📄 **Logs úteis quando aplicáveis / Useful logs when applicable:** `menu.log` e `daemon.log` (e rotações) em `sdmc:/config/OmniLaunch/`; `manager.log` em `sdmc:/switch/OmniLaunch-Manager/` / `menu.log` and `daemon.log` (and rotations) under `sdmc:/config/OmniLaunch/`; `manager.log` under `sdmc:/switch/OmniLaunch-Manager/`
+        - 💥 **Em caso de crash que gere relatório / For a crash that produces a report:** `sdmc:/atmosphere/crash_reports/`
+        - ℹ️ **Nem todo problema gera logs** (por exemplo, problemas visuais ou de uso). Descreva o que puder e anexe apenas os logs disponíveis. / **Not every problem produces logs** (for example, visual or usage issues). Describe what you can and attach only the logs you have.
 
   - type: input
     id: version
     attributes:
       label: "Versão do OmniLaunch / OmniLaunch Version"
-      description: "Qual versão você está usando? / What version are you running?"
-      placeholder: "ex: 1.2.2"
+      description: "Qual versão você está usando? / Which version are you running?"
+      placeholder: "ex: 1.4.1"
+    validations:
+      required: true
+
+  - type: input
+    id: firmware
+    attributes:
+      label: "Firmware do Horizon OS / Horizon OS Firmware"
+      description: "Qual versão do firmware do console você está usando? / Which console firmware version are you running?"
+      placeholder: "ex: 23.5.0"
+    validations:
+      required: true
+
+  - type: input
+    id: atmosphere
+    attributes:
+      label: "Versão do Atmosphère / Atmosphère Version"
+      description: "Qual versão do Atmosphère você está usando? Inclua o bootloader ou o Hekate se for relevante. / Which Atmosphère version are you running? Include the bootloader or Hekate if relevant."
+      placeholder: "ex: Atmosphère 1.12.2"
     validations:
       required: true
 
   - type: input
     id: environment
     attributes:
-      label: "Ambiente / Environment"
-      description: "Modelo do Switch, versão do Atmosphere e Firmware Horizon / Switch model, Atmosphere version, and Horizon OS Firmware"
-      placeholder: "ex: Switch V1 (Erista), Atmosphere 1.8.0, Firmware 19.0.1"
+      label: "Ambiente (Opcional) / Environment (Optional)"
+      description: "Modelo do console, estilo da HOME, armazenamento ou acessórios usados. / Console model, HOME style, storage or accessories in use."
+      placeholder: "ex: Switch V1 (Erista), Cards com Metro, cartão SD"
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: description
     attributes:
       label: "Descrição do Problema / Problem Description"
-      description: "Explique claramente o que aconteceu de errado. / Clearly explain what went wrong."
-      placeholder: "Descreva o comportamento inesperado..."
+      description: "Explique claramente o que aconteceu. / Clearly explain what happened."
+      placeholder: "Descreva o problema..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: "Comportamento Esperado / Expected Behavior"
+      description: "O que você esperava que acontecesse? / What did you expect to happen?"
+      placeholder: "Eu esperava que o OmniLaunch..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: observed
+    attributes:
+      label: "Comportamento Observado / Observed Behavior"
+      description: "O que aconteceu de fato? Inclua mensagens de erro ou o resultado observado. / What actually happened? Include any error messages or observed result."
+      placeholder: "O OmniLaunch..."
     validations:
       required: true
 
@@ -58,14 +93,17 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: "Logs do Console / Console Logs (OBRIGATÓRIO / MANDATORY)"
+      label: "Logs Relevantes e Crash Reports (se disponíveis) / Relevant Logs and Crash Reports (if available)"
       description: |
-        Cole o conteúdo do seu `sdmc:/config/OmniLaunch/menu.log` ou arraste e solte o arquivo `.log` / `.txt` aqui dentro desta caixa.
-        Paste the contents of your `sdmc:/config/OmniLaunch/menu.log` or drag & drop the log file into this field.
+        Anexe ou cole os logs disponíveis (`menu.log` e `daemon.log` em `sdmc:/config/OmniLaunch/`, `manager.log` em `sdmc:/switch/OmniLaunch-Manager/` e arquivos de rotação) e, se o problema gerou um relatório de crash, o arquivo correspondente em `sdmc:/atmosphere/crash_reports/`.
+        Attach or paste the logs you have (`menu.log` and `daemon.log` under `sdmc:/config/OmniLaunch/`, `manager.log` under `sdmc:/switch/OmniLaunch-Manager/` and rotated files) and, if the problem produced a crash report, the matching file from `sdmc:/atmosphere/crash_reports/`.
+
+        **Remova tokens, credenciais e dados pessoais antes de publicar / Remove tokens, credentials and personal data before posting.**
+        Logs não são obrigatórios para todos os tipos de problema; envie apenas o que estiver disponível. / Logs are not mandatory for every kind of problem; submit only what is available.
       placeholder: |
-        Cole os logs aqui ou anexe o arquivo menu.log / Paste logs here or attach your menu.log file...
+        Cole os logs aqui ou arraste o arquivo para esta caixa. / Paste logs here or drop the file into this field.
     validations:
-      required: true
+      required: false
 
   - type: textarea
     id: media
@@ -75,3 +113,11 @@ body:
       placeholder: "Anexe imagens ou vídeos adicionais aqui..."
     validations:
       required: false
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: "Privacidade / Privacy"
+      options:
+        - label: "Removi tokens, credenciais, chaves de API e dados pessoais dos logs, capturas e textos enviados. / I removed tokens, credentials, API keys and personal data from the logs, screenshots and text posted."
+          required: true

@@ -2,26 +2,24 @@
 
 Update for OmniLaunch 1.4.0.
 
-**Maintenance and Reliability Update.** Reworks uninstall, reinstall and interrupted updates so stale operations cannot replay over a new installation, improves artwork acquisition for Metro and Cards, keeps cancelled or stale artwork from replacing the right cover, and makes the menu and Cards updater reject packages that are not meant for distribution. Fresh installations start silent by default after the Wii U recordings were removed; the menu and Cards updater requires the published `sha256:` checksum format, while the Manager verifies the published digest when GitHub provides it.
-
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+**Maintenance and reliability update.** Fixes a graphics fault that could make the menu restart repeatedly and enter Safe Mode when returning to HOME, reworks uninstall, reinstall and interrupted updates so stale operations cannot replay over a new installation, improves artwork acquisition and cache handling for Metro and Cards, and makes the menu and Cards updater reject packages that are not meant for distribution.
 
 ## English
 
 ### Returning to HOME
-- **Menu restart loop fixed**: a graphics fault could make the menu restart repeatedly and enter Safe Mode right after start-up or when returning to HOME with homebrew suspended. The window glass effect looks the same as before.
+- **Menu restart loop fixed**: a graphics fault could make the menu restart repeatedly and enter Safe Mode right after start-up or when returning to HOME with a suspended homebrew app. The window glass effect looks the same as before.
 
 ### Installation, updates and recovery
-- **Full uninstall and clean reinstalls**: uninstalling removes the product's files and returns HOME to stock while leaving unrelated homebrew and user files alone. An interrupted removal is cancelled safely when the launcher is reinstalled or rewritten, so it cannot delete the new installation.
+- **Full uninstall and clean reinstalls**: uninstalling removes the product's files and returns HOME to stock without touching unrelated homebrew or personal files. If the launcher is reinstalled or rewritten, an interrupted removal is cancelled safely and can no longer delete the new installation.
 - **Interrupted operations stay contained**: removal and update records are tied to the installation and confirmation that created them. Unreadable or inconsistent state stops destructive work instead of guessing, and an accepted update keeps retrying its leftover cleanup after a reboot without restoring the old version.
-- **Safer retired audio cleanup**: updates remove the retired Wii U sound recordings only when they are the original unmodified files; custom replacements are preserved.
+- **Safer retired audio cleanup**: updates remove the retired Wii U sound recordings only when they are the original, unmodified files; custom replacements are preserved.
 
 ### Updates and package checks
 - **Non-distributable packages refused**: the menu and Cards updater now rejects development or otherwise non-distributable packages before staging them.
 - **Explicit checksum format**: the menu and Cards updater requires the published `sha256:<digest>` form; the Manager accepts that same published form and verifies the digest when GitHub provides one.
 
 ### Artwork
-- **Metro and Cards artwork**: expanding a Metro tile now requests artwork using the same title and size it displays, and marked game ports now acquire artwork that appears in Metro and Cards.
+- **Metro and Cards artwork**: expanding a Metro tile now requests artwork using the same title and size it displays, and marked game ports now acquire artwork that is shown in Metro and Cards.
 - **Correct artwork after cancellation**: cancelling a decode or editing a title's search input, platform or custom name now prevents the old job from publishing stale artwork; cache files are staged per job and only published when the title still matches.
 - **Less repeated work**: artwork already refreshed in a run is no longer decoded twice, and repeated decode failures retry a bounded number of times before falling back to the placeholder.
 
@@ -29,32 +27,32 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 - **Silent fresh installs**: fresh installations start silently by default (the former proprietary Wii U recordings are not included), while tutorial sounds and your own music or audio-enabled themes continue to work.
 
 ### General
-- **Version identity**: the menu, manager and update package now report OmniLaunch 1.4.1.
+- **Version identity**: the menu, Manager and update package now report OmniLaunch 1.4.1.
 
-## Português
+## Português (Brasil)
 
 ### Retorno ao HOME
 - **Reinícios repetidos do menu corrigidos**: uma falha gráfica podia fazer o menu reiniciar várias vezes e entrar no Modo de Segurança logo após ligar ou ao voltar para o HOME com um homebrew suspenso. O efeito de vidro das janelas continua igual.
 
 ### Instalação, atualizações e recuperação
-- **Desinstalação completa e reinstalação limpa**: desinstalar remove os arquivos do produto e devolve o HOME ao original, sem tocar em homebrews e arquivos pessoais não relacionados. Uma remoção interrompida é cancelada com segurança quando o launcher é reinstalado ou reescrito, então não pode apagar a nova instalação.
-- **Operações interrompidas ficam contidas**: registros de remoção e atualização ficam ligados à instalação e à confirmação que os criou. Estado ilegível ou inconsistente interrompe o trabalho destrutivo em vez de adivinhar, e uma atualização aceita continua tentando limpar o que sobrou depois de reiniciar, sem restaurar a versão antiga.
+- **Desinstalação completa e reinstalação limpa**: desinstalar remove os arquivos do produto e devolve o HOME ao estado original sem tocar em homebrews ou arquivos pessoais não relacionados. Se o launcher for reinstalado ou reescrito, uma remoção interrompida é cancelada com segurança e não pode mais apagar a nova instalação.
+- **Operações interrompidas ficam contidas**: registros de remoção e atualização ficam vinculados à instalação e à confirmação que os criou. Estado ilegível ou inconsistente interrompe o trabalho destrutivo em vez de adivinhar, e uma atualização aceita continua tentando limpar o que sobrou após reiniciar, sem restaurar a versão anterior.
 - **Limpeza mais segura de áudios retirados**: atualizações removem as gravações de som do Wii U retiradas apenas quando são os arquivos originais sem modificação; substituições personalizadas são preservadas.
 
 ### Atualizações e pacotes
 - **Pacotes não distribuíveis recusados**: o atualizador do menu e do Cards agora recusa pacotes de desenvolvimento ou de outra forma não distribuíveis antes de prepará-los.
-- **Formato de checksum explícito**: o atualizador do menu e do Cards exige a forma publicada `sha256:<resumo>`; o Manager aceita essa mesma forma publicada e verifica o resumo quando o GitHub o fornece.
+- **Formato de checksum explícito**: o atualizador do menu e do Cards exige o formato publicado `sha256:<resumo>`; o Manager aceita esse mesmo formato publicado e verifica o resumo quando o GitHub o fornece.
 
 ### Artes
-- **Artes no Metro e no Cards**: expandir um bloco do Metro agora busca arte usando o mesmo título e tamanho que ele exibe, e ports de jogos marcados agora obtêm arte que aparece no Metro e no Cards.
-- **Arte correta após cancelamento**: cancelar uma decodificação ou editar a busca, a plataforma ou o nome personalizado de um título agora impede que o trabalho antigo publique arte desatualizada; arquivos de cache são preparados por trabalho e só são publicados quando o título ainda corresponde.
+- **Artes no Metro e no Cards**: expandir um bloco do Metro agora busca arte usando o mesmo título e tamanho exibidos, e ports de jogos marcados agora obtêm arte exibida no Metro e no Cards.
+- **Arte correta após cancelamento**: cancelar uma decodificação ou editar a busca, a plataforma ou o nome personalizado de um título agora impede que o trabalho antigo publique arte desatualizada; os arquivos de cache são preparados por trabalho e só são publicados quando o título ainda corresponde.
 - **Menos trabalho repetido**: artes já atualizadas em uma mesma execução não são decodificadas duas vezes, e falhas repetidas de decodificação tentam novamente um número limitado de vezes antes de usar a imagem substituta.
 
 ### Áudio
 - **Instalações novas em silêncio**: instalações novas começam em silêncio por padrão (as antigas gravações proprietárias do Wii U não estão incluídas), enquanto os sons do tutorial e suas próprias músicas ou temas com áudio continuam funcionando.
 
 ### Geral
-- **Identidade da versão**: o menu, o gerenciador e o pacote de atualização agora informam OmniLaunch 1.4.1.
+- **Identidade da versão**: o menu, o Manager e o pacote de atualização agora informam OmniLaunch 1.4.1.
 
 ---
 
@@ -116,7 +114,7 @@ Update for OmniLaunch 1.3.3.
 
 **Stability & Recovery Update.** Resolves a critical stall where a menu crash while returning from a game left the console trapped without returning to HOME. Adds GPU driver fault containment to shut down cleanly instead of crashing on deko3d queue errors, staggers hardware NVDEC video wallpaper loading to eliminate rendering collisions on fast return, loads news asynchronously in Classic with D-pad hold auto-repeat, guards against out-of-memory errors on large articles, and improves title matching and normalization for homebrews and ports.
 
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+If you encounter any bugs, please open an issue at https://github.com/ncarvalho99/omnilaunch/issues with your console logs (`/config/OmniLaunch/menu.log`) when available.
 
 ## English
 
@@ -156,7 +154,7 @@ Update for OmniLaunch 1.3.2.
 
 **Performance Update.** HOME comes back faster after a game, Classic and Cards stay smooth while they load, switching styles takes less time, and the menu uses less memory. Also: homebrew and forwarders that can be resumed from HOME, a phone QR code for the SteamGridDB key, Discord that survives sleep, and many fixes.
 
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+If you encounter any bugs, please open an issue at https://github.com/ncarvalho99/omnilaunch/issues with your console logs (`/config/OmniLaunch/menu.log`) when available.
 
 ## English
 
@@ -249,7 +247,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 
 Update for OmniLaunch 1.3.1. Docked clocks stay docked after a game (issue #5), a new OmniLaunch tab to change the look of any theme: text colour (issue #6), solid window colour and corner roundness, an icon store with icon packs that switch live, and icons that are ready on every page of HOME.
 
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+If you encounter any bugs, please open an issue at https://github.com/ncarvalho99/omnilaunch/issues with your console logs (`/config/OmniLaunch/menu.log`) when available.
 
 ## English
 
@@ -323,7 +321,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 
 Update for OmniLaunch 1.3.0. One music player for Classic and Cards with a list of every theme's music, long song titles that scroll instead of being cut, faster and more reliable music downloads, text in Japanese, Chinese, Korean and emoji, and icons and covers that are already there when HOME opens.
 
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+If you encounter any bugs, please open an issue at https://github.com/ncarvalho99/omnilaunch/issues with your console logs (`/config/OmniLaunch/menu.log`) when available.
 
 ## English
 
@@ -382,7 +380,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 
 Feature release for OmniLaunch. It adds a second HOME style, **Cards**, based on the CardsNX view of HomeNX by ad3333m. Hold Minus to switch between Classic and Cards at any time. It also adds homebrew launching from HOME, Discord, News, a homebrew updater, the BrowseNX browser, optional 1080p on the TV, new Classic icons and many settings shared by both styles. Classic stays the default.
 
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+If you encounter any bugs, please open an issue at https://github.com/ncarvalho99/omnilaunch/issues with your console logs (`/config/OmniLaunch/menu.log`) when available.
 
 ## English
 
@@ -469,7 +467,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 
 Hotfix release for OmniLaunch: unified manual and SteamGridDB game backdrop rendering, instant backdrop loading via pre-decoded raw cache, neighbor title prefetching for manual backgrounds, and identical opacity scaling (fixes #3).
 
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+If you encounter any bugs, please open an issue at https://github.com/ncarvalho99/omnilaunch/issues with your console logs (`/config/OmniLaunch/menu.log`) when available.
 
 ## English
 
@@ -491,7 +489,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 
 Hotfix and ergonomics release for OmniLaunch: configurable view switch button (Minus vs R) to prevent conflicts with Homebrew Menu launching, custom manual background opacity scale and overlay fix, and improved Game Gallery tab layout.
 
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+If you encounter any bugs, please open an issue at https://github.com/ncarvalho99/omnilaunch/issues with your console logs (`/config/OmniLaunch/menu.log`) when available.
 
 ## English
 
@@ -517,7 +515,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 
 Major update for OmniLaunch: comprehensive system and hardware stability enhancements, extensive memory and performance optimizations, advanced settings, folder customization with new visual styles and animations, automatic Day/Night theme switching, full docked 1080p scaling, restored smooth launch and resume zoom animations, high-resolution square artwork downloads, and seamless Metro live tiles support.
 
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+If you encounter any bugs, please open an issue at https://github.com/ncarvalho99/omnilaunch/issues with your console logs (`/config/OmniLaunch/menu.log`) when available.
 
 ## English
 
@@ -569,7 +567,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 
 Hotfix release for OmniLaunch: fixes theme preset scanning and auto-apply after fast return from games, preserves curated catalog ordering in Theme Shop, adds automatic background audio download and playback for video themes, and expands the animated theme store with soundtracks and new content.
 
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+If you encounter any bugs, please open an issue at https://github.com/ncarvalho99/omnilaunch/issues with your console logs (`/config/OmniLaunch/menu.log`) when available.
 
 ## English
 
@@ -580,7 +578,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 - **Store Updates**: All 44 animated video themes with sound in the official store now feature extracted high-quality MP3 soundtracks, and the new featured animated theme **The Leper King** is now available.
 
 ### Feedback & Bug Reports
-- **Contact Developer**: Report issues and send crash logs on Telegram at https://t.me/ncarvalho99.
+- **GitHub Issues**: Report issues and share crash logs at https://github.com/ncarvalho99/omnilaunch/issues.
 
 ## Português
 
@@ -591,13 +589,13 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 - **Atualizações da Loja**: Todos os 44 temas em vídeo com som na loja oficial agora contam com áudio MP3 de alta qualidade, e o novo tema animado em destaque **The Leper King** já está disponível.
 
 ### Relato de Bugs e Suporte
-- **Contato com o Desenvolvedor**: Envie logs e relate bugs diretamente no Telegram em https://t.me/ncarvalho99.
+- **GitHub Issues**: Relate problemas e envie logs em https://github.com/ncarvalho99/omnilaunch/issues.
 
 # OmniLaunch 1.1.0
 
 Feature and maintenance update for OmniLaunch: Flow view gets the look of a physical Nintendo Switch game case, returning to HOME is faster, the launch animation is smoother again, and the update check now follows the OmniLaunch repository. Version 1.0.1 was never published, so its changes are included here.
 
-If you encounter any bugs, please report them directly to the developer on Telegram at https://t.me/ncarvalho99 with your console logs (`/config/OmniLaunch/menu.log`).
+If you encounter any bugs, please open an issue at https://github.com/ncarvalho99/omnilaunch/issues with your console logs (`/config/OmniLaunch/menu.log`) when available.
 
 ## English
 
@@ -620,7 +618,7 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 - **Migration Retry**: The one-time SwitchU to OmniLaunch folder migration is only marked as done once the legacy folders are gone, so an interrupted migration is retried on the next boot.
 
 ### Feedback & Bug Reports
-- **Contact Developer**: Report issues and send crash logs on Telegram at https://t.me/ncarvalho99.
+- **GitHub Issues**: Report issues and share crash logs at https://github.com/ncarvalho99/omnilaunch/issues.
 
 ## Português
 
@@ -643,4 +641,4 @@ If you encounter any bugs, please report them directly to the developer on Teleg
 - **Migração com Nova Tentativa**: A migração única das pastas do SwitchU para o OmniLaunch só é marcada como concluída quando as pastas antigas não existem mais, então uma migração interrompida é refeita na próxima inicialização.
 
 ### Relato de Bugs e Suporte
-- **Contato com o Desenvolvedor**: Envie logs e relate bugs diretamente no Telegram em https://t.me/ncarvalho99.
+- **GitHub Issues**: Relate problemas e envie logs em https://github.com/ncarvalho99/omnilaunch/issues.
